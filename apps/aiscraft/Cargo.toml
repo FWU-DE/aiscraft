@@ -18,6 +18,20 @@ serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true
 uuid.workspace = true
+# Running in the background (#149): autostart entry, wake lock, battery state.
+auto-launch = "0.6"
+keepawake = "0.6"
+starship-battery = "0.12"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# The tray icon (Infobereich) on Windows and macOS. Its default Linux backend would bring a
+# second GTK next to the preview's, so it is built without default features.
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# The tray icon on Linux: a StatusNotifierItem over D-Bus, no GTK; it fails (and closing quits)
+# when the desktop shows none.
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [features]
 default = ["preview", "ner"]

@@ -10,6 +10,7 @@ mod approval;
 mod archive_view;
 mod artifact_panel;
 mod backdrop;
+mod background;
 mod browser_panel;
 mod cards;
 mod chat_import;

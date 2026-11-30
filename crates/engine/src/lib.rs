@@ -11,6 +11,7 @@ mod apps;
 mod archive;
 mod artifacts;
 mod attach;
+pub mod background;
 mod bridge;
 pub mod cards;
 mod chat;
@@ -78,6 +79,7 @@ pub use accounts::{BUILTIN_GOOGLE_CLIENT_ID, BUILTIN_MICROSOFT_CLIENT_ID, Catalo
 pub use aiscraft_backends::SESSION_COOKIE;
 pub use artifacts::{change_blocks, doc_replace, doc_text, markdown_html, merge_states};
 pub use attach::{AIS_ACCEPTS, AttachmentPreview, RangeKind};
+pub use background::{BackgroundState, System as BackgroundSystem, TRAY_HINT, keep_awake_wanted, what_stops};
 pub use chat::{LEFT_OUT, SENT_ALONG};
 pub use commands::{CommandSpec, commands};
 pub use computer::ComputerState;
@@ -226,6 +228,8 @@ pub(crate) struct Inner {
     pub(crate) ner: privacy::ner::Runtime,
     /// „Eigener Rechner“ (#94): the private machine, where its image comes from.
     pub(crate) sandbox: sandbox::Runtime,
+    /// The desktop app's autostart (#149); `None` in tests and the CLI.
+    pub(crate) system: Mutex<Option<Arc<dyn background::System>>>,
 }
 
 /// What commands and tasks hold. It never owns the runtime, so it can be dropped anywhere.
@@ -334,6 +338,7 @@ impl Engine {
             privacy_maps: Mutex::new(HashMap::new()),
             ner: privacy::ner::Runtime::new(opts.data_dir.as_deref()),
             sandbox: sandbox::Runtime::new(opts.data_dir.as_deref()),
+            system: Mutex::new(None),
             previews: Mutex::new(Vec::new()),
             // Engines in memory get a folder of their own, so tests never share an install.
             h5p_player_dir: opts
@@ -425,6 +430,19 @@ impl Engine {
     /// The current state. Cheap: an `Arc` that stays valid while the engine moves on.
     pub fn state(&self) -> Arc<State> {
         self.ctx.state()
+    }
+
+    /// What the desktop app offers here (#149): autostart (`system`), whether it has a tray icon
+    /// (closing the window keeps it running) and whether it can keep the computer awake.
+    pub fn set_system(&self, system: Option<Arc<dyn background::System>>, tray: bool, keep_awake_available: bool) {
+        background::install(&self.ctx, system, tray, keep_awake_available);
+    }
+
+    /// The app kept the computer awake (`true`) or let it sleep again, for the settings.
+    pub fn set_awake(&self, awake: bool) {
+        if self.ctx.state().background.awake != awake {
+            self.ctx.update(|s| s.background.awake = awake);
+        }
     }
 
     /// The open chat's messages as people read them: placeholders of „Namen schützen“ translated
@@ -833,6 +851,7 @@ mod apps_tests;
 mod archive_tests;
 #[cfg(test)]
 mod cards_tests;
+mod background_tests;
 #[cfg(test)]
 mod chatux_tests;
 #[cfg(test)]

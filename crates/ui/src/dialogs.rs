@@ -129,6 +129,10 @@ pub enum Dialog {
     H5pPlayer {
         artifact: String,
     },
+    /// Quitting while something would stop (#149): what stops, then the person decides.
+    Quit {
+        stops: Vec<String>,
+    },
     /// The setup of „Namen schützen“ (#73), step by step.
     PrivacySetup(Box<crate::privacy_setup::PrivacySetup>),
 }
@@ -710,6 +714,31 @@ impl AisCraftApp {
             Dialog::DeleteChats(d) => self.delete_chats_dialog(ui, d),
             Dialog::PurgeChats(d) => self.purge_chats_dialog(ui, d),
             Dialog::PrivacySetup(s) => self.privacy_setup_body(ui, s),
+            Dialog::Quit { stops } => {
+                ui.heading("AIS.ChatCraft beenden?");
+                ui.label(muted(&t, "Dann bleibt stehen:"));
+                ui.add_space(4.0);
+                for line in stops.iter() {
+                    ui.label(format!("• {line}"));
+                }
+                ui.add_space(4.0);
+                ui.label(small_muted(
+                    &t,
+                    "Zeitpläne, Beobachtungen und Nachfragen laufen nur, solange AIS.ChatCraft läuft; verpasste Läufe werden nicht nachgeholt.",
+                ));
+                ui.add_space(8.0);
+                let mut keep = true;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new("Trotzdem beenden").color(t.on_accent)).fill(t.danger)).clicked() {
+                        self.run("app.quit", json!({"confirm": true}));
+                        keep = false;
+                    }
+                    if ui.button("Weiterlaufen lassen").clicked() {
+                        keep = false;
+                    }
+                });
+                keep
+            }
             Dialog::Confirm { text, command, params } => {
                 ui.label(RichText::new(text.as_str()).strong());
                 ui.add_space(8.0);
@@ -1144,6 +1173,8 @@ impl AisCraftApp {
             SettingsTab::Schedules => {
                 ui.label(muted(&t, "Zeitpläne schicken einen Auftrag wiederkehrend oder einmal ab; die Antwort landet in einem eigenen Chat. Sie laufen, solange AIS.ChatCraft läuft, und Werkzeuge, die eine Freigabe brauchen, werden dabei abgelehnt."));
                 ui.add_space(6.0);
+                self.background_section(ui);
+                ui.add_space(10.0);
                 let now = aiscraft_engine::now_ms();
                 for sch in self.state.schedules.clone() {
                     card(&t).show(ui, |ui| {

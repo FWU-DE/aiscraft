@@ -358,10 +358,16 @@ fn update_one(c: &Ctx, s: &Schedule) -> Result<()> {
 }
 
 /// A desktop notification, best effort (D-Bus on Linux, the system's on macOS and Windows).
+/// Silent (#149, as Nod): Windows toasts without a sound name are silent, macOS ones too, and
+/// Linux daemons are asked not to play one.
 pub(crate) fn desktop_notify(title: &str, body: &str) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().appname("AIS.ChatCraft").summary(&title).body(&body).timeout(notify_rust::Timeout::Milliseconds(8000)).show();
+        let mut n = notify_rust::Notification::new();
+        n.appname("AIS.ChatCraft").summary(&title).body(&body).timeout(notify_rust::Timeout::Milliseconds(8000));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        n.hint(notify_rust::Hint::SuppressSound(true));
+        let _ = n.show();
     });
 }
 
@@ -376,7 +382,7 @@ pub fn parse_when(s: &str, now: i64) -> Option<i64> {
         let unit = parts.next().unwrap_or("min");
         let mins = if unit.starts_with("min") {
             n
-        } else if unit.starts_with("std") || unit.starts_with("h") {
+        } else if unit.starts_with("std") || unit.starts_with("stund") || unit.starts_with("h") {
             n * 60
         } else if unit.starts_with("tag") || unit.starts_with("day") || unit == "d" {
             n * 1440
