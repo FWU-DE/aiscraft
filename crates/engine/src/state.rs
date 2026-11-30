@@ -110,6 +110,13 @@ pub struct State {
     /// The update check: running version, what the last check found.
     #[serde(default)]
     pub update: UpdateState,
+    /// „Neu in Version X“ (#153): open after an update or on `app.whats_new`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whats_new: Option<crate::whats_new::WhatsNew>,
+    /// How often „Neu in Version X“ was opened in this run; never goes back, so the window
+    /// opens again after it was closed.
+    #[serde(default)]
+    pub whats_new_openings: u64,
     /// The optional H5P player (#62): installed or not, and whether it can be shown here.
     #[serde(default)]
     pub h5p_player: crate::learn::h5p_player::PlayerState,

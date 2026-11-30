@@ -142,6 +142,8 @@ pub struct AisCraftApp {
     pub(crate) catalog_category: String,
     /// The handbook window, when open.
     pub(crate) manual: Option<crate::manual::ManualView>,
+    /// The last opening of „Neu in Version X“ (#153) shown as a dialog (`WhatsNew::opened`).
+    pub(crate) whats_new_opened: u64,
     /// Text from a finished dictation, picked up by the composer.
     pub(crate) dictated: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Generated images by file, decoded once (`None`: could not be read).
@@ -336,6 +338,7 @@ impl AisCraftApp {
             catalog_category: String::new(),
             dictated: Default::default(),
             manual: None,
+            whats_new_opened: 0,
             images: Default::default(),
             badge_off: Default::default(),
             home: Default::default(),
@@ -874,6 +877,7 @@ impl eframe::App for AisCraftApp {
         self.quick_entry(&ctx);
         self.know_frame(&ctx);
         self.update_frame(&ctx);
+        self.whats_new_frame();
         self.sync_theme(&ctx);
         self.shortcuts(&ctx);
         self.dropped_files(&ctx);

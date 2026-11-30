@@ -156,6 +156,15 @@ impl AisCraftApp {
     pub(crate) fn update_settings(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         let u = self.state.update.clone();
+        // What this version brought, in the app (#153); the release page stays for new versions.
+        if ui
+            .button(format!("Was ist neu in Version {}", aiscraft_engine::CURRENT_VERSION))
+            .on_hover_text("Zeigt die Neuerungen dieser und früherer Versionen, auch ohne Internet")
+            .clicked()
+        {
+            self.run("app.whats_new", json!({}));
+        }
+        ui.add_space(6.0);
         ui.label(RichText::new("Updates").strong());
         let mut on = self.state.settings.update_check;
         if ui.checkbox(&mut on, "Stündlich nach einer neuen Version suchen").changed() {
@@ -198,7 +207,7 @@ impl AisCraftApp {
                 } else if accent_button(ui, &t, &format!("Version {} herunterladen", a.version)).clicked() {
                     self.run("app.update_open", json!({"what": "download"}));
                 }
-                if ui.link("Was ist neu").clicked() {
+                if ui.link(format!("Was ist neu in {}", a.version)).on_hover_text("Öffnet die Release-Seite im Browser").clicked() {
                     self.run("app.update_open", json!({"what": "notes"}));
                 }
             });

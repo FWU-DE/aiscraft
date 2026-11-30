@@ -135,6 +135,8 @@ pub enum Dialog {
     },
     /// The setup of „Namen schützen“ (#73), step by step.
     PrivacySetup(Box<crate::privacy_setup::PrivacySetup>),
+    /// „Neu in Version X“ (#153): the notes in the state's `whats_new`.
+    WhatsNew,
 }
 
 /// Ready-made backends: (label, kind, base URL, needs a key, hint).
@@ -252,7 +254,7 @@ impl AisCraftApp {
                 Dialog::Settings { .. } => (ctx.content_rect().width() - 48.0).clamp(600.0, 940.0),
                 Dialog::Welcome { .. } | Dialog::PrivacySetup(_) => 640.0,
                 Dialog::Login { .. } | Dialog::WelcomeSignIn => 520.0,
-                Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } => 600.0,
+                Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } | Dialog::WhatsNew => 600.0,
                 _ => 460.0,
             });
             let content = ui.max_rect();
@@ -273,6 +275,10 @@ impl AisCraftApp {
         // The look question shows once: picking, going on or closing all count.
         if matches!(dialog, Dialog::WelcomeSignIn | Dialog::Login { .. }) || (!keep && matches!(dialog, Dialog::Welcome { .. })) {
             self.mark_look_chosen();
+        }
+        // „Neu in Version X“ closed in any way: seen, it does not come again.
+        if !keep && matches!(dialog, Dialog::WhatsNew) {
+            self.whats_new_closed();
         }
         if keep && self.dialog.is_none() {
             self.dialog = Some(dialog);
@@ -739,6 +745,7 @@ impl AisCraftApp {
                 });
                 keep
             }
+            Dialog::WhatsNew => self.whats_new_body(ui),
             Dialog::Confirm { text, command, params } => {
                 ui.label(RichText::new(text.as_str()).strong());
                 ui.add_space(8.0);

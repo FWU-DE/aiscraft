@@ -619,6 +619,13 @@ Igel, Winterschlaf und Fotosynthese.",
     call(&engine, "chat.send", json!({"text": "Stundenentwurf Fotosynthese mit Versuch zur Stärkebildung und Arbeitsblatt für die Gruppenarbeit"}));
     settle(&mut h, &at("Projekt in der Seitenleiste"), |h| label(h, "Neuer Chat im Projekt"));
     check(&mut h, &at("Projekt in der Seitenleiste"));
+    // „Neu in Version X“ (#153), opened from the menu: every version's notes, scrolled.
+    call(&engine, "app.whats_new", json!({}));
+    settle(&mut h, &at("Was ist neu"), |h| label(h, "Alles klar") && h.query_by_label_contains("Neu in Version").is_some());
+    check(&mut h, &at("Was ist neu"));
+    call(&engine, "app.whats_new_seen", json!({}));
+    show(&mut h, &tx, "none");
+    settle(&mut h, &at("Was ist neu geschlossen"), |h| !label(h, "Alles klar"));
 
     // Archive and trash (#77), with long titles and the entries at the bottom of the sidebar.
     for (text, cmd) in [

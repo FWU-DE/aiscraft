@@ -737,6 +737,31 @@ fn import_chats_dialog_explains_the_export_and_names_protection() {
     step_until(&mut h, "the Dienste tab", |h| h.query_by_label("Chats aus claude.ai oder ChatGPT übernehmen …").is_some());
 }
 
+/// „Neu in Version X“ (#153): from the palette, with the notes of every version up to this one;
+/// Esc closes it and counts as seen, so it does not come back by itself; „Alles klar“ too.
+#[test]
+fn whats_new_opens_from_the_palette_and_closes_as_seen() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let mut h = harness(&engine);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run_steps(4);
+    h.event(egui::Event::Text("was ist neu".into()));
+    h.run_steps(4);
+    h.get_by_label("Was ist neu").click();
+    step_until(&mut h, "the dialog opens", |h| h.query_by_label_contains("Neu in Version").is_some() && h.query_by_label("Alles klar").is_some());
+    assert!(h.query_by_label("Version 0.2.0").is_some(), "older versions are listed too");
+    h.key_press(egui::Key::Escape);
+    step_until(&mut h, "Esc closes it", |h| h.query_by_label("Alles klar").is_none());
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.whats_new.is_none()), "closing counts as seen");
+    h.run_steps(6);
+    assert!(h.query_by_label("Alles klar").is_none(), "it does not come back by itself");
+    // Opened again (as after an update), „Alles klar“ closes it.
+    engine.call("app.whats_new", serde_json::json!({})).unwrap();
+    step_until(&mut h, "opens again", |h| h.query_by_label("Alles klar").is_some());
+    click_until(&mut h, "Alles klar", "the dialog closes", |h| h.query_by_label("Alles klar").is_none());
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.whats_new.is_none()));
+}
+
 /// A quick entry (#35) opens a new chat but keeps a draft typed before.
 #[test]
 fn quick_entry_keeps_the_draft() {
