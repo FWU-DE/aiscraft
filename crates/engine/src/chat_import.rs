@@ -325,6 +325,7 @@ pub(crate) async fn import(c: Ctx, p: Value) -> Result<Value> {
                     tool_result: None,
                     thinking: String::new(),
                     citations: Vec::new(),
+                    retry: false,
                 })?;
             }
             Ok(())

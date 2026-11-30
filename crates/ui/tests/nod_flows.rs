@@ -118,3 +118,48 @@ fn running_task_in_the_status_line_and_result_card() {
     let t = task.clone();
     click_until(&mut h, "Details", "Details opens the task's chat", |_| engine.state().current.as_deref() == Some(t.as_str()));
 }
+
+/// #148: a skill's card on „Fähigkeiten“ opens „Frühere Fassungen“; „Wiederherstellen“ brings an
+/// earlier version back and keeps the one it replaced, „Zurück“ returns to the list.
+#[test]
+fn skill_history_restores_an_earlier_version() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let id = engine.call("skill.create", json!({"title": "Elternbrief schreiben", "when": "Elternbrief", "steps": "1. Entwurf"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    engine.call("skill.update", json!({"id": id, "steps": "1. Anlass klären\n2. Entwurf als Dokument"})).unwrap();
+    engine.call("settings.set", json!({"key": "look_chosen", "value": true})).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let e = engine.clone();
+    let mut rx = Some(rx);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, rx.take(), OmarchyTheme::none()));
+    h.run_steps(4);
+    let (reply, _r) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: "skills".into(), reply }).unwrap();
+    step_until(&mut h, "the skill's card", |h| h.query_by_label("Elternbrief schreiben").is_some());
+    // The list of skills is at the end of the tab: scroll it into view.
+    h.event(egui::Event::PointerMoved(egui::pos2(700.0, 400.0)));
+    for _ in 0..10 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    step_until(&mut h, "the skill's card in view", |h| h.query_by_label("Frühere Fassungen").is_some_and(|n| n.rect().bottom() < 780.0));
+    click_until(&mut h, "Frühere Fassungen", "the history opens", |h| h.query_by_label("Wiederherstellen").is_some());
+    assert!(h.query_by_label_contains("1. Entwurf").is_some(), "the earlier steps are shown");
+    assert!(h.query_by_label("Von dir bearbeitet").is_some(), "who made it");
+    let current = |e: &Engine| e.state().skills.iter().find(|s| s.id == id).map(|s| s.steps.clone()).unwrap_or_default();
+    click_until(&mut h, "Wiederherstellen", "the earlier version is back", |_| current(&engine) == "1. Entwurf");
+    step_until(&mut h, "the replaced version stays in the list", |h| h.query_all_by_label("Wiederherstellen").count() == 2);
+    assert!(h.query_by_label("Wiederhergestellt").is_none(), "the current version is not in the list");
+    click_until(&mut h, "Zurück", "back on „Fähigkeiten“", |h| h.query_by_label("+ Vorgehen anlegen").is_some());
+}

@@ -28,6 +28,9 @@ pub(crate) enum Why {
     Rule(String),
     /// The owner said yes on the card.
     Approved,
+    /// The owner changed values on the card and said yes to the changed ones (#145): the
+    /// changes in short, `Betreff: „alt“ → „neu“`.
+    Edited(String),
     /// It did not run; the reason.
     Refused(String),
 }
@@ -40,6 +43,7 @@ impl Why {
             Why::Request { source, quote } => format!("Deine Bitte ({source}): „{}“", cap(quote, 160)),
             Why::Rule(r) => format!("Deine Regel: „{}“", cap(r, 160)),
             Why::Approved => "Deine Freigabe".into(),
+            Why::Edited(changes) => format!("Freigabe mit Änderung: {}", cap(changes, 400)),
             Why::Refused(r) => cap(r, 200),
         }
     }

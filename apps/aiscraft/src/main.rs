@@ -15,6 +15,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -53,7 +55,7 @@ fn main() {
     let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "AIS.ChatCraft {}\n\n  aiscraft                 Fenster öffnen\n  aiscraft --control [port] mit JSON-Steuerkanal auf 127.0.0.1 (Standard {DEFAULT_PORT})\n  aiscraft --quick [--screenshot] [Frage]  Schnelleingabe (für ein Tastenkürzel des Desktops)",
+            "AIS.ChatCraft {}\n\n  aiscraft                 Fenster öffnen\n  aiscraft --control [port] mit JSON-Steuerkanal auf 127.0.0.1 (Standard {DEFAULT_PORT})\n  aiscraft --quick [--screenshot] [Frage]  Schnelleingabe (für ein Tastenkürzel des Desktops)\n  aiscraft --hidden        ohne Fenster im Infobereich starten (Beim Anmelden starten)",
             env!("CARGO_PKG_VERSION")
         );
         return;
@@ -77,6 +79,12 @@ fn main() {
             }
         }
     }
+    // One copy per profile (#149): a second start brings the first one's window to the front.
+    let instance = match background::claim(data_dir.as_deref(), quick.as_ref()) {
+        Ok(i) => i,
+        Err(()) => return,
+    };
+    let start_hidden = args.iter().any(|a| a == background::HIDDEN_ARG);
     let engine = match Engine::open(opts) {
         Ok(e) => e,
         Err(e) => {
@@ -93,6 +101,22 @@ fn main() {
     }
 
     let (ui_tx, ui_rx) = mpsc::channel::<UiRequest>();
+    let waker = background::Waker::default();
+    if let Some(instance) = &instance
+        && let Err(e) = instance.listen(engine.clone(), ui_tx.clone(), waker.clone())
+    {
+        log::warn!("Zweiter Start kann dieses Fenster nicht zeigen: {e}");
+    }
+    // A moved or updated program: the autostart entry points at this copy again.
+    if engine.state().settings.autostart {
+        std::thread::spawn(|| {
+            if let Err(e) = aiscraft_engine::BackgroundSystem::set_autostart(&background::DesktopSystem, true) {
+                log::warn!("Beim Anmelden starten: {e}");
+            }
+        });
+    }
+    background::keep_awake_loop(engine.clone());
+    let tray_tx = ui_tx.clone();
     if let Some(port) = control_port {
         match start_control(engine.clone(), ui_tx, port, data_dir) {
             Ok(token_path) => eprintln!("Steuerkanal: 127.0.0.1:{port} (Token in {})", token_path.display()),
@@ -108,7 +132,23 @@ fn main() {
         viewport: viewport.with_title("AIS.ChatCraft").with_app_id("ai.uds.aiscraft").with_inner_size([1180.0, 780.0]).with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
-    let result = eframe::run_native("AIS.ChatCraft", native, Box::new(move |cc| Ok(Box::new(AisCraftApp::new(cc, engine, Some(ui_rx))))));
+    let result = eframe::run_native(
+        "AIS.ChatCraft",
+        native,
+        Box::new(move |cc| {
+            waker.set(&cc.egui_ctx);
+            // The tray icon is made on the UI thread, inside the running event loop (macOS and
+            // Windows need that). Without one, closing the window quits as before.
+            let tray = background::tray(tray_tx, waker);
+            engine.set_system(Some(std::sync::Arc::new(background::DesktopSystem)), tray.is_some(), true);
+            let app = AisCraftApp::new(cc, engine, Some(ui_rx));
+            Ok(Box::new(match tray {
+                Some(icon) => app.with_tray(icon, start_hidden),
+                None => app,
+            }))
+        }),
+    );
+    drop(instance);
     if let Err(e) = result {
         eprintln!("AIS.ChatCraft: {e}");
         std::process::exit(1);

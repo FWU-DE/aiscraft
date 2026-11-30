@@ -222,6 +222,16 @@ fn walk(v: &Value, schema: Option<&Value>, depth: usize, found: &mut Vec<(Kind, 
     }
 }
 
+/// The label of a top-level value for an edit field on the card (#145): the schema's `title`,
+/// else what the highlights call it („Betreff“), else the key.
+pub fn field_label(key: &str, schema: &Value) -> String {
+    let sub = schema.get("properties").and_then(|p| p.get(key));
+    if let Some(title) = sub.and_then(|s| s.get("title")).and_then(Value::as_str).map(clean).filter(|t| !t.is_empty()) {
+        return title;
+    }
+    kind_of(key, sub).map(|k| k.label().to_string()).unwrap_or_else(|| clean(key))
+}
+
 /// The values to check, most important first: recipients, subject, title, dates, file, amount.
 pub fn highlights(args: &Value, schema: &Value) -> Vec<Highlight> {
     let mut found = Vec::new();

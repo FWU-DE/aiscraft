@@ -292,3 +292,76 @@ fn update_cancel_stops_the_download_and_update_now_needs_an_installation() {
     assert!(e.call("app.update_restart", json!({})).is_err());
     assert_eq!(e.ctx().0.update_job.restarts.load(Ordering::SeqCst), 0);
 }
+
+/// „Neu in Version X“ (#153): a fresh profile gets no window, only the version remembered; after
+/// an update the sections since the version last shown open once and stay closed after
+/// `app.whats_new_seen`; a profile from before (≤ 0.4.0, nothing remembered) sees the current
+/// section; a nightly shows the section of the version it leads to; on request every version.
+#[test]
+fn whats_new_opens_once_after_an_update_and_on_request() {
+    let dir = std::env::temp_dir().join(format!("aiscraft-whats-new-{}", crate::new_id()));
+    let open = || Engine::open(Options { data_dir: Some(dir.clone()), secrets: Some(crate::Secrets::memory()) }).unwrap();
+    let base = craft_update::parse_version(crate::CURRENT_VERSION).map(|v| format!("{}.{}.{}", v.major, v.minor, v.patch)).unwrap();
+    let seen = |e: &Engine| e.ctx().store(|st| st.setting("whats_new")).unwrap().unwrap_or_default()["version"].as_str().map(str::to_string);
+    let shown = |e: &Engine| e.state().whats_new.clone().map(|w| w.sections.into_iter().map(|s| s.version).collect::<Vec<_>>());
+
+    // First start ever: nothing to show, the welcome does that job.
+    let engine = open();
+    assert_eq!(shown(&engine), None);
+    assert_eq!(seen(&engine).as_deref(), Some(base.as_str()));
+    // Asked for: every version up to the running one, newest first, and closed again.
+    let r = engine.call("app.whats_new", json!({})).unwrap();
+    assert_eq!(r["version"], base.as_str());
+    let w = engine.state().whats_new.clone().unwrap();
+    assert!(!w.after_update && w.opened == 1);
+    assert_eq!(w.sections.first().map(|s| s.version.as_str()), Some(base.as_str()));
+    assert!(w.sections.iter().any(|s| s.version == "0.2.0"));
+    assert!(base == "0.5.0" || !w.sections.iter().any(|s| s.version == "0.5.0"), "nothing newer than the running version");
+    assert_eq!(engine.call("app.whats_new_seen", json!({})).unwrap()["closed"], true);
+    assert!(engine.state().whats_new.is_none());
+    assert_eq!(engine.call("app.whats_new_seen", json!({})).unwrap()["closed"], false, "closing twice is no error");
+    drop(engine);
+    let engine = open();
+    assert_eq!(shown(&engine), None, "the same version again: no window");
+
+    // An update from 0.2.2: the sections since then, once.
+    engine.ctx().store(|st| st.set_setting("whats_new", &json!({"version": "0.2.2"}))).unwrap();
+    drop(engine);
+    let engine = open();
+    let w = engine.state().whats_new.clone().expect("opens after the update");
+    assert!(w.after_update);
+    assert_eq!(w.version, base);
+    assert!(
+        w.sections.iter().any(|s| s.version == "0.3.0") && !w.sections.iter().any(|s| s.version == "0.2.2" || s.version == "0.2.0"),
+        "{:?}",
+        shown(&engine)
+    );
+    // Opening it again keeps what the update brought.
+    engine.call("app.whats_new", json!({})).unwrap();
+    assert_eq!(engine.state().whats_new.as_ref().map(|w| (w.after_update, w.opened)), Some((true, 2)));
+    engine.call("app.whats_new_seen", json!({})).unwrap();
+    assert_eq!(seen(&engine).as_deref(), Some(base.as_str()));
+    drop(engine);
+    let engine = open();
+    assert_eq!(shown(&engine), None, "seen: does not come again");
+
+    // A profile from before this window (chats, projects …, but nothing remembered): the
+    // current version's section only.
+    engine.call("project.create", json!({"name": "Mathe 7b"})).unwrap();
+    engine.ctx().store(|st| st.delete_setting("whats_new")).unwrap();
+    crate::whats_new::start_as(engine.ctx(), crate::CURRENT_VERSION);
+    assert_eq!(shown(&engine), Some(vec![base.clone()]));
+    engine.call("app.whats_new_seen", json!({})).unwrap();
+
+    // A nightly shows the section of the version it leads to, and that is remembered.
+    engine.ctx().store(|st| st.set_setting("whats_new", &json!({"version": "0.4.0"}))).unwrap();
+    crate::whats_new::start_as(engine.ctx(), "0.4.1-nightly.20261201");
+    assert_eq!(shown(&engine), Some(vec!["0.5.0".to_string()]));
+    engine.call("app.whats_new_seen", json!({})).unwrap();
+    assert_eq!(seen(&engine).as_deref(), Some("0.5.0"));
+    // Never back to an older version; an older running version shows nothing.
+    crate::whats_new::start_as(engine.ctx(), "0.4.0");
+    assert_eq!(shown(&engine), None);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}

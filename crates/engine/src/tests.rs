@@ -1308,6 +1308,7 @@ fn every_command_has_a_functional_test() {
         include_str!("chatux_tests.rs"),
         include_str!("nod_tests.rs"),
         include_str!("know_tests.rs"),
+        include_str!("project_tests.rs"),
         include_str!("local_files_tests.rs"),
         include_str!("computer_tests.rs"),
         include_str!("sandbox_tests.rs"),
@@ -1317,7 +1318,9 @@ fn every_command_has_a_functional_test() {
         include_str!("ext/plugin_tests.rs"),
         include_str!("apps_tests.rs"),
         include_str!("archive_tests.rs"),
+        include_str!("background_tests.rs"),
         include_str!("update_tests.rs"),
+        include_str!("cards_tests.rs"),
         include_str!("chat_import.rs")
     )
     // A Windows checkout may mix CRLF and LF files; the end of the hunt is found by "\n}\n".
@@ -1537,6 +1540,79 @@ fn skills_recall_and_learning() {
     let learned = engine.block_on(crate::skills::learn_from(engine.ctx(), &conv)).unwrap();
     assert!(learned.is_some());
     assert!(engine.state().skills.iter().any(|s| s.title == "Elternbrief schreiben"));
+}
+
+/// Skill history (#148): every change keeps the version before it, with date and who made it;
+/// at most `MAX_VERSIONS` per skill; a restore is a change of its own and can be undone;
+/// deleting a skill takes its history along.
+#[test]
+fn skill_history_keeps_versions_and_restore_is_a_new_version() {
+    let (engine, _) = engine_with_recording(
+        r#"{"title": "Elternbrief schreiben", "when": "Wenn ein Elternbrief gebraucht wird", "steps": "1. Anlass klären\n2. Entwurf als Dokument"}"#,
+    );
+    let id = engine.call("skill.create", json!({"title": "Elternbrief schreiben", "when": "Elternbrief", "steps": "1. Entwurf"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let history = |engine: &Engine| engine.call("skill.history", json!({"id": id})).unwrap().as_array().cloned().unwrap();
+    assert!(history(&engine).is_empty(), "a new skill has no earlier version");
+
+    // The person edits it; saving without a change keeps no version.
+    engine.call("skill.update", json!({"id": id, "steps": "1. Anlass\n2. Entwurf"})).unwrap();
+    engine.call("skill.update", json!({"id": id, "steps": "1. Anlass\n2. Entwurf"})).unwrap();
+    let h = history(&engine);
+    assert_eq!(h.len(), 1);
+    assert_eq!(
+        (h[0]["steps"].as_str(), h[0]["source"].as_str(), h[0]["source_label"].as_str()),
+        (Some("1. Entwurf"), Some("person"), Some("Von dir bearbeitet"))
+    );
+    assert!(h[0]["at"].as_i64().unwrap() > 0, "with its date");
+
+    // The model updates it after a chat with tool steps: the person's version goes into the history.
+    engine.call("chat.send", json!({"text": "Schreib einen Elternbrief zum Sportfest"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let mut m = engine.ctx().store(|st| st.messages(&conv)).unwrap().into_iter().find(|m| m.role == aiscraft_core::Role::Assistant).unwrap();
+    for i in 0..2 {
+        m.tool_calls.push(aiscraft_core::ToolCall { id: format!("t{i}"), name: "document_create".into(), arguments: json!({}), outcome: Some("ok".into()) });
+    }
+    engine.ctx().store(|st| st.save_message(&m)).unwrap();
+    assert_eq!(engine.block_on(crate::skills::learn_from(engine.ctx(), &conv)).unwrap().as_deref(), Some(id.as_str()));
+    let h = history(&engine);
+    assert_eq!(h.len(), 2);
+    assert_eq!((h[0]["steps"].as_str(), h[0]["source"].as_str()), (Some("1. Anlass\n2. Entwurf"), Some("person")));
+    let current = || engine.state().skills.iter().find(|s| s.id == id).cloned().unwrap();
+    assert_eq!((current().steps.as_str(), current().origin.as_str()), ("1. Anlass klären\n2. Entwurf als Dokument", "model"));
+
+    // Restore the person's first version: it is current again, and the model's version is kept.
+    let first = h[1]["version"].as_i64().unwrap();
+    engine.call("skill.restore", json!({"id": id, "version": first})).unwrap();
+    assert_eq!((current().steps.as_str(), current().when.as_str(), current().origin.as_str()), ("1. Entwurf", "Elternbrief", "restored"));
+    let h = history(&engine);
+    assert_eq!(h.len(), 3, "the restore is a new version");
+    assert_eq!((h[0]["steps"].as_str(), h[0]["source"].as_str()), (Some("1. Anlass klären\n2. Entwurf als Dokument"), Some("model")));
+    // … and can be undone like any change.
+    engine.call("skill.restore", json!({"id": id, "version": h[0]["version"]})).unwrap();
+    assert_eq!(current().steps, "1. Anlass klären\n2. Entwurf als Dokument");
+    assert_eq!(history(&engine)[0]["source"], "restored");
+
+    // At most MAX_VERSIONS per skill, the oldest dropped.
+    for i in 0..30 {
+        engine.call("skill.update", json!({"id": id, "steps": format!("Fassung {i}")})).unwrap();
+    }
+    let h = history(&engine);
+    assert_eq!(h.len(), crate::skills::MAX_VERSIONS);
+    assert_eq!(h[0]["steps"], "Fassung 28");
+    assert_eq!(h[crate::skills::MAX_VERSIONS - 1]["steps"], "Fassung 9");
+    assert!(engine.call("skill.restore", json!({"id": id, "version": first})).is_err(), "a dropped version is gone");
+
+    // Bad input is refused with a message, never a crash.
+    assert!(engine.call("skill.restore", json!({"id": id})).is_err());
+    assert!(engine.call("skill.history", json!({"id": "gibt-es-nicht"})).is_err());
+
+    // Deleting the skill takes its history along.
+    engine.call("skill.delete", json!({"id": id})).unwrap();
+    assert!(engine.ctx().store(|st| st.skill_versions(&id)).unwrap().is_empty());
+    assert!(engine.call("skill.history", json!({"id": id})).is_err());
 }
 
 #[test]
@@ -2213,6 +2289,85 @@ fn web_fetch_tool_reads_pages_and_lists_sources() {
     let call = aiscraft_core::ToolCall { id: "w".into(), name: "web_fetch".into(), arguments: json!({"url": "https://example.org"}), outcome: None };
     let (_, err, _) = engine.block_on(crate::tools::run(engine.ctx(), &conv, &call, &Default::default(), true));
     assert!(err);
+}
+
+/// Gate (#143): a small local model (8192 tokens) reads two long pages in a row; every request
+/// body stays within its context (at the usual 4 characters per token), the results say they were
+/// cut, and the same pages reach a large model nearly whole.
+#[test]
+fn tool_results_fit_the_context_room_left() {
+    const WINDOW: usize = 8_192;
+    let run = |context_length: usize| -> (Vec<String>, Vec<String>) {
+        let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen2 = seen.clone();
+        let url = engine.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { return };
+                    let seen = seen2.clone();
+                    tokio::spawn(async move {
+                        let req = read_http(&mut sock).await;
+                        let reply = |ctype: &str, body: &str| {
+                            format!("HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len())
+                        };
+                        if req.starts_with("GET /seite") {
+                            let p = "<p>Die Fotosynthese wandelt Licht in chemische Energie um, Blätter brauchen Wasser.</p>".repeat(600);
+                            let html = format!("<html><head><title>Lange Seite</title></head><body>{p}</body></html>");
+                            let _ = sock.write_all(reply("text/html; charset=utf-8", &html).as_bytes()).await;
+                            return;
+                        }
+                        if req.starts_with("GET") {
+                            let models = json!({"data": [{"id": "m", "context_length": context_length}]}).to_string();
+                            let _ = sock.write_all(reply("application/json", &models).as_bytes()).await;
+                            return;
+                        }
+                        seen.lock().unwrap().push(req.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default());
+                        let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
+                        let rounds = req.matches("\"role\":\"tool\"").count();
+                        let events = if rounds < 2 {
+                            let args = json!({"url": format!("http://{addr}/seite?{rounds}")}).to_string();
+                            let id = format!("w{rounds}");
+                            let c1 = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id": id,"function":{"name":"web_fetch","arguments": args}}]}}]});
+                            let c2 = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
+                            format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                        } else {
+                            format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"delta":{"content":"Gelesen."}}]}))
+                        };
+                        let _ = sock.write_all(events.as_bytes()).await;
+                    });
+                }
+            });
+            format!("http://{addr}/v1")
+        });
+        engine.allow_local_web().unwrap();
+        let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+        engine.call("backend.check", json!({"id": id})).unwrap();
+        engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+        engine.call("chat.new", json!({})).unwrap();
+        let out = engine.call("chat.send", json!({"text": "Lies beide Seiten"})).unwrap();
+        assert_eq!(out["text"], "Gelesen.");
+        let tools: Vec<String> = engine.state().messages.iter().filter(|m| m.role == aiscraft_core::Role::Tool).map(|m| m.content.clone()).collect();
+        let bodies = seen.lock().unwrap().clone();
+        (bodies, tools)
+    };
+
+    let (bodies, tools) = run(WINDOW);
+    assert_eq!(bodies.len(), 3, "two pages read, then the answer");
+    assert_eq!(tools.len(), 2);
+    for b in &bodies {
+        assert!(b.chars().count() <= WINDOW * 4, "request of {} characters for a context of {WINDOW} tokens", b.chars().count());
+    }
+    for t in &tools {
+        assert!(t.contains("Fotosynthese") && t.ends_with("… (gekürzt)\n</untrusted_tool_result>"), "{}", &t[t.len().saturating_sub(200)..]);
+    }
+    assert!(tools[1].chars().count() < tools[0].chars().count(), "the second page gets what the first left");
+
+    // A large model gets the page (up to the page reader's own limit).
+    let (_, tools) = run(200_000);
+    assert!(tools.iter().all(|t| t.chars().count() > 40_000), "{:?}", tools.iter().map(|t| t.chars().count()).collect::<Vec<_>>());
 }
 
 /// The Claude subscription reads pages over the tool bridge (#122): offered only with „Web“ and

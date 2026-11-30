@@ -56,8 +56,35 @@ CREATE TABLE IF NOT EXISTS project_files (
     chars INTEGER NOT NULL, path TEXT NOT NULL, text TEXT NOT NULL, added_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);
+CREATE TABLE IF NOT EXISTS queued_messages (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, created_at INTEGER NOT NULL, message TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS project_chunks USING fts5(text, file_id UNINDEXED, project_id UNINDEXED, idx UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
 "#;
+
+/// Earlier versions of learned skills (#148): one row per replaced version, the skill as JSON.
+/// Created in `Store::init` for databases from before; an added table older versions do not read,
+/// so the schema version stays.
+const SKILL_VERSIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS skill_versions (
+    skill_id TEXT NOT NULL, version INTEGER NOT NULL, created_at INTEGER NOT NULL, source TEXT NOT NULL,
+    skill TEXT NOT NULL, PRIMARY KEY (skill_id, version)
+);
+"#;
+
+/// One earlier version of a learned skill (#148).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillVersion {
+    pub skill_id: String,
+    /// Counts up per skill; never reused, also after the oldest were dropped.
+    pub version: i64,
+    /// When this version was made.
+    pub created_at: i64,
+    /// Who made it: "learned", "model", "person", "restored" (as the engine writes it).
+    pub source: String,
+    /// The skill as it was, as JSON.
+    pub skill: String,
+}
 
 /// What a message carries besides its text, stored as one JSON column.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -80,6 +107,8 @@ struct Extra {
     thinking: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     citations: Vec<aiscraft_core::Citation>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +167,13 @@ struct ConvExtra {
     kind: aiscraft_core::ConversationKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote_id: Option<String>,
+}
+
+/// Project fields that live in one JSON column (#146).
+#[derive(Default, Serialize, Deserialize)]
+struct ProjectExtra {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    class_lists: Vec<String>,
 }
 
 pub struct Store {
@@ -232,6 +268,15 @@ impl Store {
                  ALTER TABLE conversations ADD COLUMN deleted_at INTEGER;",
             )
             .map_err(db_err)?;
+        }
+        // Skill history (#148).
+        db.execute_batch(SKILL_VERSIONS).map_err(db_err)?;
+        // Projects (#146): the class lists a project names, in one JSON column. An added column
+        // again: an older version keeps the project without its lists.
+        let has_project_extra: bool =
+            db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'extra'").and_then(|mut st| st.exists([])).map_err(db_err)?;
+        if !has_project_extra {
+            db.execute_batch("ALTER TABLE projects ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'").map_err(db_err)?;
         }
         db.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}")).map_err(db_err)?;
         Ok(Self { db, temp: None, temp_ids: Default::default() })
@@ -384,6 +429,7 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         tx.execute("DELETE FROM message_heads WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         tx.execute("DELETE FROM tool_claims WHERE conversation_id = ?1", [id]).map_err(db_err)?;
+        tx.execute("DELETE FROM queued_messages WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         // Documents, whiteboards and worksheets from the chat stay; they just lose the link.
         tx.execute("UPDATE artifacts SET conversation_id = NULL WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id]).map_err(db_err)?;
@@ -451,6 +497,7 @@ impl Store {
                     tool_result: extra.tool_result,
                     thinking: extra.thinking,
                     citations: extra.citations,
+                    retry: extra.retry,
                 },
             ));
         }
@@ -559,6 +606,7 @@ impl Store {
             tool_result: m.tool_result.clone(),
             thinking: m.thinking.clone(),
             citations: m.citations.clone(),
+            retry: m.retry,
         };
         let exists: Option<bool> =
             self.db.query_row("SELECT active FROM messages WHERE id = ?1", [&m.id], |r| r.get::<_, i64>(0).map(|a| a != 0)).optional().map_err(db_err)?;
@@ -595,6 +643,51 @@ impl Store {
                 .map_err(db_err)?;
         }
         tx.commit().map_err(db_err)
+    }
+
+    /// Keep a message the person sent while an answer was running (#142) until the running turn
+    /// takes it, so it survives a restart. Image bytes stay out, as in `save_message`.
+    pub fn queue_message(&self, m: &Message) -> Result<()> {
+        if self.is_temporary(&m.conversation_id)
+            && let Some(t) = &self.temp
+        {
+            return t.queue_message(m);
+        }
+        let mut m = m.clone();
+        for a in m.attachments.iter_mut() {
+            a.data_base64 = None;
+        }
+        self.db
+            .execute(
+                "INSERT INTO queued_messages (id, conversation_id, created_at, message) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET message = excluded.message",
+                params![m.id, m.conversation_id, m.created_at, serde_json::to_string(&m)?],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The running turn took a waiting message (it is a normal message now), or it went away.
+    pub fn unqueue_message(&self, id: &str) -> Result<()> {
+        if let Some(t) = &self.temp {
+            t.unqueue_message(id)?;
+        }
+        self.db.execute("DELETE FROM queued_messages WHERE id = ?1", [id]).map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Every waiting message (of all chats in the file), oldest first. One that cannot be read
+    /// (written by a newer version) is skipped.
+    pub fn queued_messages(&self) -> Result<Vec<Message>> {
+        let mut st = self.db.prepare("SELECT message FROM queued_messages ORDER BY created_at, rowid").map_err(db_err)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(m) = serde_json::from_str::<Message>(&row.map_err(db_err)?) {
+                out.push(m);
+            }
+        }
+        Ok(out)
     }
 
     /// The message a new one goes after: the head, or the end of the shown branch.
@@ -754,17 +847,24 @@ impl Store {
     // ---- projects -------------------------------------------------------------------------
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut st = self.db.prepare("SELECT id, name, instructions, created_at FROM projects ORDER BY name COLLATE NOCASE").map_err(db_err)?;
-        let rows = st.query_map([], |r| Ok(Project { id: r.get(0)?, name: r.get(1)?, instructions: r.get(2)?, created_at: r.get(3)? })).map_err(db_err)?;
+        let mut st = self.db.prepare("SELECT id, name, instructions, created_at, extra FROM projects ORDER BY name COLLATE NOCASE").map_err(db_err)?;
+        let rows = st
+            .query_map([], |r| {
+                // An extra column we cannot read (written by a newer version) counts as empty.
+                let extra: ProjectExtra = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+                Ok(Project { id: r.get(0)?, name: r.get(1)?, instructions: r.get(2)?, created_at: r.get(3)?, class_lists: extra.class_lists })
+            })
+            .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
 
     pub fn save_project(&self, p: &Project) -> Result<()> {
+        let extra = serde_json::to_string(&ProjectExtra { class_lists: p.class_lists.clone() })?;
         self.db
             .execute(
-                "INSERT INTO projects (id, name, instructions, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions",
-                params![p.id, p.name, p.instructions, p.created_at],
+                "INSERT INTO projects (id, name, instructions, created_at, extra) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions, extra = excluded.extra",
+                params![p.id, p.name, p.instructions, p.created_at, extra],
             )
             .map_err(db_err)?;
         Ok(())
@@ -902,6 +1002,57 @@ impl Store {
             .query_row("SELECT state FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2", params![id, version], |r| r.get(0))
             .optional()
             .map_err(db_err)
+    }
+
+    // ---- skill history (#148) -------------------------------------------------------------
+
+    /// Keep an earlier version of a skill; returns its number. At most `keep` are kept per skill,
+    /// the oldest go first.
+    pub fn add_skill_version(&self, skill_id: &str, created_at: i64, source: &str, skill: &str, keep: usize) -> Result<i64> {
+        let v: i64 =
+            self.db.query_row("SELECT COALESCE(MAX(version), 0) + 1 FROM skill_versions WHERE skill_id = ?1", [skill_id], |r| r.get(0)).map_err(db_err)?;
+        self.db
+            .execute(
+                "INSERT INTO skill_versions (skill_id, version, created_at, source, skill) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![skill_id, v, created_at, source, skill],
+            )
+            .map_err(db_err)?;
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        self.db
+            .execute(
+                "DELETE FROM skill_versions WHERE skill_id = ?1 AND version NOT IN
+                   (SELECT version FROM skill_versions WHERE skill_id = ?1 ORDER BY version DESC LIMIT ?2)",
+                params![skill_id, keep],
+            )
+            .map_err(db_err)?;
+        Ok(v)
+    }
+
+    /// The earlier versions of a skill, newest first.
+    pub fn skill_versions(&self, skill_id: &str) -> Result<Vec<SkillVersion>> {
+        let mut st =
+            self.db.prepare("SELECT version, created_at, source, skill FROM skill_versions WHERE skill_id = ?1 ORDER BY version DESC").map_err(db_err)?;
+        let rows = st
+            .query_map([skill_id], |r| {
+                Ok(SkillVersion { skill_id: skill_id.to_string(), version: r.get(0)?, created_at: r.get(1)?, source: r.get(2)?, skill: r.get(3)? })
+            })
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    pub fn skill_version(&self, skill_id: &str, version: i64) -> Result<Option<SkillVersion>> {
+        self.db
+            .query_row("SELECT created_at, source, skill FROM skill_versions WHERE skill_id = ?1 AND version = ?2", params![skill_id, version], |r| {
+                Ok(SkillVersion { skill_id: skill_id.to_string(), version, created_at: r.get(0)?, source: r.get(1)?, skill: r.get(2)? })
+            })
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// A deleted skill takes its history along.
+    pub fn delete_skill_versions(&self, skill_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM skill_versions WHERE skill_id = ?1", [skill_id]).map_err(db_err)?;
+        Ok(())
     }
 
     // ---- usage ----------------------------------------------------------------------------
@@ -1350,7 +1501,33 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         }
+    }
+
+    /// #142: a message sent while an answer runs waits outside the chat (no place in its branch,
+    /// no search entry, no image bytes), oldest first, until it is taken; it goes with its chat.
+    #[test]
+    fn waiting_messages_stay_out_of_the_chat_until_taken() {
+        let s = Store::open_in_memory().unwrap();
+        s.save_conversation(&conv("a", 1)).unwrap();
+        s.save_message(&msg("a", "u1", Role::User, "Erste Frage")).unwrap();
+        let mut late = msg("a", "q2", Role::User, "Zweite Frage");
+        late.created_at = 3;
+        late.attachments.push(Attachment { name: "bild.png".into(), mime: "image/png".into(), data_base64: Some("AAAA".into()), ..Default::default() });
+        s.queue_message(&late).unwrap();
+        let mut early = msg("a", "q1", Role::User, "Nimm lieber die 7b");
+        early.created_at = 2;
+        s.queue_message(&early).unwrap();
+        let waiting = s.queued_messages().unwrap();
+        assert_eq!(waiting.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["q1", "q2"]);
+        assert!(waiting[1].attachments[0].data_base64.is_none(), "image bytes stay out of the database");
+        assert_eq!(s.messages("a").unwrap().len(), 1, "not part of the chat yet");
+        assert!(s.search("Zweite", 10).unwrap().is_empty());
+        s.unqueue_message("q1").unwrap();
+        assert_eq!(s.queued_messages().unwrap().len(), 1);
+        s.delete_conversation("a").unwrap();
+        assert!(s.queued_messages().unwrap().is_empty(), "a purged chat leaves no waiting message behind");
     }
 
     /// A database from schema 2 (no `extra` column) opens, keeps its chats and stores personas.
@@ -1371,6 +1548,40 @@ mod tests {
         c.persona = Some(aiscraft_core::Persona { kind: aiscraft_core::PersonaKind::Character, id: "c1".into(), name: "Goethe".into() });
         s.save_conversation(&c).unwrap();
         assert_eq!(s.conversation("p").unwrap().unwrap().persona, c.persona);
+        let v: i64 = s.db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    /// A database from before the skill history (#148) opens, keeps its skills and keeps
+    /// versions from then on: at most `keep` per skill, numbers never reused, gone with the skill.
+    #[test]
+    fn migrates_to_skill_history_and_caps_versions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            r#"ALTER TABLE conversations ADD COLUMN sources TEXT NOT NULL DEFAULT '{}';
+               ALTER TABLE conversations ADD COLUMN extra TEXT NOT NULL DEFAULT '{}';
+               INSERT INTO settings VALUES ('skills', '[{"id":"s1","title":"Elternbrief","when":"","steps":"1. Anlass","created_at":1,"updated_at":1}]');
+               PRAGMA user_version = 4;"#,
+        )
+        .unwrap();
+        let before: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'skill_versions'").unwrap().exists([]).unwrap();
+        assert!(!before);
+        let s = Store::init(db).unwrap();
+        assert_eq!(s.setting("skills").unwrap().unwrap()[0]["title"], "Elternbrief");
+        assert!(s.skill_versions("s1").unwrap().is_empty());
+        for i in 1..=5 {
+            assert_eq!(s.add_skill_version("s1", i, "person", &format!("{{\"steps\":\"{i}\"}}"), 3).unwrap(), i);
+        }
+        s.add_skill_version("s2", 9, "learned", "{}", 3).unwrap();
+        let vs = s.skill_versions("s1").unwrap();
+        assert_eq!(vs.iter().map(|v| v.version).collect::<Vec<_>>(), [5, 4, 3], "newest first, the oldest dropped");
+        assert_eq!(s.skill_version("s1", 4).unwrap().unwrap().skill, "{\"steps\":\"4\"}");
+        assert!(s.skill_version("s1", 1).unwrap().is_none());
+        assert_eq!(s.add_skill_version("s1", 6, "restored", "{}", 3).unwrap(), 6, "numbers go on");
+        s.delete_skill_versions("s1").unwrap();
+        assert!(s.skill_versions("s1").unwrap().is_empty());
+        assert_eq!(s.skill_versions("s2").unwrap().len(), 1, "other skills keep theirs");
         let v: i64 = s.db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, SCHEMA_VERSION);
     }
@@ -1518,6 +1729,39 @@ mod tests {
         assert_eq!(v, SCHEMA_VERSION);
     }
 
+    /// Projects (#146): a database from before projects named class lists opens, its projects
+    /// keep name and instructions, take class lists and keep them across a reopen.
+    #[test]
+    fn migrates_projects_and_keeps_their_class_lists() {
+        let path = std::env::temp_dir().join(format!("aiscraft-migrate-projects-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 INSERT INTO projects VALUES ('p', 'Mathe 7b', 'Klasse 7, Lehrplan Bayern', 5);
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let old = s.projects().unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!((old[0].name.as_str(), old[0].instructions.as_str(), old[0].created_at), ("Mathe 7b", "Klasse 7, Lehrplan Bayern", 5));
+        assert!(old[0].class_lists.is_empty());
+        let mut p = old[0].clone();
+        p.class_lists = vec!["liste-7b".into(), "liste-ag".into()];
+        s.save_project(&p).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.projects().unwrap(), vec![p.clone()], "the lists survive a reopen");
+        // A broken extra column (a newer version's) reads as no lists, never as an error.
+        s.db.execute("UPDATE projects SET extra = 'kaputt' WHERE id = 'p'", []).unwrap();
+        assert!(s.projects().unwrap()[0].class_lists.is_empty());
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn migrates_schema_1_and_keeps_sources() {
         let path = std::env::temp_dir().join(format!("aiscraft-migrate-{}.db", std::process::id()));
@@ -1548,7 +1792,7 @@ mod tests {
         s.save_backend(&BackendConfig { name: "Y".into(), ..b.clone() }).unwrap();
         assert_eq!(s.backends().unwrap()[0].name, "Y");
 
-        s.save_project(&Project { id: "p".into(), name: "Mathe 7b".into(), instructions: "Du bist…".into(), created_at: 0 }).unwrap();
+        s.save_project(&Project { id: "p".into(), name: "Mathe 7b".into(), instructions: "Du bist…".into(), created_at: 0, class_lists: vec![] }).unwrap();
         let mut c = conv("c", 1);
         c.project_id = Some("p".into());
         s.save_conversation(&c).unwrap();

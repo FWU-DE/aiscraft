@@ -19,6 +19,8 @@ enum Reply {
     Status(u16, &'static str),
     /// Stream this text once the flag is set (checked every few milliseconds).
     After(Arc<AtomicBool>, &'static str),
+    /// Ask for this tool with these arguments (JSON text).
+    Tool(&'static str, &'static str),
 }
 
 /// An OpenAI-compatible server: `/models` lists `models`, each chat request is answered as
@@ -67,6 +69,13 @@ fn scripted(engine: &Engine, models: &'static str, reply: impl Fn(&str) -> Reply
                             let head =
                                 format!("HTTP/1.1 {code} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
                             let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
+                            return;
+                        }
+                        Reply::Tool(name, args) => {
+                            let c1 = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name": name,"arguments": args}}]}}]});
+                            let c2 = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
+                            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
+                            let _ = sock.write_all(format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n").as_bytes()).await;
                             return;
                         }
                         Reply::Text(t) => t,
@@ -469,4 +478,73 @@ fn a_backup_model_steps_in_when_the_model_fails() {
     assert!(engine.call("fallback.set", json!({"models": [{"backend": "nix", "model": "x"}]})).is_err());
     assert!(engine.call("fallback.set", json!({"models": [{"backend": first, "model": ""}]})).is_err());
     assert!(engine.call("settings.set", json!({"key": "fallback_other_services", "value": true})).is_err(), "only through fallback.set");
+}
+
+/// #147 (Nod 0.10.1 Retry, nod#1523): a reply that failed before anything ran (503) offers
+/// „Erneut versuchen“, and `chat.retry` sends the same request again; an invalid request (400)
+/// offers no retry and says what to change; after a tool step no retry is offered.
+#[test]
+fn retry_only_when_nothing_ran_and_the_cause_may_pass() {
+    let up = Arc::new(AtomicBool::new(false));
+    let up2 = up.clone();
+    let (engine, _, seen) = engine_with(r#"{"data":[{"id":"m"}]}"#, move |body| {
+        if body.contains("Netzprobe") {
+            if up2.load(Ordering::SeqCst) { Reply::Text("Jetzt klappt es") } else { Reply::Status(503, r#"{"error":{"message":"Server überlastet"}}"#) }
+        } else if body.contains("Zu lang") {
+            Reply::Status(400, r#"{"error":{"message":"Die Nachricht ist zu lang"}}"#)
+        } else if body.contains("Fotosynthese") {
+            if body.contains(r#""role":"tool""#) {
+                Reply::Status(503, r#"{"error":{"message":"Server überlastet"}}"#)
+            } else {
+                Reply::Tool("history_search", r#"{"query":"Fotosynthese"}"#)
+            }
+        } else {
+            Reply::Text("Okay.")
+        }
+    });
+    let last = |e: &Engine| e.state().messages.last().cloned().unwrap();
+
+    // Server error before anything ran: retry offered, and it works.
+    assert!(engine.call("chat.send", json!({"text": "Netzprobe"})).is_err());
+    let failed = last(&engine);
+    assert!(failed.error.as_deref().is_some_and(|e| e.contains("überlastet")), "{:?}", failed.error);
+    assert!(failed.retry, "a 503 before any tool step may be sent again");
+    let conv = engine.state().current.clone().unwrap();
+    let stored = engine.ctx().store(|st| st.messages(&conv)).unwrap();
+    assert!(stored.last().unwrap().retry, "the mark survives a restart");
+    let before = seen.lock().unwrap().len();
+    up.store(true, Ordering::SeqCst);
+    let out = engine.call("chat.retry", json!({})).unwrap();
+    assert_eq!(out["text"], "Jetzt klappt es");
+    let s = engine.state();
+    let roles: Vec<_> = s.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["user", "assistant"], "the request is sent again, not a second user message");
+    let ok = s.messages.last().unwrap();
+    assert!(ok.error.is_none() && !ok.retry);
+    assert_eq!(s.variants.get(&ok.id).map(|v| v.count), Some(2), "the failed answer stays as an older version");
+    assert!(seen.lock().unwrap().len() > before);
+    assert!(engine.call("chat.retry", json!({})).is_err(), "nothing failed: nothing to retry");
+
+    // An invalid request: no retry, the error says what to change.
+    engine.call("chat.new", json!({})).unwrap();
+    assert!(engine.call("chat.send", json!({"text": "Zu lang"})).is_err());
+    let invalid = last(&engine);
+    assert!(!invalid.retry);
+    let err = invalid.error.unwrap();
+    assert!(err.contains("zu lang") && err.contains(aiscraft_core::CHANGE_REQUEST_HINT), "{err}");
+    let before = seen.lock().unwrap().len();
+    assert!(engine.call("chat.retry", json!({})).is_err());
+    assert_eq!(seen.lock().unwrap().len(), before, "no request for a refused retry");
+
+    // After a tool step: never offered, also when the server failed only afterwards.
+    engine.call("chat.new", json!({})).unwrap();
+    assert!(engine.call("chat.send", json!({"text": "Was weißt du über Fotosynthese?"})).is_err());
+    let s = engine.state();
+    let roles: Vec<_> = s.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant"], "the tool ran");
+    let after_tool = s.messages.last().unwrap();
+    assert!(after_tool.error.is_some() && !after_tool.retry, "no retry after a tool step");
+    let before = seen.lock().unwrap().len();
+    assert!(engine.call("chat.retry", json!({})).is_err());
+    assert_eq!(seen.lock().unwrap().len(), before);
 }

@@ -32,6 +32,10 @@ const STAY_FRAMES: usize = 40;
 /// An answer that tests wrapping: a wide table, a long code line, a long word and a long URL.
 const LONG_ANSWER: &str = "## Photosynthese im Überblick\n\nPflanzen bauen aus Licht, Wasser und Kohlenstoffdioxid Traubenzucker auf. Ein sehr langes Wort: Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellungsbetrieb. Eine lange Adresse: https://example.org/unterricht/biologie/klasse-7/photosynthese/arbeitsmaterialien/versuche/blattfarbstoffe-chromatographie-anleitung-fuer-schuelerinnen-und-schueler.html\n\n| Stoff | Rolle | Wo | Wann | Menge | Hinweis für den Unterricht |\n|---|---|---|---|---|---|\n| Chlorophyll | fängt das Licht ein | Chloroplasten | tagsüber | viel | grüner Blattfarbstoff, mit Chromatographie sichtbar machen |\n| Wasser | liefert Elektronen | Wurzeln, Leitbündel | immer | sehr viel | Versuch mit gefärbtem Wasser und Selleriestangen |\n\n```python\n# Eine absichtlich sehr lange Codezeile, die nicht umbrochen werden darf und seitlich scrollen muss\nsauerstoff_pro_stunde = blaetter * flaeche_pro_blatt_in_quadratzentimetern * lichtstaerke_in_lux * wirkungsgrad / 1000\n```\n\n1. Blätter nehmen **Kohlenstoffdioxid** auf.\n2. Die Wurzeln liefern **Wasser**.\n\n> 6 CO2 + 6 H2O → C6H12O6 + 6 O2\n\nSoll ich daraus ein Arbeitsblatt machen?";
 
+/// Answer cards (#150) with long texts: a schedule, a comparison with four columns, a list with
+/// a long link and a choice.
+const CARD_ANSWER: &str = "Vorschlag:\n\n```aiscraft-card\n{\"type\":\"schedule\",\"title\":\"Photosynthese in der Klasse 7b, Doppelstunde mit Versuch und Sicherung\",\"items\":[{\"time\":\"08:00–08:10 Uhr (Einstieg)\",\"title\":\"Einstieg mit einem Foto einer Pflanze im Dunkeln und im Licht\",\"detail\":\"Die Klasse stellt Vermutungen an; die Vermutungen kommen an die Tafel und werden am Ende der Stunde mit dem Ergebnis verglichen.\"},{\"time\":\"08:10\",\"title\":\"Versuch\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"comparison\",\"title\":\"Vier Varianten\",\"columns\":[\"Grundlegend mit Wortspeicher\",\"Erweitert\",\"Donaudampfschifffahrtsgesellschaft\",\"Förderung\"],\"rows\":[{\"label\":\"Aufgabenarten und Umfang\",\"values\":[\"5 Lückentexte mit Wortspeicher und Bildern\",\"3 Lückentexte, 2 Transferfragen\",\"Kapitänsmützenabzeichenherstellungsbetrieb\",\"\"]}]}\n```\n\n```aiscraft-card\n{\"type\":\"list\",\"items\":[{\"title\":\"Lehrplan\",\"detail\":\"Der Lehrplan für Biologie in der Sekundarstufe I, Abschnitt Stoffwechsel der Pflanzen\",\"link\":\"https://example.org/unterricht/biologie/klasse-7/photosynthese/arbeitsmaterialien/versuche/blattfarbstoffe-chromatographie.html\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Variante soll ich als Arbeitsblatt ausarbeiten, mit Lösungen und Hinweisen?\",\"options\":[{\"label\":\"Grundlegend mit Wortspeicher und Bildern zu jeder Aufgabe\",\"detail\":\"Für Kinder, die noch Hilfe beim Lesen brauchen, mit kurzen Sätzen und einem Wortspeicher am Rand\"},{\"label\":\"Erweitert\"}]}\n```";
+
 /// A local OpenAI-compatible server that always streams `answer`; a request that says „langsam“
 /// never gets one (a task that keeps running, #69).
 fn answer_backend(engine: &Engine, answer: &'static str) -> String {
@@ -82,6 +86,7 @@ fn answer_backend(engine: &Engine, answer: &'static str) -> String {
                         let _ = sock.write_all(format!("data: {c}\n\ndata: {done}\n\ndata: [DONE]\n\n").as_bytes()).await;
                         return;
                     }
+                    let answer = if text.contains("Stundenablauf") { CARD_ANSWER } else { answer };
                     let c = json!({"choices":[{"delta":{"content": answer}}]});
                     let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
                     let _ = sock.write_all(format!("data: {c}\n\ndata: [DONE]\n\n").as_bytes()).await;
@@ -346,6 +351,13 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
     h.key_press(egui::Key::Escape);
     settle(&mut h, &at("Chat, Suche geschlossen"), |h| !label(h, "Im Chat suchen"));
 
+    // Answer cards (#150): schedule, comparison, list with a link and an open choice.
+    call(&engine, "chat.new", json!({}));
+    call(&engine, "chat.send", json!({"text": "Stundenablauf Photosynthese"}));
+    settle(&mut h, &at("Chat mit Antwortkarten"), |h| h.query_all_by_label("Erweitert").count() >= 2 && label(h, "Kopieren"));
+    check(&mut h, &at("Chat mit Antwortkarten"));
+    call(&engine, "chat.open", json!({"id": chat}));
+
     // A connector tool's result with a view (#74): the card under it.
     let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/examples/fake_server");
     if fake.is_file() {
@@ -490,6 +502,29 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
     }
     show(&mut h, &tx, "none");
 
+    // „Frühere Fassungen“ of a skill (#148), with a long title and long steps.
+    let skill = call(
+        &engine,
+        "skill.create",
+        json!({"title": "Elternbrief zum Wandertag der Klassen 5 bis 7 mit Rücklaufzettel und Kostenaufstellung", "when": "Wenn ein Elternbrief gebraucht wird", "steps": "1. Anlass klären"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for i in 1..=3 {
+        let steps = (1..=8)
+            .map(|n| format!("{n}. Schritt {n} der Fassung {i}, mit einer recht langen Beschreibung, was dabei zu beachten ist"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        call(&engine, "skill.update", json!({"id": skill, "steps": steps}));
+    }
+    let what = at("Frühere Fassungen eines Vorgehens");
+    show(&mut h, &tx, &format!("skill_history:{skill}"));
+    settle(&mut h, &what, |h| label(h, "Frühere Fassungen") && h.query_all(By::new().label("Wiederherstellen")).count() == 3);
+    check(&mut h, &what);
+    show(&mut h, &tx, "none");
+    call(&engine, "skill.delete", json!({"id": skill}));
+
     // The setup of „Namen schützen“ (#73), every step, with a class list with a long name.
     let list = call(
         &engine,
@@ -548,6 +583,17 @@ Igel, Winterschlaf und Fotosynthese.",
     )
     .unwrap();
     call(&engine, "project.file_add", json!({"project": pid, "path": file.display().to_string()}));
+    // Class lists of the project (#146): one imported for it, one of another project it names,
+    // one it could name.
+    call(
+        &engine,
+        "privacy.list_add",
+        json!({"name": "Klasse 7b mit einem recht langen Namen für die Liste", "text": "Lea Müller\nJonas Schmidt", "project": pid}),
+    );
+    let other = call(&engine, "project.create", json!({"name": "Förderkurs Deutsch"}))["id"].as_str().unwrap().to_string();
+    let named = call(&engine, "privacy.list_add", json!({"name": "Förderkurs", "text": "Mia Wagner", "project": other}))["id"].as_str().unwrap().to_string();
+    call(&engine, "privacy.list_add", json!({"name": "AG Robotik", "text": "Emre Yilmaz", "project": other}));
+    call(&engine, "privacy.project_lists", json!({"project": pid, "lists": [named]}));
     let tpl = engine.state().templates.iter().find(|t| t.title == "Unterrichtsstunde planen").map(|t| t.id.clone()).unwrap();
     for (view, what, ready) in [
         ("Vorlage ausfüllen", format!("template:{tpl}"), "Ins Eingabefeld"),
@@ -557,7 +603,7 @@ Igel, Winterschlaf und Fotosynthese.",
         // Apps verbinden (#26): the setup of a catalog entry, with the sign-in and with a password.
         ("App verbinden (Microsoft 365)", "app_connect:outlook-calendar".to_string(), "Im Browser anmelden"),
         ("App verbinden (CalDAV)", "app_connect:caldav".to_string(), "App-Passwort *"),
-        ("Projekt mit Projektwissen", format!("project:{pid}"), "Datei hinzufügen …"),
+        ("Projekt mit Projektwissen und Klassenlisten", format!("project:{pid}"), "AG Robotik (1 Name)"),
         ("Chats übernehmen", "import_chats".to_string(), "Exportdatei wählen …"),
     ] {
         show(&mut h, &tx, &what);
@@ -566,6 +612,20 @@ Igel, Winterschlaf und Fotosynthese.",
         show(&mut h, &tx, "none");
     }
     let _ = std::fs::remove_file(&file);
+
+    // The sidebar groups chats by project (#146): a chat with a long title in the project, its
+    // group unfolded.
+    call(&engine, "chat.new", json!({"project": pid}));
+    call(&engine, "chat.send", json!({"text": "Stundenentwurf Fotosynthese mit Versuch zur Stärkebildung und Arbeitsblatt für die Gruppenarbeit"}));
+    settle(&mut h, &at("Projekt in der Seitenleiste"), |h| label(h, "Neuer Chat im Projekt"));
+    check(&mut h, &at("Projekt in der Seitenleiste"));
+    // „Neu in Version X“ (#153), opened from the menu: every version's notes, scrolled.
+    call(&engine, "app.whats_new", json!({}));
+    settle(&mut h, &at("Was ist neu"), |h| label(h, "Alles klar") && h.query_by_label_contains("Neu in Version").is_some());
+    check(&mut h, &at("Was ist neu"));
+    call(&engine, "app.whats_new_seen", json!({}));
+    show(&mut h, &tx, "none");
+    settle(&mut h, &at("Was ist neu geschlossen"), |h| !label(h, "Alles klar"));
 
     // Archive and trash (#77), with long titles and the entries at the bottom of the sidebar.
     for (text, cmd) in [

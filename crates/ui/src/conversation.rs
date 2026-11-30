@@ -69,6 +69,7 @@ impl AisCraftApp {
                 }
                 self.approval_cards(ui);
                 self.browser_takeover_panel(ui);
+                self.queued_messages(ui);
                 ui.add_space(20.0);
             });
         });
@@ -438,6 +439,21 @@ impl AisCraftApp {
         });
     }
 
+    /// Messages sent while the answer runs (#142): shown as „wartet“ until the turn takes them.
+    fn queued_messages(&mut self, ui: &mut Ui) {
+        let Some(conv) = self.state.current.clone() else { return };
+        let waiting = self.state.queued.get(&conv).cloned().unwrap_or_default();
+        for mut m in waiting {
+            // Placeholders of „Namen schützen“ shown as the names, as in the chat (#55).
+            m.content = self.engine.reveal(&conv, &m.content);
+            self.user_message(ui, &m);
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                ui.label(small_muted(&self.tokens, "wartet: wird in dieser Antwort mitbeantwortet"));
+            });
+            ui.add_space(18.0);
+        }
+    }
+
     fn user_message(&mut self, ui: &mut Ui, m: &Message) {
         let t = self.tokens.clone();
         if let Some((id, text)) = self.editing.as_mut()
@@ -718,8 +734,11 @@ impl AisCraftApp {
             // and Mermaid diagrams are drawn by crate::markup. Cited statements get [n] markers
             // (#39) that open the citation like the entries under the answer.
             let content = crate::citations::with_markers(&m.content, &m.citations);
+            let mut choice_k = 0;
             for (k, seg) in crate::markup::segments(&content).into_iter().enumerate() {
                 match seg {
+                    // Answer cards (#150); a choice is picked with chat.pick.
+                    crate::markup::Segment::Card(card) => self.card_block(ui, m, &card, &mut choice_k),
                     crate::markup::Segment::Plot(src) => self.plot_block(ui, &m.id, k, src),
                     crate::markup::Segment::App(src) => self.learn_card(ui, aiscraft_core::ArtifactKind::App, src),
                     crate::markup::Segment::Worksheet(src) => self.learn_card(ui, aiscraft_core::ArtifactKind::Worksheet, src),
@@ -755,8 +774,14 @@ impl AisCraftApp {
                 .show(ui, |ui| {
                     ui.label(RichText::new(err).color(t.danger));
                     ui.horizontal(|ui| {
-                        if is_last && ui.button("Erneut versuchen").clicked() {
-                            self.run("chat.regenerate", json!({}));
+                        // #147: the engine says whether sending again may help (nothing ran yet,
+                        // a cause that may pass); otherwise the error says what to change.
+                        if is_last
+                            && m.retry
+                            && !generating
+                            && ui.button("Erneut versuchen").on_hover_text("Dieselbe Anfrage noch einmal senden; bisher lief noch kein Werkzeug").clicked()
+                        {
+                            self.run("chat.retry", json!({}));
                         }
                         let backend = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.backend_id.clone());
                         if let Some(b) = backend
@@ -1010,29 +1035,7 @@ impl AisCraftApp {
     }
 }
 
-/// Assumed context window when neither the service nor the model name tells (most current models
-/// take at least this much).
-const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
-
-/// The usual context window of well-known model families, by the model id (lower case match).
-pub(crate) fn known_context_window(model_id: &str) -> Option<u64> {
-    let id = model_id.to_ascii_lowercase();
-    let table: [(&str, u64); 12] = [
-        ("claude", 200_000),
-        ("gemini", 1_000_000),
-        ("gpt-4.1", 1_000_000),
-        ("gpt-5", 400_000),
-        ("gpt-4o", 128_000),
-        ("o3", 200_000),
-        ("o4", 200_000),
-        ("mistral-large", 128_000),
-        ("llama-3", 128_000),
-        ("llama3", 128_000),
-        ("qwen", 32_000),
-        ("deepseek", 128_000),
-    ];
-    table.iter().find(|(k, _)| id.contains(k)).map(|(_, w)| *w)
-}
+use aiscraft_core::{ASSUMED_CONTEXT_WINDOW, known_context_window};
 
 /// A ring that fills clockwise from the top with `frac` of a full turn.
 fn context_ring(p: &egui::Painter, center: egui::Pos2, radius: f32, frac: f32, track: egui::Color32, fill: egui::Color32) {
@@ -1329,8 +1332,8 @@ impl AisCraftApp {
         let t = self.tokens.clone();
         let Some(conv) = self.state.current.clone() else { return };
         for a in self.state.approvals.iter().filter(|a| a.conversation_id == conv).cloned().collect::<Vec<_>>() {
-            if let Some(allow) = crate::approval::card(ui, &t, &a) {
-                self.run("tool.answer", json!({"id": a.id, "allow": allow}));
+            if let Some(answer) = crate::approval::card(ui, &t, &a) {
+                self.run("tool.answer", answer.params(&a.id));
             }
             ui.add_space(8.0);
         }
@@ -1553,11 +1556,8 @@ impl AisCraftApp {
             self.context_hint(ui);
         }
         // The topic for a pending „Erstellen“ goes to its command, not into the chat as a message.
-        if send
-            && !generating
-            && let Some((cmd, _)) = self.create_pending
-        {
-            if crate::learn_panel::topic_usable(&self.composer) {
+        if send && let Some((cmd, _)) = self.create_pending {
+            if !generating && crate::learn_panel::topic_usable(&self.composer) {
                 let topic = std::mem::take(&mut self.composer).trim().to_string();
                 self.create_pending = None;
                 self.run(cmd, json!({"topic": topic}));
@@ -1565,7 +1565,7 @@ impl AisCraftApp {
             self.focus_composer = true;
             send = false;
         }
-        if send && !generating {
+        if send && !(generating && image_mode) {
             let text = std::mem::take(&mut self.composer);
             let files: Vec<String> = self.pending_files.drain(..).map(|p| p.display().to_string()).collect();
             let links = std::mem::take(&mut self.pending_links);
@@ -1598,6 +1598,9 @@ impl AisCraftApp {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ok = !self.composer.trim().is_empty() || !self.pending_files.is_empty() || !self.pending_links.is_empty();
+                // While an answer runs, typed text can still be sent: it waits and is answered in
+                // the same turn (#142); Esc stops.
+                let generating = generating && !(ok && !image_mode);
                 let (rect, b) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
                 let name = if generating { "Anhalten (Esc)" } else { "Senden" };
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, generating || ok, name));

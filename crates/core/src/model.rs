@@ -136,6 +136,11 @@ pub struct Message {
     /// Passages of attached documents or web pages that back statements of this answer (#39).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<Citation>,
+    /// A failed answer that may simply be sent again („Erneut versuchen“, #147): it failed before
+    /// any tool step ran, for a cause that may pass (network, server error, rate limit, timeout).
+    /// The engine decides; the UI only shows the button.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 /// A passage that backs a statement of an answer (#39, Claude's citations): where in an attached
@@ -595,13 +600,19 @@ impl Sources {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A project (#146), e.g. „Mathe 7b“: groups chats that share instructions, files (its knowledge,
+/// [`ProjectFile`]) and class lists.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
     /// Custom instructions sent as the system prompt of every chat in the project.
     pub instructions: String,
     pub created_at: Millis,
+    /// Class lists („Namen schützen“, #55) the project names, by id: every chat in the project
+    /// protects their names automatically (owner's decision on #146). Only ids, never names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub class_lists: Vec<String>,
 }
 
 /// A file in a project's knowledge (#32): its text is extracted on the device and searched; the
@@ -779,6 +790,30 @@ pub struct ModelInfo {
     /// How many input tokens the model accepts, when the backend says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+}
+
+/// Assumed context window when neither the service nor the model name tells (most current models
+/// take at least this much).
+pub const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
+
+/// The usual context window of well-known model families, by the model id (lower case match).
+pub fn known_context_window(model_id: &str) -> Option<u64> {
+    let id = model_id.to_ascii_lowercase();
+    let table: [(&str, u64); 12] = [
+        ("claude", 200_000),
+        ("gemini", 1_000_000),
+        ("gpt-4.1", 1_000_000),
+        ("gpt-5", 400_000),
+        ("gpt-4o", 128_000),
+        ("o3", 200_000),
+        ("o4", 200_000),
+        ("mistral-large", 128_000),
+        ("llama-3", 128_000),
+        ("llama3", 128_000),
+        ("qwen", 32_000),
+        ("deepseek", 128_000),
+    ];
+    table.iter().find(|(k, _)| id.contains(k)).map(|(_, w)| *w)
 }
 
 /// The model answers through Anthropic's Messages API: Claude (API), or Claude on Vertex AI.

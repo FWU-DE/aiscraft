@@ -89,6 +89,7 @@ fn ensure_conversation(c: &Ctx, first_text: &str) -> Result<String> {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     });
     c.store(|st| st.save_conversation(&conv))?;
     if let Some(g) = &greeting {
@@ -155,6 +156,7 @@ pub(crate) async fn complete(c: &Ctx, system: Option<&str>, prompt: &str) -> Res
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     let req = ChatRequest {
         conversation_id: new_id(),
@@ -228,12 +230,12 @@ pub(crate) async fn send_full(
     if state.selection.model_id.is_empty() {
         return Err(Error::invalid(format!("Kein Modell gewählt. {} ist vielleicht nicht angemeldet.", backend.config().name)));
     }
-    if let Some(cur) = &state.current
-        && state.is_generating(cur)
-    {
+    // While an answer runs, the message waits and is answered in the same turn (#142).
+    let running = state.current.as_ref().is_some_and(|cur| state.is_generating(cur));
+    let kind = state.current.as_ref().and_then(|id| state.conversation(id)).map(|c| c.kind).unwrap_or(state.selection.kind);
+    if running && kind == ConversationKind::Image {
         return Err(Error::invalid("Die vorige Antwort läuft noch"));
     }
-    let kind = state.current.as_ref().and_then(|id| state.conversation(id)).map(|c| c.kind).unwrap_or(state.selection.kind);
     // „Namen schützen“ (#55): the message keeps what leaves the device; the names stay in the
     // chat's mapping, the title too (the UI shows it with the names). `raw` is the person's own
     // text, for memory notes.
@@ -327,22 +329,26 @@ pub(crate) async fn send_full(
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     if let Some((p, _)) = &protection {
         crate::privacy::save_mapping(&c, &conv, &p.mapping)?;
         user.activity.push(protected_step(p.replaced()));
     }
-    c.store(|st| st.save_message(&user))?;
-    // The state is copied on every change; image bytes stay out of it (requests read the copy).
-    let mut shown = user.clone();
-    for a in shown.attachments.iter_mut() {
-        a.data_base64 = None;
-    }
-    c.update(|s| {
-        if s.current.as_deref() == Some(&conv) {
-            s.messages.push(shown);
+    let queued = running && queue(&c, &conv, &user)?;
+    if !queued {
+        c.store(|st| st.save_message(&user))?;
+        // The state is copied on every change; image bytes stay out of it (requests read the copy).
+        let mut shown = user.clone();
+        for a in shown.attachments.iter_mut() {
+            a.data_base64 = None;
         }
-    });
+        c.update(|s| {
+            if s.current.as_deref() == Some(&conv) {
+                s.messages.push(shown);
+            }
+        });
+    }
 
     // A temporary chat leaves no notes behind (#34).
     let temporary = c.state().conversation(&conv).is_some_and(|x| x.temporary);
@@ -358,6 +364,9 @@ pub(crate) async fn send_full(
             format!("Gemerkt ({}): {note_text}", area.label()),
             Some(NoticeAction { label: "Rückgängig".into(), command: "memory.archive".into(), params: json!({"id": nid}) }),
         );
+    }
+    if queued {
+        return Ok(json!({"conversation_id": conv, "message_id": user.id, "queued": true}));
     }
 
     // The open document: for Claude (API) a document of its own that the answer can cite (#39),
@@ -419,6 +428,7 @@ pub(crate) async fn send_background(c: &Ctx, conv_id: &str, prompt: &str) -> Res
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     c.store(|st| st.save_message(&user))?;
     put_message(c, conv_id, &user);
@@ -457,6 +467,27 @@ pub(crate) async fn regenerate(c: Ctx) -> Result<Value> {
         restore_fork(&c, &conv, &id);
     }
     out
+}
+
+/// „Erneut versuchen“ (#147): send the request of the failed last answer again, only when the
+/// engine marked that answer as safe to repeat (it failed before any tool step ran, for a cause
+/// that may pass). The failed answer stays as an older version.
+pub(crate) async fn retry(c: Ctx) -> Result<Value> {
+    let state = c.state();
+    let conv = state.current.clone().ok_or_else(|| Error::invalid("Kein Chat offen"))?;
+    if state.is_generating(&conv) {
+        return Err(Error::invalid("Die Antwort läuft noch"));
+    }
+    match state.messages.last() {
+        Some(m) if m.role == Role::Assistant && m.error.is_some() && m.retry => {}
+        Some(m) if m.role == Role::Assistant && m.error.is_some() => {
+            return Err(Error::invalid(
+                "Diese Antwort wird nicht einfach noch einmal gesendet: Entweder lief schon ein Werkzeugschritt, oder die Anfrage selbst muss sich ändern. Bitte die Nachricht anpassen und neu senden.",
+            ));
+        }
+        _ => return Err(Error::invalid("Die letzte Antwort ist nicht fehlgeschlagen; nichts zu wiederholen")),
+    }
+    regenerate(c).await
 }
 
 pub(crate) async fn edit(c: Ctx, message_id: String, text: String) -> Result<Value> {
@@ -726,6 +757,7 @@ fn new_answer(conv_id: &str, model_name: &str) -> Message {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     }
 }
 
@@ -829,6 +861,78 @@ pub(crate) fn put_message(c: &Ctx, conv_id: &str, m: &Message) {
     });
 }
 
+/// At most this many messages wait for one running answer (#142).
+const MAX_QUEUED: usize = 20;
+
+/// Keep `user` waiting for the running answer in `conv` (#142): stored, so it survives a restart,
+/// and shown as „wartet“. `false` when the answer ended meanwhile: then it is sent as usual.
+fn queue(c: &Ctx, conv: &str, user: &Message) -> Result<bool> {
+    if c.state().queued.get(conv).is_some_and(|q| q.len() >= MAX_QUEUED) {
+        return Err(Error::invalid(format!("Höchstens {MAX_QUEUED} Nachrichten können warten, bis die Antwort fertig ist")));
+    }
+    c.store(|st| st.queue_message(user))?;
+    let mut shown = user.clone();
+    for a in shown.attachments.iter_mut() {
+        a.data_base64 = None;
+    }
+    let waiting = c.update(|s| {
+        let on = s.is_generating(conv);
+        if on {
+            s.queued.entry(conv.to_string()).or_default().push(shown);
+        }
+        on
+    });
+    if !waiting {
+        c.store(|st| st.unqueue_message(&user.id))?;
+    }
+    Ok(waiting)
+}
+
+/// The waiting messages become normal messages of the chat, after everything so far (#142).
+/// Returns how many there were.
+fn settle_queued(c: &Ctx, conv: &str, waiting: Vec<Message>) -> usize {
+    let n = waiting.len();
+    for m in waiting {
+        // Taken out of the queue only once it is a message of the chat: nothing gets lost.
+        if c.store(|st| st.save_message(&m)).is_ok() {
+            let _ = c.store(|st| st.unqueue_message(&m.id));
+        }
+        c.update(|s| {
+            if s.current.as_deref() == Some(conv) && !s.messages.iter().any(|x| x.id == m.id) {
+                s.messages.push(m);
+            }
+        });
+    }
+    n
+}
+
+/// Take the messages that waited for this answer into the chat (#142).
+fn take_queued(c: &Ctx, conv: &str) -> usize {
+    let waiting = c.update(|s| s.queued.remove(conv).unwrap_or_default());
+    settle_queued(c, conv, waiting)
+}
+
+/// After a restart: messages that were still waiting are normal messages of their chat; they go
+/// along with the next message (#142).
+pub(crate) fn restore_queued(c: &Ctx) {
+    let waiting = c.store(|st| st.queued_messages()).unwrap_or_default();
+    for m in waiting {
+        let conv = m.conversation_id.clone();
+        // A chat that is gone takes its waiting messages with it.
+        if c.store(|st| st.conversation(&conv)).ok().flatten().is_none() {
+            let _ = c.store(|st| st.unqueue_message(&m.id));
+            continue;
+        }
+        settle_queued(c, &conv, vec![m]);
+    }
+}
+
+/// A new answer for what waited after the turn ended (#142), behind a boxed future declared
+/// `Send` (the generation starts itself again).
+fn answer_queued(c: Ctx, conv_id: String) -> futures::future::BoxFuture<'static, Result<Value>> {
+    Box::pin(async move { generate_with(c, conv_id, None, true).await })
+}
+
 async fn generate_with(c: Ctx, conv_id: String, context: Option<String>, interactive: bool) -> Result<Value> {
     generate_with_doc(c, conv_id, context, None, interactive).await
 }
@@ -870,6 +974,13 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             Some(s) => format!("{s}\n\n{note}"),
             None => note,
         })
+    };
+    // Answer cards (#150): where the app writes the system prompt and the model may use tools;
+    // AIS.chat's prompt is set on its server.
+    let system = match system {
+        _ if !(caps.system_prompt && (!tools.is_empty() || bridge.is_some())) => system,
+        Some(s) => Some(format!("{s}\n\n{}", crate::cards::CARD_NOTE)),
+        None => Some(crate::cards::CARD_NOTE.to_string()),
     };
 
     // Backends without a system prompt (AIS.chat): memory and project instructions go at the top of
@@ -952,11 +1063,17 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     let mut read_pages: Vec<aiscraft_core::ActivityLink> = Vec::new();
     // What the trust check may rely on: the owner's own messages as stored (no attached text,
     // no tool results, no names swapped for placeholders), each with the answer it replied to.
-    let evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
+    let mut evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
     // Backup models (#66): where the request goes now, and who may step in when the model fails.
     let mut fallbacks = crate::fallback::chain(&c, &conv);
     let (mut active, mut active_id, mut model_id) = (backend.clone(), conv.backend_id.clone(), conv.model_id.clone());
     let mut fallback_step: Option<aiscraft_core::ActivityStep> = None;
+    // Whether a tool step of this answer ran (or was about to): then a failure is never offered
+    // „Erneut versuchen“, a call cut off midway stays uncertain (#24, #147).
+    let mut tool_step = false;
+    if let Ok(mut used) = c.0.bridge_used.lock() {
+        used.remove(&conv_id);
+    }
     for round in 0..MAX_TOOL_ROUNDS {
         let mut history = c.store(|st| st.messages(&conv_id))?;
         history.retain(|m| m.id != answer.id);
@@ -1009,6 +1126,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             web: active_caps.web.search_per_request() && conv.sources.web,
             effort: conv.sources.effort.clone(),
         };
+        // What this request takes of the model's context, so tool results fit in the rest (#143).
+        let used = crate::room::request_chars(&req);
         let round_result = stream_round(&c, &active, req, &mut answer, &conv_id, &mut cancel_rx).await;
         crate::action_log::model(&c, &conv_id, &active_id, &model_name, answer.usage, "Antwort");
         // Pages read over the tool bridge (Claude CLI, #122) are sources of this answer.
@@ -1033,8 +1152,19 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             answer.activity.push(step.clone());
         }
         match round_result {
-            Ok(calls) if calls.is_empty() => break,
+            // Messages the person sent meanwhile are answered in the same turn (#142).
+            Ok(calls) if calls.is_empty() => {
+                if !interactive || round + 1 == MAX_TOOL_ROUNDS || *cancel_rx.borrow() || take_queued(&c, &conv_id) == 0 {
+                    break;
+                }
+                put_message(&c, &conv_id, &answer);
+                evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
+                answer = new_answer(&conv_id, &model_name);
+                answer.activity.extend(fallback_step.clone());
+                put_message(&c, &conv_id, &answer);
+            }
             Ok(calls) => {
+                tool_step = true;
                 answer.tool_calls = calls.clone();
                 put_message(&c, &conv_id, &answer);
                 if *cancel_rx.borrow() {
@@ -1042,7 +1172,11 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                     break;
                 }
                 let outcomes = crate::tools::run_step(&c, &conv_id, &calls, &evidence, interactive).await;
+                // Each result gets its share of the room the next request leaves in the model's
+                // context: the request so far plus this answer, minus a reserve for the reply.
+                let limit = crate::room::per_result(crate::room::window(&c, &active_id, &model_id), used + crate::room::message_chars(&answer), calls.len());
                 for (call, (text, is_error, outcome)) in calls.into_iter().zip(outcomes) {
+                    let text = crate::tools::fit(text, limit);
                     if let Some(link) = crate::tools::fetched_link(&call, &text).filter(|_| !is_error)
                         && !read_pages.iter().any(|l| l.url == link.url)
                     {
@@ -1069,6 +1203,11 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                 if *cancel_rx.borrow() {
                     result = Err(Error::cancelled());
                     break;
+                }
+                // A follow-up sent meanwhile („nimm lieber die 7b“) steers the next round and is
+                // the owner's words for the next step's trust check (#142).
+                if interactive && take_queued(&c, &conv_id) > 0 {
+                    evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
                 }
                 answer = new_answer(&conv_id, &model_name);
                 // Pages read for the answer are its sources.
@@ -1105,6 +1244,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         }
     }
 
+    let stopped = matches!(&result, Err(e) if e.kind == ErrorKind::Cancelled);
     match &result {
         Err(e) if e.kind == ErrorKind::Cancelled => {
             if answer.content.is_empty() && answer.tool_calls.is_empty() {
@@ -1114,13 +1254,24 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             answer.activity.push(aiscraft_core::ActivityStep { label: crate::trust::STOPPED.into(), done: true, ..Default::default() });
             result = Ok(());
         }
-        Err(e) => answer.error = Some(e.message.clone()),
+        Err(e) => {
+            answer.error = Some(failure_text(e));
+            answer.retry = e.kind.may_pass();
+        }
         Ok(()) => {}
     }
     // Files a tool created through the Claude CLI's tool bridge.
     answer.attachments.extend(crate::tools::take_files(&c, &conv_id));
     if result.is_ok() && answer.content.trim().is_empty() && answer.tool_calls.is_empty() && answer.activity.iter().all(|s| s.document.is_none()) {
         answer.error = Some("Keine Antwort erhalten".into());
+        answer.retry = true;
+    }
+    // „Erneut versuchen“ only when nothing ran yet (#147): no tool step of ours, none over the
+    // tool bridge, and no step the server ran itself (AIS.chat's tools, Claude's web search).
+    let bridged = c.0.bridge_used.lock().map(|mut used| used.remove(&conv_id)).unwrap_or(true);
+    let server_steps = answer.activity.iter().any(|s| s.label != crate::fallback::FALLBACK);
+    if tool_step || bridged || server_steps || !answer.tool_calls.is_empty() {
+        answer.retry = false;
     }
     put_message(&c, &conv_id, &answer);
     if result.is_ok() && answer.error.is_none() {
@@ -1151,8 +1302,9 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     }
     let _ = c.store(|st| st.save_conversation(&updated));
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conv_id);
-    c.update(|s| {
+    let left = c.update(|s| {
         s.generating.retain(|g| g != &conv_id);
+        let left = s.queued.remove(&conv_id).unwrap_or_default();
         if let Some(x) = s.conversations.iter_mut().find(|x| x.id == conv_id) {
             x.updated_at = updated.updated_at;
             x.sources = updated.sources.clone();
@@ -1161,7 +1313,16 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             s.selection.sources = updated.sources.clone();
         }
         s.conversations.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
+        left
     });
+    // Messages that came in as the turn ended (or after work without a person present) get an
+    // answer of their own; after a stop or an error they stay as normal messages (#142).
+    if settle_queued(&c, &conv_id, left) > 0 && !stopped && result.is_ok() && answer.error.is_none() {
+        let (ctx, id) = (c.clone(), conv_id.clone());
+        c.spawn(async move {
+            let _ = answer_queued(ctx, id).await;
+        });
+    }
 
     // The allowance moved; read it again in the background.
     if caps.remote_history {
@@ -1202,6 +1363,12 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     result.map(|()| json!({"conversation_id": conv_id, "message_id": answer.id, "text": answer.content}))
 }
 
+/// What a failed answer says. A request the service refused as invalid (4xx other than 429) would
+/// fail the same way again: say what to change instead of offering to send it again (#147).
+fn failure_text(e: &Error) -> String {
+    if e.kind == ErrorKind::Invalid { format!("{} {}", e.message, aiscraft_core::CHANGE_REQUEST_HINT) } else { e.message.clone() }
+}
+
 pub(crate) fn plain_message(conv: &str, role: Role, text: &str) -> Message {
     Message {
         id: new_id(),
@@ -1218,6 +1385,7 @@ pub(crate) fn plain_message(conv: &str, role: Role, text: &str) -> Message {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     }
 }
 
@@ -1277,7 +1445,8 @@ async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> 
         Err(e) => Err(e),
     };
     if let Err(e) = &outcome {
-        answer.error = Some(e.message.clone());
+        answer.error = Some(failure_text(e));
+        answer.retry = e.kind.may_pass();
     }
     put_message(&c, &conv_id, &answer);
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conv_id);

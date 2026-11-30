@@ -13,7 +13,8 @@
 //! Mermaid diagrams, "Geduld" waits a minute before answering, so
 //! `["dispatch:chat.send", {"text": "Geduld bitte"}]` shows the waiting animation,
 //! "Arbeitsblatt Bruchrechnung" a worksheet block, "Lern-App" an html
-//! block; `worksheet.request`/`learning_app.request` go through the tools; "Linkliste" one working and one dead link). `--demo-ais` adds a local stand-in for
+//! block; `worksheet.request`/`learning_app.request` go through the tools; "Linkliste" one working and one dead link;
+//! "Stundenablauf" answer cards with a choice, #150). `--demo-ais` adds a local stand-in for
 //! AIS.chat (assistants, characters, learning scenarios, image generation, a plot answer for
 //! prompts with "Parabel"), with a catalogue of placeholder portraits for the "Entdecken" page, with
 //! dates, popularity, sharing and filter values for „Filter und Sortierung“ (`explore.filter`,
@@ -47,6 +48,8 @@ const ANSWER: &str = "Die **Photosynthese** ist der Vorgang, mit dem Pflanzen au
 
 /// The answer for prompts with "Formel": formulas in the text and on their own line, a Mermaid
 /// flowchart and a mind map.
+/// "Stundenablauf": answer cards (#150), a schedule, a comparison, a list and a choice.
+const CARD_ANSWER: &str = "Hier ist ein Vorschlag für die Doppelstunde:\n\n```aiscraft-card\n{\"type\":\"schedule\",\"title\":\"Photosynthese, Klasse 7\",\"items\":[{\"time\":\"08:00–08:10\",\"title\":\"Einstieg\",\"detail\":\"Foto einer Pflanze im Dunkeln und im Licht\"},{\"time\":\"08:10–08:35\",\"title\":\"Versuch mit Wasserpest\",\"detail\":\"Gruppen zählen Sauerstoffbläschen\"},{\"time\":\"08:35–08:45\",\"title\":\"Sicherung\",\"detail\":\"Wortgleichung an der Tafel\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"comparison\",\"title\":\"Zwei Arbeitsblatt-Varianten\",\"columns\":[\"Grundlegend\",\"Erweitert\"],\"rows\":[{\"label\":\"Aufgaben\",\"values\":[\"5 Lückentexte\",\"3 Lückentexte, 2 Transferfragen\"]},{\"label\":\"Dauer\",\"values\":[\"15 min\",\"25 min\"]},{\"label\":\"Hilfen\",\"values\":[\"Wortspeicher\",\"keine\"]}]}\n```\n\n```aiscraft-card\n{\"type\":\"list\",\"title\":\"Material\",\"items\":[{\"title\":\"Wasserpest und Lampe\",\"detail\":\"aus der Biologie-Sammlung\"},{\"title\":\"Lehrplan Biologie\",\"link\":\"https://schule.example/lehrplan\"},{\"title\":\"Fragen an die Fachschaft\",\"link\":\"mailto:fachschaft@schule.example\"},{\"title\":\"Alte Vorlage\",\"link\":\"file:///C:/vorlage.docx\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Variante soll ich ausarbeiten?\",\"options\":[{\"label\":\"Grundlegend\",\"detail\":\"mit Wortspeicher\"},{\"label\":\"Erweitert\",\"detail\":\"mit Transferfragen\"},{\"label\":\"Beide\"}]}\n```";
 const MATH_ANSWER: &str = "Die **Mitternachtsformel** löst $ax^2 + bx + c = 0$ für $a \\neq 0$:\n\n$$x_{1,2} = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\n\nDer Ausdruck unter der Wurzel heißt Diskriminante \\(D = b^2 - 4ac\\). Außerdem gilt\n\n\\[\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}, \\quad \\int_0^1 x^2\\,dx = \\frac{1}{3}, \\quad A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n\\]\n\nSo gehst du vor:\n\n```mermaid\ngraph TD\n  A[Gleichung aufstellen] --> B{D berechnen}\n  B -->|D > 0| C(Zwei Lösungen)\n  B -->|D = 0| D(Eine Lösung)\n  B -->|D < 0| E([Keine reelle Lösung])\n  C & D --> F[/Probe machen/]\n```\n\n```mermaid\nmindmap\n  root((Quadratische Gleichungen))\n    Formen\n      Normalform\n      Scheitelpunktform\n    Lösen\n      Mitternachtsformel\n      pq-Formel\n      Faktorisieren\n    Graph\n      Parabel\n      Nullstellen\n```\n\nSoll ich Übungsaufgaben dazu erstellen?";
 
 /// The worksheet for prompts with "Arbeitsblatt Bruchrechnung" (as a block) and for
@@ -185,6 +188,8 @@ fn demo_server(engine: &Engine) -> String {
                         links.as_str()
                     } else if user_text.contains("Formel") {
                         MATH_ANSWER
+                    } else if user_text.contains("Stundenablauf") {
+                        CARD_ANSWER
                     } else {
                         ANSWER
                     };
@@ -536,15 +541,16 @@ fn seed(engine: &Engine) {
     let bid = id.clone();
     assert!(engine.wait_for(Duration::from_secs(5), |s| s.backend(&bid).is_some_and(|b| !b.models.is_empty())));
     engine.call("chat.select_model", json!({"backend": id, "model": "demo-sonnet"})).unwrap();
-    engine.call("project.create", json!({"name": "Biologie 7b", "instructions": "Antworte für Siebtklässler."})).unwrap();
+    let bio = engine.call("project.create", json!({"name": "Biologie 7b", "instructions": "Antworte für Siebtklässler."})).unwrap()["id"].clone();
     engine.call("project.create", json!({"name": "Elternabend", "instructions": ""})).unwrap();
     engine.call("memory.add", json!({"text": "Ich unterrichte Biologie und Chemie an einer Gesamtschule", "area": "about"})).unwrap();
     engine.call("memory.add", json!({"text": "Antworte bitte kurz und mit Beispielen", "area": "preferences"})).unwrap();
-    for t in ["Elternbrief zur Klassenfahrt", "Quiz: Zellbestandteile", "Bewertungsraster Referat"] {
-        engine.call("chat.new", json!({})).unwrap();
+    // The quiz and the rubric belong to Biologie 7b (#146): the sidebar groups them there.
+    for (t, project) in [("Elternbrief zur Klassenfahrt", Value::Null), ("Quiz: Zellbestandteile", bio.clone()), ("Bewertungsraster Referat", bio)] {
+        engine.call("chat.new", json!({"project": project})).unwrap();
         engine.call("chat.send", json!({"text": t})).unwrap();
     }
-    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.new", json!({"project": null})).unwrap();
 }
 
 fn main() {

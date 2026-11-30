@@ -3,7 +3,7 @@
 //! locally when the answer is shown, copied or exported. The pattern is LLM Guard's
 //! Anonymize/Vault/Deanonymize, like the vault's placeholders (`vault.rs`), in Rust.
 //!
-//! - Finding: class lists (per project or for all chats), rules with checksums, common first
+//! - Finding: class lists (for all chats, imported for one project, or named by projects, #146), rules with checksums, common first
 //!   names with context rules (stage c without a model) and, once downloaded on the person's
 //!   yes, a local GLiNER model (stage c with a model), see [`detect`], [`common`] and [`ner`].
 //! - The mapping placeholder → original lives per chat in the local database (settings key
@@ -329,13 +329,15 @@ pub(crate) fn forget(c: &Ctx, conv: &str) {
     c.0.privacy_maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(conv);
 }
 
-/// The pupils for a project's chats: lists for all chats and the project's own.
+/// The pupils for a project's chats: lists for all chats, the project's own and the lists the
+/// project names (#146).
 fn people_for(c: &Ctx, project: Option<&str>) -> Vec<Person> {
-    load_lists(c).into_iter().filter(|l| l.project_id.is_none() || l.project_id.as_deref() == project).flat_map(|l| l.people).collect()
+    let s = c.state();
+    load_lists(c).into_iter().filter(|l| s.class_list_applies(&l.id, l.project_id.as_deref(), project)).flat_map(|l| l.people).collect()
 }
 
 fn has_list(c: &Ctx, project: Option<&str>) -> bool {
-    c.state().privacy.lists.iter().any(|l| l.count > 0 && (l.project_id.is_none() || l.project_id.as_deref() == project))
+    c.state().has_class_list_for(project)
 }
 
 /// Protection on for these sources: switched by the person, else on once a class list exists.
@@ -750,7 +752,52 @@ pub(crate) async fn list_remove(c: Ctx, p: Value) -> Result<Value> {
         return Err(Error::not_found("Klassenliste nicht gefunden"));
     }
     save_lists(&c, &lists)?;
+    // Projects that named it no longer do (#146).
+    for mut project in c.state().projects.iter().filter(|p| p.class_lists.contains(&id)).cloned().collect::<Vec<_>>() {
+        project.class_lists.retain(|l| l != &id);
+        crate::projects::put(&c, project)?;
+    }
     Ok(json!({}))
+}
+
+/// `privacy.project_lists` (#146): the class lists a project names; every chat in the project
+/// protects their names. A `privacy.*` command, so it stays inside the app.
+pub(crate) async fn project_lists(c: Ctx, p: Value) -> Result<Value> {
+    let project_id = req_str(&p, "project")?;
+    let mut project = c.state().projects.iter().find(|x| x.id == project_id).cloned().ok_or_else(|| Error::not_found("Projekt nicht gefunden"))?;
+    let arr = p.get("lists").and_then(Value::as_array).ok_or_else(|| Error::invalid("lists fehlt (eine Liste von Klassenlisten-IDs, [] für keine)"))?;
+    if arr.len() > MAX_LISTS {
+        return Err(Error::invalid(format!("Höchstens {MAX_LISTS} Klassenlisten")));
+    }
+    let known = c.state().privacy.lists.clone();
+    let mut chosen: Vec<String> = Vec::new();
+    for x in arr {
+        let id = x.as_str().ok_or_else(|| Error::invalid("lists muss eine Liste von Klassenlisten-IDs sein"))?;
+        if !known.iter().any(|l| l.id == id) {
+            return Err(Error::not_found("Diese Klassenliste gibt es nicht. In den Einstellungen unter „Namen schützen“ legst du Klassenlisten an."));
+        }
+        if !chosen.iter().any(|o| o == id) {
+            chosen.push(id.to_string());
+        }
+    }
+    project.class_lists = chosen.clone();
+    crate::projects::put(&c, project)?;
+    Ok(json!({"lists": chosen, "protected": c.state().has_class_list_for(Some(&project_id))}))
+}
+
+/// A project is gone (#146): lists imported only for it become lists for all chats, so their
+/// names stay protected in memory notes and older answers. Returns their names.
+pub(crate) fn project_deleted(c: &Ctx, project: &str) -> Result<Vec<String>> {
+    let mut lists = load_lists(c);
+    let mut widened = Vec::new();
+    for l in lists.iter_mut().filter(|l| l.project_id.as_deref() == Some(project)) {
+        l.project_id = None;
+        widened.push(l.name.clone());
+    }
+    if !widened.is_empty() {
+        save_lists(c, &lists)?;
+    }
+    Ok(widened)
 }
 
 /// The lists with their names, for the owner (settings).
@@ -851,6 +898,19 @@ impl crate::State {
             Some(c) => (&c.sources, c.project_id.as_deref()),
             None => (&self.selection.sources, self.selection.project_id.as_deref()),
         };
-        sources.protect.unwrap_or_else(|| self.privacy.lists.iter().any(|l| l.count > 0 && (l.project_id.is_none() || l.project_id.as_deref() == project)))
+        sources.protect.unwrap_or_else(|| self.has_class_list_for(project))
+    }
+
+    /// A class list (`id`, imported for `list_project` or for all chats) counts in the chats of
+    /// `project`: it is for all chats, imported for this project, or named by it (#146).
+    pub fn class_list_applies(&self, id: &str, list_project: Option<&str>, project: Option<&str>) -> bool {
+        let Some(project) = project else { return list_project.is_none() };
+        list_project.is_none_or(|lp| lp == project) || self.projects.iter().find(|p| p.id == project).is_some_and(|p| p.class_lists.iter().any(|l| l == id))
+    }
+
+    /// Some class list with names counts in the chats of `project`: protection is on there
+    /// unless the person switched it off.
+    pub fn has_class_list_for(&self, project: Option<&str>) -> bool {
+        self.privacy.lists.iter().any(|l| l.count > 0 && self.class_list_applies(&l.id, l.project_id.as_deref(), project))
     }
 }

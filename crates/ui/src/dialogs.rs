@@ -57,6 +57,10 @@ pub enum Dialog {
         when: String,
         steps: String,
     },
+    /// „Frühere Fassungen“ of one learned skill (#148), each with „Wiederherstellen“.
+    SkillHistory {
+        id: String,
+    },
     AddVault {
         name: String,
         username: String,
@@ -82,6 +86,8 @@ pub enum Dialog {
         id: Option<String>,
         name: String,
         instructions: String,
+        /// The class lists the project names (#146), as chosen in the dialog.
+        class_lists: Vec<String>,
     },
     Rename {
         id: String,
@@ -123,8 +129,14 @@ pub enum Dialog {
     H5pPlayer {
         artifact: String,
     },
+    /// Quitting while something would stop (#149): what stops, then the person decides.
+    Quit {
+        stops: Vec<String>,
+    },
     /// The setup of „Namen schützen“ (#73), step by step.
     PrivacySetup(Box<crate::privacy_setup::PrivacySetup>),
+    /// „Neu in Version X“ (#153): the notes in the state's `whats_new`.
+    WhatsNew,
 }
 
 /// Ready-made backends: (label, kind, base URL, needs a key, hint).
@@ -195,6 +207,7 @@ impl Dialog {
             id: p.map(|p| p.id.clone()),
             name: p.map(|p| p.name.clone()).unwrap_or_default(),
             instructions: p.map(|p| p.instructions.clone()).unwrap_or_default(),
+            class_lists: p.map(|p| p.class_lists.clone()).unwrap_or_default(),
         }
     }
 }
@@ -241,7 +254,7 @@ impl AisCraftApp {
                 Dialog::Settings { .. } => (ctx.content_rect().width() - 48.0).clamp(600.0, 940.0),
                 Dialog::Welcome { .. } | Dialog::PrivacySetup(_) => 640.0,
                 Dialog::Login { .. } | Dialog::WelcomeSignIn => 520.0,
-                Dialog::Install { .. } | Dialog::Share { .. } => 600.0,
+                Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } | Dialog::WhatsNew => 600.0,
                 _ => 460.0,
             });
             let content = ui.max_rect();
@@ -262,6 +275,10 @@ impl AisCraftApp {
         // The look question shows once: picking, going on or closing all count.
         if matches!(dialog, Dialog::WelcomeSignIn | Dialog::Login { .. }) || (!keep && matches!(dialog, Dialog::Welcome { .. })) {
             self.mark_look_chosen();
+        }
+        // „Neu in Version X“ closed in any way: seen, it does not come again.
+        if !keep && matches!(dialog, Dialog::WhatsNew) {
+            self.whats_new_closed();
         }
         if keep && self.dialog.is_none() {
             self.dialog = Some(dialog);
@@ -431,7 +448,7 @@ impl AisCraftApp {
                 keep
             }
             Dialog::Settings { tab, new_note } => self.settings_body(ui, tab, new_note),
-            Dialog::Project { id, name, instructions } => {
+            Dialog::Project { id, name, instructions, class_lists } => {
                 ui.heading(if id.is_some() { "Projekt bearbeiten" } else { "Neues Projekt" });
                 ui.add_space(6.0);
                 ui.label("Name");
@@ -444,16 +461,29 @@ impl AisCraftApp {
                         .desired_rows(6)
                         .desired_width(f32::INFINITY),
                 );
-                ui.label(small_muted(&t, "Gehen an Dienste, die Kontext erlauben (nicht an AIS.chat über die Anmeldung)."));
+                ui.label(small_muted(
+                    &t,
+                    "Gehen als Systemanweisung mit. An AIS.chat (auch mit Assistenten oder Lernszenarien) nur, wenn du unter „Quellen“ zustimmst: dann oben in der ersten Nachricht.",
+                ));
                 if let Some(pid) = id.clone() {
                     self.project_knowledge(ui, &pid);
+                    self.project_class_lists(ui, &pid, class_lists);
+                } else {
+                    ui.add_space(6.0);
+                    ui.label(small_muted(&t, "Dateien und Klassenlisten fügst du nach dem Speichern hinzu (Rechtsklick auf das Projekt › Bearbeiten)."));
                 }
                 ui.add_space(8.0);
                 let mut keep = true;
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Speichern")).clicked() {
                         match id {
-                            Some(id) => self.run("project.update", json!({"id": id, "name": name, "instructions": instructions})),
+                            Some(id) => {
+                                self.run("project.update", json!({"id": id, "name": name, "instructions": instructions}));
+                                let before = self.state.projects.iter().find(|p| &p.id == id).map(|p| p.class_lists.clone()).unwrap_or_default();
+                                if before != *class_lists {
+                                    self.run("privacy.project_lists", json!({"project": id, "lists": class_lists}));
+                                }
+                            }
                             None => self.run("project.create", json!({"name": name, "instructions": instructions})),
                         }
                         keep = false;
@@ -659,6 +689,10 @@ impl AisCraftApp {
                 });
                 keep
             }
+            Dialog::SkillHistory { id } => {
+                let id = id.clone();
+                self.skill_history_body(ui, &id)
+            }
             Dialog::RenameArtifact { id, title } => {
                 ui.heading("Umbenennen");
                 let r = ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY));
@@ -686,6 +720,32 @@ impl AisCraftApp {
             Dialog::DeleteChats(d) => self.delete_chats_dialog(ui, d),
             Dialog::PurgeChats(d) => self.purge_chats_dialog(ui, d),
             Dialog::PrivacySetup(s) => self.privacy_setup_body(ui, s),
+            Dialog::Quit { stops } => {
+                ui.heading("AIS.ChatCraft beenden?");
+                ui.label(muted(&t, "Dann bleibt stehen:"));
+                ui.add_space(4.0);
+                for line in stops.iter() {
+                    ui.label(format!("• {line}"));
+                }
+                ui.add_space(4.0);
+                ui.label(small_muted(
+                    &t,
+                    "Zeitpläne, Beobachtungen und Nachfragen laufen nur, solange AIS.ChatCraft läuft; verpasste Läufe werden nicht nachgeholt.",
+                ));
+                ui.add_space(8.0);
+                let mut keep = true;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new("Trotzdem beenden").color(t.on_accent)).fill(t.danger)).clicked() {
+                        self.run("app.quit", json!({"confirm": true}));
+                        keep = false;
+                    }
+                    if ui.button("Weiterlaufen lassen").clicked() {
+                        keep = false;
+                    }
+                });
+                keep
+            }
+            Dialog::WhatsNew => self.whats_new_body(ui),
             Dialog::Confirm { text, command, params } => {
                 ui.label(RichText::new(text.as_str()).strong());
                 ui.add_space(8.0);
@@ -1120,6 +1180,8 @@ impl AisCraftApp {
             SettingsTab::Schedules => {
                 ui.label(muted(&t, "Zeitpläne schicken einen Auftrag wiederkehrend oder einmal ab; die Antwort landet in einem eigenen Chat. Sie laufen, solange AIS.ChatCraft läuft, und Werkzeuge, die eine Freigabe brauchen, werden dabei abgelehnt."));
                 ui.add_space(6.0);
+                self.background_section(ui);
+                ui.add_space(10.0);
                 let now = aiscraft_engine::now_ms();
                 for sch in self.state.schedules.clone() {
                     card(&t).show(ui, |ui| {
@@ -1246,6 +1308,9 @@ impl AisCraftApp {
                                 }
                                 if ui.small_button("Bearbeiten").clicked() {
                                     self.dialog = Some(Dialog::EditSkill { id: Some(sk.id.clone()), title: sk.title.clone(), when: sk.when.clone(), steps: sk.steps.clone() });
+                                }
+                                if ui.small_button("Frühere Fassungen").clicked() {
+                                    self.dialog = Some(Dialog::SkillHistory { id: sk.id.clone() });
                                 }
                             });
                         });
@@ -1672,6 +1737,72 @@ fn setting_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, co
     ui.add_space(12.0);
     let y = ui.cursor().top();
     ui.painter().line_segment([egui::pos2(ui.max_rect().left(), y), egui::pos2(ui.max_rect().right(), y)], egui::Stroke::new(1.0, t.border));
+}
+
+impl AisCraftApp {
+    /// „Frühere Fassungen“ of one skill (#148): newest first, each with date, who made it and
+    /// „Wiederherstellen“. Restoring keeps the current version in the list, so it can be undone.
+    fn skill_history_body(&mut self, ui: &mut Ui, id: &str) -> bool {
+        let t = self.tokens.clone();
+        let Some(skill) = self.state.skills.iter().find(|s| s.id == id).cloned() else {
+            // The skill is gone (deleted elsewhere): back to the list.
+            self.dialog = Some(Dialog::Settings { tab: SettingsTab::Skills, new_note: String::new() });
+            return false;
+        };
+        ui.heading("Frühere Fassungen");
+        ui.label(muted(&t, format!("„{}“, zuletzt geändert {}", skill.title, fmt_time(skill.updated_at))));
+        ui.label(small_muted(
+            &t,
+            format!(
+                "Jede Änderung behält die Fassung davor, höchstens {}. Auch Wiederherstellen lässt sich so rückgängig machen.",
+                aiscraft_engine::MAX_SKILL_VERSIONS
+            ),
+        ));
+        ui.add_space(8.0);
+        let versions = self.engine.call("skill.history", json!({"id": id})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        if versions.is_empty() {
+            ui.label(muted(&t, "Noch keine früheren Fassungen. Sobald du oder das Modell das Vorgehen ändert, steht die alte Fassung hier."));
+        }
+        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+            for v in &versions {
+                let n = v.get("version").and_then(Value::as_i64).unwrap_or(0);
+                let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let at = v.get("at").and_then(Value::as_i64).unwrap_or(0);
+                card(&t).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(fmt_time(at)).strong());
+                        ui.label(small_muted(&t, text("source_label")));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Wiederherstellen").on_hover_text("Diese Fassung wieder verwenden; die jetzige bleibt hier").clicked() {
+                                self.run("skill.restore", json!({"id": id, "version": n}));
+                            }
+                        });
+                    });
+                    let title = text("title");
+                    if title != skill.title {
+                        ui.label(small_muted(&t, format!("Titel: {title}")));
+                    }
+                    let when = text("when");
+                    if !when.is_empty() {
+                        ui.label(small_muted(&t, format!("Wann: {when}")));
+                    }
+                    let steps = text("steps");
+                    let mut preview = steps.lines().take(4).collect::<Vec<_>>().join(" · ");
+                    if steps.lines().count() > 4 {
+                        preview.push_str(" …");
+                    }
+                    ui.add(egui::Label::new(small_muted(&t, preview)).wrap());
+                });
+                ui.add_space(6.0);
+            }
+        });
+        ui.add_space(6.0);
+        if ui.button("Zurück").clicked() {
+            self.dialog = Some(Dialog::Settings { tab: SettingsTab::Skills, new_note: String::new() });
+            return false;
+        }
+        true
+    }
 }
 
 fn aiscraft_backends_cookie_name() -> &'static str {

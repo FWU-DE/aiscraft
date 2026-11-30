@@ -41,6 +41,10 @@ pub struct State {
     pub selection: Selection,
     /// Conversations with an answer being generated right now.
     pub generating: Vec<String>,
+    /// Messages the person sent while an answer was running (#142), by chat: shown as „wartet“,
+    /// answered in the same turn.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queued: BTreeMap<String, Vec<Message>>,
     /// Tasks, schedules and page watches running in the background (#69), for the status line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<RunningJob>,
@@ -106,6 +110,13 @@ pub struct State {
     /// The update check: running version, what the last check found.
     #[serde(default)]
     pub update: UpdateState,
+    /// „Neu in Version X“ (#153): open after an update or on `app.whats_new`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whats_new: Option<crate::whats_new::WhatsNew>,
+    /// How often „Neu in Version X“ was opened in this run; never goes back, so the window
+    /// opens again after it was closed.
+    #[serde(default)]
+    pub whats_new_openings: u64,
     /// The optional H5P player (#62): installed or not, and whether it can be shown here.
     #[serde(default)]
     pub h5p_player: crate::learn::h5p_player::PlayerState,
@@ -121,6 +132,9 @@ pub struct State {
     /// Readability shown under answers (`message.readability`, #48), by message id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub readability: BTreeMap<String, crate::readability::Readability>,
+    /// Running in the background (#149): tray, autostart, wake lock, quit.
+    #[serde(default)]
+    pub background: crate::background::BackgroundState,
 }
 
 /// Work running in the background (#69).
@@ -319,6 +333,19 @@ pub struct Approval {
     /// trust check saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// The top-level values the owner may change before the yes (#145): text, numbers, yes/no.
+    /// Empty where an edit is not offered (computer use, the own computer, schedules).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editable: Vec<EditField>,
+}
+
+/// A value on an approval card that can be changed before the yes (#145).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditField {
+    /// The argument's key.
+    pub key: String,
+    /// For people: „Betreff“, „An“, or the key.
+    pub label: String,
 }
 
 /// One value worth checking before a yes: „An“ kollegium@schule.de.
@@ -535,6 +562,15 @@ pub struct Settings {
     pub fallback_models: Vec<crate::fallback::FallbackModel>,
     /// Backup models at another service may get the chat (off by default).
     pub fallback_other_services: bool,
+    /// Closing the window keeps AIS.ChatCraft running in the tray (#149, on by default: owner's
+    /// decision 2026-11-30), so schedules, watches, check-ins and tasks keep working.
+    pub tray: bool,
+    /// The one-time hint after the first close was shown.
+    pub tray_hint_shown: bool,
+    /// „Rechner wach halten, solange er am Strom hängt“ while something is planned (off by default).
+    pub keep_awake: bool,
+    /// „Beim Anmelden starten“, in the tray (off by default); changed with `app.autostart`.
+    pub autostart: bool,
 }
 
 /// What a rule does: let matching actions run without asking, or never let them run.
@@ -592,6 +628,10 @@ impl Default for Settings {
             trust_rules: Vec::new(),
             fallback_models: Vec::new(),
             fallback_other_services: false,
+            tray: true,
+            tray_hint_shown: false,
+            keep_awake: false,
+            autostart: false,
         }
     }
 }

@@ -4,7 +4,7 @@
 //! Tools: `echo`, `fail`, `slow` (never answers), `delay` (answers after `ms`), `crash`,
 //! `image`, `ask` (sends the client a `roots/list` request first), `notify`, `huge`, `images`
 //! (five good pictures between broken ones: bad base64, text called a PNG, an SVG), `image_big`
-//! (a PNG of 6 MB).
+//! (a PNG of 6 MB), `mail` (changes something, has a schema, answers with its arguments).
 //! `FAKE_MCP_MODE=apps` adds tools with views (MCP Apps): `board` (read-only, a good view),
 //! `board_save` (only for the view, changes something), `board_model` (only for the model),
 //! `board_huge`, `board_type`, `board_star` (hostile views), and answers `resources/read`.
@@ -110,6 +110,10 @@ fn main() {
                             json!({"name": "huge"}),
                             json!({"name": "images", "annotations": {"readOnlyHint": true}}),
                             json!({"name": "image_big", "annotations": {"readOnlyHint": true}}),
+                            json!({"name": "mail", "description": "Send a mail",
+                                   "inputSchema": {"type": "object", "required": ["to", "subject"], "properties": {
+                                       "to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"},
+                                       "priority": {"type": "integer"}, "urgent": {"type": "boolean"}}}}),
                         ];
                         if mode == "apps" {
                             let view = |n: &str, uri: &str, vis: Value, ro: bool| {
@@ -183,6 +187,8 @@ fn main() {
                         write(&out, &json!({"jsonrpc": "2.0", "id": "srv-1", "method": "roots/list", "params": {}}));
                         asking = Some(id);
                     }
+                    // Answers with exactly the arguments it got, so tests see what ran.
+                    "mail" => result(&out, &id, text(&format!("sent {args}"))),
                     "notify" => {
                         write(&out, &json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
                         write(&out, &json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "hello"}}));

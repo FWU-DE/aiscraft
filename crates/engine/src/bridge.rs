@@ -131,6 +131,10 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
             let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
             let arguments = req.pointer("/params/arguments").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
             let call = ToolCall { id: new_id(), name, arguments, outcome: None };
+            // A tool step of this answer: it is never sent again by itself (#147).
+            if let Ok(mut used) = c.0.bridge_used.lock() {
+                used.insert(conv.to_string());
+            }
             let evidence = crate::trust::evidence(&c.store(|st| st.messages(conv)).unwrap_or_default());
             let (text, is_error, outcome) = crate::tools::run(c, conv, &call, &evidence, true).await;
             // A page read is a source of the answer; the chat adds it when the round ends.

@@ -2,7 +2,7 @@
 //! (the menu it sits in), an optional shortcut and a params description. The egui shell, the
 //! CLI and the control channel dispatch commands by id; `app.commands` lists them for agents.
 
-use aiscraft_core::{BackendConfig, BackendKind, Conversation, ConversationKind, Error, ErrorKind, MemoryArea, MemoryNote, Message, Project, Result, Role};
+use aiscraft_core::{BackendConfig, BackendKind, Conversation, ConversationKind, Error, ErrorKind, MemoryArea, MemoryNote, Message, Result, Role};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -48,6 +48,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::attach::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::templates::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::update::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::whats_new::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::research::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::voice_mode::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::local_files::COMMANDS.iter().map(CommandSpec::copy));
@@ -56,8 +57,10 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::sandbox::browser::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::ext::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::apps::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::projects::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::explore::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::cards::COMMANDS.iter().map(CommandSpec::copy));
         all
     })
 }
@@ -120,7 +123,8 @@ const EXTERNAL_NAMESPACES: &[&str] = &[
 
 /// Whole verbs that stay inside the app even in an allowed namespace: settings switches
 /// (`chat.set_sources` turns on tools and connectors), update handling.
-const OWNER_ONLY_VERBS: &[&str] = &["set", "set_sources", "set_search", "check_update", "update_open", "update_skip", "update_dismiss"];
+const OWNER_ONLY_VERBS: &[&str] =
+    &["set", "set_sources", "set_search", "check_update", "update_open", "update_skip", "update_dismiss", "quit", "window_closed", "autostart", "keep_awake"];
 
 /// Words of a verb (split at `_`) that keep a command inside the app: installs, downloads,
 /// switches, sign-in and every deletion.
@@ -205,7 +209,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Senden",
         "Chat",
         Some("Enter"),
-        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand)",
+        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand). While an answer runs in the open chat, the message waits (`queued: true`) and is answered in the same turn (#142)",
         false,
         |c, p| Box::pin(async move {
             let text = opt_str(&p, "text").unwrap_or_default();
@@ -226,6 +230,8 @@ static COMMANDS: &[CommandSpec] = &[
         Ok(json!({"stopped": chat::stop(&c, &conv)}))
     })),
     cmd!("chat.regenerate", "Antwort neu erzeugen", "Chat", Some("Ctrl+R"), "", true, |c, _| Box::pin(chat::regenerate(c))),
+    // #147: only for a failed last answer the engine marked as safe to repeat (`Message::retry`).
+    cmd!("chat.retry", "Fehlgeschlagene Antwort erneut versuchen", "Chat", None, "", false, |c, _| Box::pin(chat::retry(c))),
     cmd!("chat.edit", "Nachricht bearbeiten und neu senden", "Chat", None, "message_id: string, text: string", false, |c, p| Box::pin(async move {
         chat::edit(c, req_str(&p, "message_id")?, req_str(&p, "text")?).await
     })),
@@ -338,37 +344,7 @@ static COMMANDS: &[CommandSpec] = &[
         c.update(|s| s.search = None);
         Ok(json!({}))
     })),
-    cmd!("project.create", "Neues Projekt", "Projekte", None, "name: string, instructions?: string", true, |c, p| Box::pin(async move {
-        let name = req_str(&p, "name")?.trim().to_string();
-        if name.is_empty() {
-            return Err(Error::invalid("Name darf nicht leer sein"));
-        }
-        let project = Project { id: new_id(), name, instructions: opt_str(&p, "instructions").unwrap_or_default(), created_at: now_ms() };
-        c.store(|st| st.save_project(&project))?;
-        let id = project.id.clone();
-        c.update(|s| {
-            s.projects.push(project);
-            s.projects.sort_by_key(|p| p.name.to_lowercase());
-        });
-        Ok(json!({"id": id}))
-    })),
-    cmd!("project.update", "Projekt bearbeiten", "Projekte", None, "id: string, name?: string, instructions?: string", false, |c, p| Box::pin(async move {
-        let id = req_str(&p, "id")?;
-        let mut project = c.state().projects.iter().find(|x| x.id == id).cloned().ok_or_else(|| Error::not_found("Projekt nicht gefunden"))?;
-        if let Some(n) = opt_str(&p, "name").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
-            project.name = n;
-        }
-        if let Some(i) = opt_str(&p, "instructions") {
-            project.instructions = i;
-        }
-        c.store(|st| st.save_project(&project))?;
-        c.update(|s| {
-            if let Some(x) = s.projects.iter_mut().find(|x| x.id == id) {
-                *x = project;
-            }
-        });
-        Ok(json!({}))
-    })),
+    // project.create, project.update, project.list, project.delete: `projects.rs` (#146).
     cmd!(
         "project.file_add",
         "Datei ins Projektwissen",
@@ -390,21 +366,6 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(async move { crate::knowledge::list(&c, &p) })
     ),
-    cmd!("project.delete", "Projekt löschen", "Projekte", None, "id: string", false, |c, p| Box::pin(async move {
-        let id = req_str(&p, "id")?;
-        c.store(|st| st.delete_project(&id))?;
-        c.update(|s| {
-            s.projects.retain(|x| x.id != id);
-            s.project_files.retain(|f| f.project_id != id);
-            for conv in s.conversations.iter_mut().chain(s.trash.iter_mut()).filter(|x| x.project_id.as_deref() == Some(&id)) {
-                conv.project_id = None;
-            }
-            if s.selection.project_id.as_deref() == Some(&id) {
-                s.selection.project_id = None;
-            }
-        });
-        Ok(json!({}))
-    })),
     cmd!("memory.add", "Notiz merken", "Gedächtnis", None, "text: string, area?: about|preferences|people|routines|lessons|style", false, |c, p| Box::pin(
         async move {
             let text = req_str(&p, "text")?.trim().to_string();
@@ -557,7 +518,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Einstellung ändern",
         "Einstellungen",
         None,
-        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt, value: any",
+        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake, value: any",
         false,
         |c, p| Box::pin(async move {
             let key = req_str(&p, "key")?;
@@ -566,6 +527,9 @@ static COMMANDS: &[CommandSpec] = &[
             }
             if key == "fallback_models" || key == "fallback_other_services" {
                 return Err(Error::invalid("Ersatzmodelle ändert fallback.set"));
+            }
+            if key == "autostart" {
+                return Err(Error::invalid("„Beim Anmelden starten“ ändert app.autostart"));
             }
             let value = p.get("value").cloned().unwrap_or(Value::Null);
             let mut settings = serde_json::to_value(&c.state().settings)?;
@@ -739,9 +703,15 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(crate::tools::insert(c, p))
     ),
-    cmd!("tool.answer", "Werkzeugaufruf erlauben oder ablehnen", "Konnektoren", None, "id: string, allow: bool", false, |c, p| Box::pin(crate::tools::answer(
-        c, p
-    ))),
+    cmd!(
+        "tool.answer",
+        "Werkzeugaufruf erlauben oder ablehnen",
+        "Konnektoren",
+        None,
+        "id: string, allow: bool, edits?: {schlüssel: Wert} (nur mit allow: true; ändert die Werte aus editable der Freigabe, ausgeführt wird genau die geänderte Fassung)",
+        false,
+        |c, p| Box::pin(crate::tools::answer(c, p))
+    ),
     cmd!(
         "trust.rule_add",
         "Eigene Regel für die Vertrauensprüfung",
@@ -835,6 +805,16 @@ static COMMANDS: &[CommandSpec] = &[
         crate::skills::update(c, p)
     )),
     cmd!("skill.delete", "Vorgehen löschen", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::delete(c, p))),
+    cmd!("skill.history", "Frühere Fassungen eines Vorgehens", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::history(c, p))),
+    cmd!(
+        "skill.restore",
+        "Frühere Fassung eines Vorgehens wiederherstellen",
+        "Fähigkeiten",
+        None,
+        "id: string, version: number (aus skill.history)",
+        false,
+        |c, p| Box::pin(crate::skills::restore(c, p))
+    ),
     cmd!("memory.tidy", "Notizen aufräumen", "Gedächtnis", None, "", false, |c, _| Box::pin(async move {
         Ok(json!({"archived": crate::skills::lint_memory(&c)?}))
     })),
@@ -871,6 +851,15 @@ static COMMANDS: &[CommandSpec] = &[
     ),
     cmd!("privacy.list_remove", "Klassenliste löschen", "Namen schützen", None, "id: string", false, |c, p| Box::pin(crate::privacy::list_remove(c, p))),
     cmd!("privacy.lists", "Klassenlisten anzeigen", "Namen schützen", None, "", false, |c, p| Box::pin(crate::privacy::lists(c, p))),
+    cmd!(
+        "privacy.project_lists",
+        "Klassenlisten eines Projekts wählen",
+        "Namen schützen",
+        None,
+        "project: string, lists: [id] (ersetzt die Auswahl; [] = keine). Jeder Chat im Projekt schützt diese Namen automatisch (#146)",
+        false,
+        |c, p| Box::pin(crate::privacy::project_lists(c, p))
+    ),
     cmd!(
         "privacy.preview",
         "Vorschau: was rausgeht",
@@ -932,6 +921,21 @@ static COMMANDS: &[CommandSpec] = &[
         crate::update::skip(&c, &p)
     })),
     cmd!("app.update_dismiss", "Update-Hinweis ausblenden", "App", None, "", false, |c, _| Box::pin(async move { crate::update::dismiss(&c) })),
+    cmd!("app.quit_check", "Was beim Beenden stehen bleibt", "App", None, "", false, |c, _| Box::pin(crate::background::quit_check(c))),
+    cmd!(
+        "app.quit",
+        "AIS.ChatCraft beenden",
+        "App",
+        None,
+        "confirm?: bool (ohne: beendet nur, wenn nichts stehen bleibt; sonst kommt die Liste zurück)",
+        true,
+        |c, p| Box::pin(crate::background::quit(c, p))
+    ),
+    cmd!("app.window_closed", "Fenster in den Infobereich", "App", None, "", false, |c, _| Box::pin(crate::background::window_closed(c))),
+    cmd!("app.autostart", "Beim Anmelden starten", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::autostart(c, p))),
+    cmd!("app.keep_awake", "Rechner wach halten, solange er am Strom hängt", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::keep_awake(
+        c, p
+    ))),
     cmd!("app.state", "Zustand lesen", "App", None, "", false, |c, _| Box::pin(async move { Ok(serde_json::to_value(&*c.state())?) })),
     cmd!("app.commands", "Befehle auflisten", "App", None, "", false, |_, _| Box::pin(async move {
         Ok(Value::Array(
@@ -1288,6 +1292,8 @@ pub(crate) fn markdown_export(title: &str, messages: &[Message]) -> String {
         // A format request: the teacher's words and one line instead of the whole spec.
         match crate::learn::formats::split_request(&m.content).filter(|_| m.role == Role::User) {
             Some(r) => out.push_str(&format!("## {who}\n\n{}\n\n_Mit Formatvorgabe: {}_\n\n", r.topic, r.format.label)),
+            // Answer cards (#150) as readable Markdown.
+            None if m.role == Role::Assistant => out.push_str(&format!("## {who}\n\n{}\n\n", aiscraft_core::cards::with_cards_as_markdown(m.content.trim()))),
             None => out.push_str(&format!("## {who}\n\n{}\n\n", m.content.trim())),
         }
         for a in &m.attachments {
@@ -1520,6 +1526,7 @@ async fn import_remote_chat(c: &Ctx, backend_id: &str, id: &str, title: Option<S
                 tool_result: None,
                 thinking: String::new(),
                 citations: Vec::new(),
+                retry: false,
             })?;
         }
         Ok(())
@@ -1892,6 +1899,7 @@ mod external_tests {
             "backend.update",
             "memory.add",
             "skill.create",
+            "skill.restore",
             "schedule.create",
             "files.local_set",
             "chat.set_sources",
@@ -1902,6 +1910,10 @@ mod external_tests {
             "project.delete",
             "research.set_search",
             "app.update_open",
+            "app.quit",
+            "app.window_closed",
+            "app.autostart",
+            "app.keep_awake",
             // Feature areas that do not exist yet stay closed by category.
             "computer.set",
             "computer.never_allow",

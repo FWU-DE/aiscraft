@@ -6,11 +6,14 @@ mod accounts;
 mod action_log;
 pub mod ai_badge;
 mod ai_label;
+mod approval_edit;
 mod apps;
 mod archive;
 mod artifacts;
 mod attach;
+pub mod background;
 mod bridge;
+pub mod cards;
 mod chat;
 mod chat_import;
 pub mod citations;
@@ -35,9 +38,11 @@ pub mod office;
 mod pictures;
 pub mod privacy;
 mod proactive;
+mod projects;
 pub mod quick;
 pub mod readability;
 pub mod research;
+mod room;
 pub mod sandbox;
 mod schedule_ideas;
 mod schedule_templates;
@@ -57,6 +62,7 @@ mod usage;
 mod vault;
 mod voice;
 pub mod voice_mode;
+mod whats_new;
 mod windows;
 
 use std::collections::HashMap;
@@ -74,6 +80,7 @@ pub use accounts::{BUILTIN_GOOGLE_CLIENT_ID, BUILTIN_MICROSOFT_CLIENT_ID, Catalo
 pub use aiscraft_backends::SESSION_COOKIE;
 pub use artifacts::{change_blocks, doc_replace, doc_text, markdown_html, merge_states};
 pub use attach::{AIS_ACCEPTS, AttachmentPreview, RangeKind};
+pub use background::{BackgroundState, System as BackgroundSystem, TRAY_HINT, keep_awake_wanted, what_stops};
 pub use chat::{LEFT_OUT, SENT_ALONG};
 pub use commands::{CommandSpec, commands};
 pub use computer::ComputerState;
@@ -87,12 +94,13 @@ pub use schedule_ideas::ScheduleIdea;
 pub use schedule_templates::{TemplateView, template_views};
 pub use schedules::{Cron, Schedule, next_run as schedule_next_run, parse_when};
 pub use secrets::Secrets;
-pub use skills::Skill;
+pub use skills::{MAX_VERSIONS as MAX_SKILL_VERSIONS, Skill};
 pub use state::*;
 pub use tasks::{TASK_RESULT, TaskCard, running_summary, task_card};
 pub use tools::{obsidian_vaults, presets as connector_presets};
 pub use update::{CURRENT_VERSION, finish_update_helper};
 pub use vault::{EntryInfo as VaultEntry, totp_at};
+pub use whats_new::{CHANGELOG, ChangelogSection, WhatsNew, changelog};
 pub use windows::{DetachedView, WindowPlace};
 
 pub fn now_ms() -> i64 {
@@ -209,6 +217,9 @@ pub(crate) struct Inner {
     pub(crate) web_local_ok: std::sync::atomic::AtomicBool,
     /// Pages the page reader read over the tool bridge (#122), per chat, until the answer takes them.
     pub(crate) bridge_pages: Mutex<HashMap<String, Vec<aiscraft_core::ActivityLink>>>,
+    /// Chats in which a tool ran over the tool bridge during the current answer, until the answer
+    /// takes the mark: such an answer is never offered „Erneut versuchen“ (#147).
+    pub(crate) bridge_used: Mutex<std::collections::HashSet<String>>,
     /// Where the update check reads releases from; off for engines in memory.
     pub(crate) update_feed: Mutex<update::Feed>,
     /// The self-update (#125): release found, running download, prepared restart.
@@ -219,6 +230,8 @@ pub(crate) struct Inner {
     pub(crate) ner: privacy::ner::Runtime,
     /// „Eigener Rechner“ (#94): the private machine, where its image comes from.
     pub(crate) sandbox: sandbox::Runtime,
+    /// The desktop app's autostart (#149); `None` in tests and the CLI.
+    pub(crate) system: Mutex<Option<Arc<dyn background::System>>>,
 }
 
 /// What commands and tasks hold. It never owns the runtime, so it can be dropped anywhere.
@@ -305,6 +318,7 @@ impl Engine {
             pictures_online: opts.data_dir.is_some(),
             web_local_ok: std::sync::atomic::AtomicBool::new(false),
             bridge_pages: Mutex::new(HashMap::new()),
+            bridge_used: Mutex::new(std::collections::HashSet::new()),
             update_feed: Mutex::new(if opts.data_dir.is_some() && !cfg!(test) && std::env::var_os("AISCRAFT_NO_UPDATE_CHECK").is_none() {
                 update::Feed::GitHub
             } else {
@@ -326,6 +340,7 @@ impl Engine {
             privacy_maps: Mutex::new(HashMap::new()),
             ner: privacy::ner::Runtime::new(opts.data_dir.as_deref()),
             sandbox: sandbox::Runtime::new(opts.data_dir.as_deref()),
+            system: Mutex::new(None),
             previews: Mutex::new(Vec::new()),
             // Engines in memory get a folder of their own, so tests never share an install.
             h5p_player_dir: opts
@@ -343,6 +358,8 @@ impl Engine {
         ctx.load()?;
         // Chats longer than 30 days in the trash go for good (#77).
         archive::purge_expired(&ctx);
+        // Messages that waited for an answer when the app ended are normal messages now (#142).
+        chat::restore_queued(&ctx);
         // Leftovers of a run that ended without closing (engines in memory share a folder, skip).
         if opts.data_dir.is_some() {
             temporary::clean_up(&ctx);
@@ -378,6 +395,7 @@ impl Engine {
             privacy::refresh(&engine.ctx);
             sandbox::load(&engine.ctx);
             update::start(&engine.ctx);
+            whats_new::start(&engine.ctx);
             learn::h5p_player::refresh(&engine.ctx);
             #[cfg(feature = "collab")]
             collab::load(&engine.ctx);
@@ -415,6 +433,19 @@ impl Engine {
     /// The current state. Cheap: an `Arc` that stays valid while the engine moves on.
     pub fn state(&self) -> Arc<State> {
         self.ctx.state()
+    }
+
+    /// What the desktop app offers here (#149): autostart (`system`), whether it has a tray icon
+    /// (closing the window keeps it running) and whether it can keep the computer awake.
+    pub fn set_system(&self, system: Option<Arc<dyn background::System>>, tray: bool, keep_awake_available: bool) {
+        background::install(&self.ctx, system, tray, keep_awake_available);
+    }
+
+    /// The app kept the computer awake (`true`) or let it sleep again, for the settings.
+    pub fn set_awake(&self, awake: bool) {
+        if self.ctx.state().background.awake != awake {
+            self.ctx.update(|s| s.background.awake = awake);
+        }
     }
 
     /// The open chat's messages as people read them: placeholders of „Namen schützen“ translated
@@ -816,9 +847,15 @@ mod trust_tests;
 #[cfg(test)]
 mod accounts_tests;
 #[cfg(test)]
+mod approval_edit_tests;
+#[cfg(test)]
 mod apps_tests;
 #[cfg(test)]
 mod archive_tests;
+#[cfg(test)]
+mod background_tests;
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod chatux_tests;
 #[cfg(test)]
@@ -827,9 +864,13 @@ mod computer_tests;
 mod know_tests;
 #[cfg(test)]
 mod local_files_tests;
+#[cfg(test)]
+mod project_tests;
 
 #[cfg(test)]
 mod nod_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod sandbox_browser_tests;
 #[cfg(test)]
