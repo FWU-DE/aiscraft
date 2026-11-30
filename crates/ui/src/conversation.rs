@@ -1032,29 +1032,7 @@ impl AisCraftApp {
     }
 }
 
-/// Assumed context window when neither the service nor the model name tells (most current models
-/// take at least this much).
-const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
-
-/// The usual context window of well-known model families, by the model id (lower case match).
-pub(crate) fn known_context_window(model_id: &str) -> Option<u64> {
-    let id = model_id.to_ascii_lowercase();
-    let table: [(&str, u64); 12] = [
-        ("claude", 200_000),
-        ("gemini", 1_000_000),
-        ("gpt-4.1", 1_000_000),
-        ("gpt-5", 400_000),
-        ("gpt-4o", 128_000),
-        ("o3", 200_000),
-        ("o4", 200_000),
-        ("mistral-large", 128_000),
-        ("llama-3", 128_000),
-        ("llama3", 128_000),
-        ("qwen", 32_000),
-        ("deepseek", 128_000),
-    ];
-    table.iter().find(|(k, _)| id.contains(k)).map(|(_, w)| *w)
-}
+use aiscraft_core::{ASSUMED_CONTEXT_WINDOW, known_context_window};
 
 /// A ring that fills clockwise from the top with `frac` of a full turn.
 fn context_ring(p: &egui::Painter, center: egui::Pos2, radius: f32, frac: f32, track: egui::Color32, fill: egui::Color32) {

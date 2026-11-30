@@ -1119,6 +1119,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             web: active_caps.web.search_per_request() && conv.sources.web,
             effort: conv.sources.effort.clone(),
         };
+        // What this request takes of the model's context, so tool results fit in the rest (#143).
+        let used = crate::room::request_chars(&req);
         let round_result = stream_round(&c, &active, req, &mut answer, &conv_id, &mut cancel_rx).await;
         crate::action_log::model(&c, &conv_id, &active_id, &model_name, answer.usage, "Antwort");
         // Pages read over the tool bridge (Claude CLI, #122) are sources of this answer.
@@ -1163,7 +1165,11 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                     break;
                 }
                 let outcomes = crate::tools::run_step(&c, &conv_id, &calls, &evidence, interactive).await;
+                // Each result gets its share of the room the next request leaves in the model's
+                // context: the request so far plus this answer, minus a reserve for the reply.
+                let limit = crate::room::per_result(crate::room::window(&c, &active_id, &model_id), used + crate::room::message_chars(&answer), calls.len());
                 for (call, (text, is_error, outcome)) in calls.into_iter().zip(outcomes) {
+                    let text = crate::tools::fit(text, limit);
                     if let Some(link) = crate::tools::fetched_link(&call, &text).filter(|_| !is_error)
                         && !read_pages.iter().any(|l| l.url == link.url)
                     {

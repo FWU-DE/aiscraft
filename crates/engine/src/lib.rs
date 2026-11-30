@@ -38,6 +38,7 @@ mod proactive;
 pub mod quick;
 pub mod readability;
 pub mod research;
+mod room;
 pub mod sandbox;
 mod schedule_ideas;
 mod schedule_templates;
