@@ -191,6 +191,18 @@ pub fn side_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool)
     resp
 }
 
+/// A sidebar row that folds a group open and shut (a project's chats, #146): like [`side_item`],
+/// with an arrow where a chat row has its „…“ button (right while shut, down while open); the
+/// label is shortened before it.
+pub fn side_fold_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool, open: bool) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    paint_side_item(ui, t, icon, label, active, rect, &resp, true);
+    let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    arrow.paint(ui.painter(), side_more_rect(rect).center(), 15.0, t.side_muted);
+    resp
+}
+
 /// Where a sidebar row's „…“ button sits (#123): 24 px, 4 px inside the row's right edge.
 pub fn side_more_rect(row: Rect) -> Rect {
     Rect::from_center_size(pos2(row.right() - 4.0 - 12.0, row.center().y), vec2(24.0, 24.0))

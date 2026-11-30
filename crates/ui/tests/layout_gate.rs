@@ -548,6 +548,17 @@ Igel, Winterschlaf und Fotosynthese.",
     )
     .unwrap();
     call(&engine, "project.file_add", json!({"project": pid, "path": file.display().to_string()}));
+    // Class lists of the project (#146): one imported for it, one of another project it names,
+    // one it could name.
+    call(
+        &engine,
+        "privacy.list_add",
+        json!({"name": "Klasse 7b mit einem recht langen Namen für die Liste", "text": "Lea Müller\nJonas Schmidt", "project": pid}),
+    );
+    let other = call(&engine, "project.create", json!({"name": "Förderkurs Deutsch"}))["id"].as_str().unwrap().to_string();
+    let named = call(&engine, "privacy.list_add", json!({"name": "Förderkurs", "text": "Mia Wagner", "project": other}))["id"].as_str().unwrap().to_string();
+    call(&engine, "privacy.list_add", json!({"name": "AG Robotik", "text": "Emre Yilmaz", "project": other}));
+    call(&engine, "privacy.project_lists", json!({"project": pid, "lists": [named]}));
     let tpl = engine.state().templates.iter().find(|t| t.title == "Unterrichtsstunde planen").map(|t| t.id.clone()).unwrap();
     for (view, what, ready) in [
         ("Vorlage ausfüllen", format!("template:{tpl}"), "Ins Eingabefeld"),
@@ -557,7 +568,7 @@ Igel, Winterschlaf und Fotosynthese.",
         // Apps verbinden (#26): the setup of a catalog entry, with the sign-in and with a password.
         ("App verbinden (Microsoft 365)", "app_connect:outlook-calendar".to_string(), "Im Browser anmelden"),
         ("App verbinden (CalDAV)", "app_connect:caldav".to_string(), "App-Passwort *"),
-        ("Projekt mit Projektwissen", format!("project:{pid}"), "Datei hinzufügen …"),
+        ("Projekt mit Projektwissen und Klassenlisten", format!("project:{pid}"), "AG Robotik (1 Name)"),
         ("Chats übernehmen", "import_chats".to_string(), "Exportdatei wählen …"),
     ] {
         show(&mut h, &tx, &what);
@@ -566,6 +577,13 @@ Igel, Winterschlaf und Fotosynthese.",
         show(&mut h, &tx, "none");
     }
     let _ = std::fs::remove_file(&file);
+
+    // The sidebar groups chats by project (#146): a chat with a long title in the project, its
+    // group unfolded.
+    call(&engine, "chat.new", json!({"project": pid}));
+    call(&engine, "chat.send", json!({"text": "Stundenentwurf Fotosynthese mit Versuch zur Stärkebildung und Arbeitsblatt für die Gruppenarbeit"}));
+    settle(&mut h, &at("Projekt in der Seitenleiste"), |h| label(h, "Neuer Chat im Projekt"));
+    check(&mut h, &at("Projekt in der Seitenleiste"));
 
     // Archive and trash (#77), with long titles and the entries at the bottom of the sidebar.
     for (text, cmd) in [

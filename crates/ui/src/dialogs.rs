@@ -82,6 +82,8 @@ pub enum Dialog {
         id: Option<String>,
         name: String,
         instructions: String,
+        /// The class lists the project names (#146), as chosen in the dialog.
+        class_lists: Vec<String>,
     },
     Rename {
         id: String,
@@ -195,6 +197,7 @@ impl Dialog {
             id: p.map(|p| p.id.clone()),
             name: p.map(|p| p.name.clone()).unwrap_or_default(),
             instructions: p.map(|p| p.instructions.clone()).unwrap_or_default(),
+            class_lists: p.map(|p| p.class_lists.clone()).unwrap_or_default(),
         }
     }
 }
@@ -431,7 +434,7 @@ impl AisCraftApp {
                 keep
             }
             Dialog::Settings { tab, new_note } => self.settings_body(ui, tab, new_note),
-            Dialog::Project { id, name, instructions } => {
+            Dialog::Project { id, name, instructions, class_lists } => {
                 ui.heading(if id.is_some() { "Projekt bearbeiten" } else { "Neues Projekt" });
                 ui.add_space(6.0);
                 ui.label("Name");
@@ -444,16 +447,29 @@ impl AisCraftApp {
                         .desired_rows(6)
                         .desired_width(f32::INFINITY),
                 );
-                ui.label(small_muted(&t, "Gehen an Dienste, die Kontext erlauben (nicht an AIS.chat über die Anmeldung)."));
+                ui.label(small_muted(
+                    &t,
+                    "Gehen als Systemanweisung mit. An AIS.chat (auch mit Assistenten oder Lernszenarien) nur, wenn du unter „Quellen“ zustimmst: dann oben in der ersten Nachricht.",
+                ));
                 if let Some(pid) = id.clone() {
                     self.project_knowledge(ui, &pid);
+                    self.project_class_lists(ui, &pid, class_lists);
+                } else {
+                    ui.add_space(6.0);
+                    ui.label(small_muted(&t, "Dateien und Klassenlisten fügst du nach dem Speichern hinzu (Rechtsklick auf das Projekt › Bearbeiten)."));
                 }
                 ui.add_space(8.0);
                 let mut keep = true;
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Speichern")).clicked() {
                         match id {
-                            Some(id) => self.run("project.update", json!({"id": id, "name": name, "instructions": instructions})),
+                            Some(id) => {
+                                self.run("project.update", json!({"id": id, "name": name, "instructions": instructions}));
+                                let before = self.state.projects.iter().find(|p| &p.id == id).map(|p| p.class_lists.clone()).unwrap_or_default();
+                                if before != *class_lists {
+                                    self.run("privacy.project_lists", json!({"project": id, "lists": class_lists}));
+                                }
+                            }
                             None => self.run("project.create", json!({"name": name, "instructions": instructions})),
                         }
                         keep = false;

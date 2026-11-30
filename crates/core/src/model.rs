@@ -595,13 +595,19 @@ impl Sources {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A project (#146), e.g. „Mathe 7b“: groups chats that share instructions, files (its knowledge,
+/// [`ProjectFile`]) and class lists.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
     /// Custom instructions sent as the system prompt of every chat in the project.
     pub instructions: String,
     pub created_at: Millis,
+    /// Class lists („Namen schützen“, #55) the project names, by id: every chat in the project
+    /// protects their names automatically (owner's decision on #146). Only ids, never names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub class_lists: Vec<String>,
 }
 
 /// A file in a project's knowledge (#32): its text is extracted on the device and searched; the

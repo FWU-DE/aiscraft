@@ -198,17 +198,46 @@ impl AisCraftApp {
         if projects.is_empty() {
             empty_hint(ui, &t, "Noch keine Projekte. Ein Projekt bündelt Chats mit eigenen Anweisungen.");
         }
+        // The project of a chat just opened unfolds, so the open chat is always in view.
+        if self.revealed_for != self.state.current {
+            self.revealed_for = self.state.current.clone();
+            if let Some(pid) = self.state.current.as_ref().and_then(|id| self.state.conversation(id)).and_then(|c| c.project_id.clone()) {
+                self.open_projects.insert(pid);
+            }
+        }
         for p in projects {
-            let active = self.project_filter.as_deref() == Some(&p.id);
-            let r = self.entry(ui, Icon::Folder, &p.name, active).on_hover_text(format!("Neuer Chat im Projekt {}", p.name));
+            let open = self.open_projects.contains(&p.id);
+            let chats: Vec<aiscraft_core::Conversation> =
+                self.state.listed_conversations().filter(|c| c.project_id.as_deref() == Some(p.id.as_str())).cloned().collect();
+            let label = if chats.is_empty() { p.name.clone() } else { format!("{} ({})", p.name, chats.len()) };
+            // Shut, the row stands for the open chat inside it.
+            let holds_open = self.state.current.as_ref().is_some_and(|id| chats.iter().any(|c| &c.id == id));
+            let new_here = self.state.current.is_none() && self.explore.is_none() && self.state.selection.project_id.as_deref() == Some(p.id.as_str());
+            let r = crate::kit::side_fold_item(ui, &t, Icon::Folder, &label, !open && (holds_open || new_here), open);
+            let r = r.on_hover_text(if open { format!("{} zuklappen", p.name) } else { format!("Chats von {} zeigen", p.name) });
             if r.clicked() {
-                if active {
-                    self.project_filter = None;
-                    self.run("chat.new", json!({"project": null}));
+                if open {
+                    self.open_projects.remove(&p.id);
                 } else {
-                    self.project_filter = Some(p.id.clone());
-                    self.run("chat.new", json!({"project": p.id}));
+                    self.open_projects.insert(p.id.clone());
                 }
+            }
+            if open {
+                ui.indent(("project-chats", &p.id), |ui| {
+                    let r = self
+                        .entry(ui, Icon::Plus, "Neuer Chat im Projekt", new_here)
+                        .on_hover_text(format!("Neuer Chat mit den Anweisungen, Dateien und Klassenlisten von {}", p.name));
+                    if r.clicked() {
+                        self.explore = None;
+                        self.project_filter = Some(p.id.clone());
+                        self.run("chat.new", json!({"project": p.id}));
+                        self.focus_composer = true;
+                    }
+                    let order: Vec<String> = chats.iter().map(|c| c.id.clone()).collect();
+                    for c in &chats {
+                        self.chat_row(ui, c, &order);
+                    }
+                });
             }
             r.context_menu(|ui| {
                 if ui.button("Bearbeiten").clicked() {
@@ -236,7 +265,10 @@ impl AisCraftApp {
                 }
                 if ui.button(RichText::new("Löschen").color(t.danger)).clicked() {
                     self.dialog = Some(Dialog::Confirm {
-                        text: format!("Projekt „{}“ löschen? Die Chats bleiben erhalten.", p.name),
+                        text: format!(
+                            "Projekt „{}“ löschen? Die Chats bleiben erhalten und verlassen das Projekt. Die Dateien des Projekts werden gelöscht.",
+                            p.name
+                        ),
                         command: "project.delete".into(),
                         params: json!({"id": p.id}),
                     });
@@ -315,12 +347,12 @@ impl AisCraftApp {
     fn chat_list(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         // A temporary chat (#34) is not listed: it is gone once closed; an archived one (#77)
-        // lies in the archive.
-        let convs: Vec<_> =
-            self.state.listed_conversations().filter(|c| self.project_filter.as_ref().is_none_or(|p| c.project_id.as_ref() == Some(p))).cloned().collect();
+        // lies in the archive. Chats of a project are in its group above (#146).
+        let projects: std::collections::HashSet<&str> = self.state.projects.iter().map(|p| p.id.as_str()).collect();
+        let convs: Vec<_> = self.state.listed_conversations().filter(|c| c.project_id.as_deref().is_none_or(|p| !projects.contains(p))).cloned().collect();
         if convs.is_empty() {
             ui.add_space(8.0);
-            empty_hint(ui, &t, if self.project_filter.is_some() { "Noch keine Chats in diesem Projekt." } else { "Noch keine Chats." });
+            empty_hint(ui, &t, if self.state.projects.is_empty() { "Noch keine Chats." } else { "Noch keine Chats außerhalb der Projekte." });
             return;
         }
         self.selection_bar(ui);
@@ -333,60 +365,67 @@ impl AisCraftApp {
                 self.heading(ui, group, None);
                 last_group = group;
             }
-            let picked = self.selected_chats.contains(&c.id);
-            let selected = if self.selected_chats.is_empty() { self.state.current.as_deref() == Some(&c.id) } else { picked };
-            let generating = self.state.is_generating(&c.id);
-            // „Namen schützen“: the title keeps placeholders, shown with the names (#55).
-            let shown = self.engine.reveal(&c.id, &c.title);
-            let (resp, more) = crate::kit::side_chat_item(ui, &t, Icon::Chat, &shown, selected, crate::chat_menu::ROW_BUTTON);
-            let resp = resp.on_hover_text(&shown);
-            if generating {
-                let r = resp.rect;
-                // Left of the „…“ button while it shows.
-                let right = if more.is_some() { crate::kit::side_more_rect(r).left() - 2.0 } else { r.right() - 12.0 };
-                let center = egui::pos2(right, r.center().y);
-                let tt = ui.input(|i| i.time) as f32;
-                for k in 0..3 {
-                    let a = (tt * 3.0 - k as f32 * 0.6).sin() * 0.5 + 0.5;
-                    ui.painter().circle_filled(center + egui::vec2(-(k as f32) * 7.0, 0.0), 2.2, t.accent.gamma_multiply(0.35 + 0.65 * a));
-                }
+            self.chat_row(ui, &c, &order);
+        }
+    }
+
+    /// One chat in the sidebar: in the list or in its project's group (#146). `order` is the
+    /// list it belongs to, for picking a range with Umschalt.
+    fn chat_row(&mut self, ui: &mut Ui, c: &aiscraft_core::Conversation, order: &[String]) {
+        let t = self.tokens.clone();
+        let picked = self.selected_chats.contains(&c.id);
+        let selected = if self.selected_chats.is_empty() { self.state.current.as_deref() == Some(&c.id) } else { picked };
+        let generating = self.state.is_generating(&c.id);
+        // „Namen schützen“: the title keeps placeholders, shown with the names (#55).
+        let shown = self.engine.reveal(&c.id, &c.title);
+        let (resp, more) = crate::kit::side_chat_item(ui, &t, Icon::Chat, &shown, selected, crate::chat_menu::ROW_BUTTON);
+        let resp = resp.on_hover_text(&shown);
+        if generating {
+            let r = resp.rect;
+            // Left of the „…“ button while it shows.
+            let right = if more.is_some() { crate::kit::side_more_rect(r).left() - 2.0 } else { r.right() - 12.0 };
+            let center = egui::pos2(right, r.center().y);
+            let tt = ui.input(|i| i.time) as f32;
+            for k in 0..3 {
+                let a = (tt * 3.0 - k as f32 * 0.6).sin() * 0.5 + 0.5;
+                ui.painter().circle_filled(center + egui::vec2(-(k as f32) * 7.0, 0.0), 2.2, t.accent.gamma_multiply(0.35 + 0.65 * a));
             }
-            if resp.clicked() {
-                // Strg or Umschalt picks chats for the actions above the list (#77); a plain
-                // click opens the chat and ends the selection.
-                if !self.select_click(&c.id, click_modifiers(ui), &order) {
-                    self.selected_chats.clear();
-                    self.select_anchor = Some(c.id.clone());
-                    self.run("chat.open", json!({"id": c.id}));
-                }
+        }
+        if resp.clicked() {
+            // Strg or Umschalt picks chats for the actions above the list (#77); a plain
+            // click opens the chat and ends the selection.
+            if !self.select_click(&c.id, click_modifiers(ui), order) {
+                self.selected_chats.clear();
+                self.select_anchor = Some(c.id.clone());
+                self.run("chat.open", json!({"id": c.id}));
             }
-            // On a picked chat the menu acts on all picked ones.
-            let many = picked && self.selected_chats.len() > 1;
-            let ids = if many { self.selected_chats.clone() } else { vec![c.id.clone()] };
-            // Entf: into the trash, F2: rename (#123); only for the row with the keyboard focus
-            // or under the pointer, never while a text field takes the keys.
-            let keys = self.dialog.is_none()
-                && self.palette.is_none()
-                && !ui.ctx().text_edit_focused()
-                && (resp.has_focus() || resp.hovered() || more.as_ref().is_some_and(|m| m.has_focus() || m.hovered()));
-            if keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
-                self.ask_delete(ids.clone());
-            }
-            if keys && !many && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
-                self.dialog = Some(Dialog::Rename { id: c.id.clone(), title: c.title.clone() });
-            }
-            if many {
-                resp.context_menu(|ui| self.many_chats_menu(ui, &ids));
-                if let Some(more) = &more {
-                    egui::Popup::menu(more).show(|ui| self.many_chats_menu(ui, &ids));
-                }
-                continue;
-            }
-            // The same menu as in the chat's header (#123).
-            resp.context_menu(|ui| self.chat_menu(ui, &c, crate::chat_menu::Place::Sidebar));
+        }
+        // On a picked chat the menu acts on all picked ones.
+        let many = picked && self.selected_chats.len() > 1;
+        let ids = if many { self.selected_chats.clone() } else { vec![c.id.clone()] };
+        // Entf: into the trash, F2: rename (#123); only for the row with the keyboard focus
+        // or under the pointer, never while a text field takes the keys.
+        let keys = self.dialog.is_none()
+            && self.palette.is_none()
+            && !ui.ctx().text_edit_focused()
+            && (resp.has_focus() || resp.hovered() || more.as_ref().is_some_and(|m| m.has_focus() || m.hovered()));
+        if keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+            self.ask_delete(ids.clone());
+        }
+        if keys && !many && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
+            self.dialog = Some(Dialog::Rename { id: c.id.clone(), title: c.title.clone() });
+        }
+        if many {
+            resp.context_menu(|ui| self.many_chats_menu(ui, &ids));
             if let Some(more) = &more {
-                egui::Popup::menu(more).show(|ui| self.chat_menu(ui, &c, crate::chat_menu::Place::Sidebar));
+                egui::Popup::menu(more).show(|ui| self.many_chats_menu(ui, &ids));
             }
+            return;
+        }
+        // The same menu as in the chat's header (#123).
+        resp.context_menu(|ui| self.chat_menu(ui, c, crate::chat_menu::Place::Sidebar));
+        if let Some(more) = &more {
+            egui::Popup::menu(more).show(|ui| self.chat_menu(ui, c, crate::chat_menu::Place::Sidebar));
         }
     }
 

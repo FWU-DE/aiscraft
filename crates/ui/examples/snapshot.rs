@@ -536,15 +536,16 @@ fn seed(engine: &Engine) {
     let bid = id.clone();
     assert!(engine.wait_for(Duration::from_secs(5), |s| s.backend(&bid).is_some_and(|b| !b.models.is_empty())));
     engine.call("chat.select_model", json!({"backend": id, "model": "demo-sonnet"})).unwrap();
-    engine.call("project.create", json!({"name": "Biologie 7b", "instructions": "Antworte für Siebtklässler."})).unwrap();
+    let bio = engine.call("project.create", json!({"name": "Biologie 7b", "instructions": "Antworte für Siebtklässler."})).unwrap()["id"].clone();
     engine.call("project.create", json!({"name": "Elternabend", "instructions": ""})).unwrap();
     engine.call("memory.add", json!({"text": "Ich unterrichte Biologie und Chemie an einer Gesamtschule", "area": "about"})).unwrap();
     engine.call("memory.add", json!({"text": "Antworte bitte kurz und mit Beispielen", "area": "preferences"})).unwrap();
-    for t in ["Elternbrief zur Klassenfahrt", "Quiz: Zellbestandteile", "Bewertungsraster Referat"] {
-        engine.call("chat.new", json!({})).unwrap();
+    // The quiz and the rubric belong to Biologie 7b (#146): the sidebar groups them there.
+    for (t, project) in [("Elternbrief zur Klassenfahrt", Value::Null), ("Quiz: Zellbestandteile", bio.clone()), ("Bewertungsraster Referat", bio)] {
+        engine.call("chat.new", json!({"project": project})).unwrap();
         engine.call("chat.send", json!({"text": t})).unwrap();
     }
-    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.new", json!({"project": null})).unwrap();
 }
 
 fn main() {

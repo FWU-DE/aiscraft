@@ -2,7 +2,7 @@
 //! (the menu it sits in), an optional shortcut and a params description. The egui shell, the
 //! CLI and the control channel dispatch commands by id; `app.commands` lists them for agents.
 
-use aiscraft_core::{BackendConfig, BackendKind, Conversation, ConversationKind, Error, ErrorKind, MemoryArea, MemoryNote, Message, Project, Result, Role};
+use aiscraft_core::{BackendConfig, BackendKind, Conversation, ConversationKind, Error, ErrorKind, MemoryArea, MemoryNote, Message, Result, Role};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -56,6 +56,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::sandbox::browser::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::ext::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::apps::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::projects::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::explore::COMMANDS.iter().map(CommandSpec::copy));
         all
@@ -338,37 +339,7 @@ static COMMANDS: &[CommandSpec] = &[
         c.update(|s| s.search = None);
         Ok(json!({}))
     })),
-    cmd!("project.create", "Neues Projekt", "Projekte", None, "name: string, instructions?: string", true, |c, p| Box::pin(async move {
-        let name = req_str(&p, "name")?.trim().to_string();
-        if name.is_empty() {
-            return Err(Error::invalid("Name darf nicht leer sein"));
-        }
-        let project = Project { id: new_id(), name, instructions: opt_str(&p, "instructions").unwrap_or_default(), created_at: now_ms() };
-        c.store(|st| st.save_project(&project))?;
-        let id = project.id.clone();
-        c.update(|s| {
-            s.projects.push(project);
-            s.projects.sort_by_key(|p| p.name.to_lowercase());
-        });
-        Ok(json!({"id": id}))
-    })),
-    cmd!("project.update", "Projekt bearbeiten", "Projekte", None, "id: string, name?: string, instructions?: string", false, |c, p| Box::pin(async move {
-        let id = req_str(&p, "id")?;
-        let mut project = c.state().projects.iter().find(|x| x.id == id).cloned().ok_or_else(|| Error::not_found("Projekt nicht gefunden"))?;
-        if let Some(n) = opt_str(&p, "name").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
-            project.name = n;
-        }
-        if let Some(i) = opt_str(&p, "instructions") {
-            project.instructions = i;
-        }
-        c.store(|st| st.save_project(&project))?;
-        c.update(|s| {
-            if let Some(x) = s.projects.iter_mut().find(|x| x.id == id) {
-                *x = project;
-            }
-        });
-        Ok(json!({}))
-    })),
+    // project.create, project.update, project.list, project.delete: `projects.rs` (#146).
     cmd!(
         "project.file_add",
         "Datei ins Projektwissen",
@@ -390,21 +361,6 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(async move { crate::knowledge::list(&c, &p) })
     ),
-    cmd!("project.delete", "Projekt löschen", "Projekte", None, "id: string", false, |c, p| Box::pin(async move {
-        let id = req_str(&p, "id")?;
-        c.store(|st| st.delete_project(&id))?;
-        c.update(|s| {
-            s.projects.retain(|x| x.id != id);
-            s.project_files.retain(|f| f.project_id != id);
-            for conv in s.conversations.iter_mut().chain(s.trash.iter_mut()).filter(|x| x.project_id.as_deref() == Some(&id)) {
-                conv.project_id = None;
-            }
-            if s.selection.project_id.as_deref() == Some(&id) {
-                s.selection.project_id = None;
-            }
-        });
-        Ok(json!({}))
-    })),
     cmd!("memory.add", "Notiz merken", "Gedächtnis", None, "text: string, area?: about|preferences|people|routines|lessons|style", false, |c, p| Box::pin(
         async move {
             let text = req_str(&p, "text")?.trim().to_string();
@@ -871,6 +827,15 @@ static COMMANDS: &[CommandSpec] = &[
     ),
     cmd!("privacy.list_remove", "Klassenliste löschen", "Namen schützen", None, "id: string", false, |c, p| Box::pin(crate::privacy::list_remove(c, p))),
     cmd!("privacy.lists", "Klassenlisten anzeigen", "Namen schützen", None, "", false, |c, p| Box::pin(crate::privacy::lists(c, p))),
+    cmd!(
+        "privacy.project_lists",
+        "Klassenlisten eines Projekts wählen",
+        "Namen schützen",
+        None,
+        "project: string, lists: [id] (ersetzt die Auswahl; [] = keine). Jeder Chat im Projekt schützt diese Namen automatisch (#146)",
+        false,
+        |c, p| Box::pin(crate::privacy::project_lists(c, p))
+    ),
     cmd!(
         "privacy.preview",
         "Vorschau: was rausgeht",
