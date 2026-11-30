@@ -62,6 +62,30 @@ CREATE TABLE IF NOT EXISTS queued_messages (
 CREATE VIRTUAL TABLE IF NOT EXISTS project_chunks USING fts5(text, file_id UNINDEXED, project_id UNINDEXED, idx UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
 "#;
 
+/// Earlier versions of learned skills (#148): one row per replaced version, the skill as JSON.
+/// Created in `Store::init` for databases from before; an added table older versions do not read,
+/// so the schema version stays.
+const SKILL_VERSIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS skill_versions (
+    skill_id TEXT NOT NULL, version INTEGER NOT NULL, created_at INTEGER NOT NULL, source TEXT NOT NULL,
+    skill TEXT NOT NULL, PRIMARY KEY (skill_id, version)
+);
+"#;
+
+/// One earlier version of a learned skill (#148).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillVersion {
+    pub skill_id: String,
+    /// Counts up per skill; never reused, also after the oldest were dropped.
+    pub version: i64,
+    /// When this version was made.
+    pub created_at: i64,
+    /// Who made it: "learned", "model", "person", "restored" (as the engine writes it).
+    pub source: String,
+    /// The skill as it was, as JSON.
+    pub skill: String,
+}
+
 /// What a message carries besides its text, stored as one JSON column.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Extra {
@@ -238,6 +262,8 @@ impl Store {
             )
             .map_err(db_err)?;
         }
+        // Skill history (#148).
+        db.execute_batch(SKILL_VERSIONS).map_err(db_err)?;
         db.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}")).map_err(db_err)?;
         Ok(Self { db, temp: None, temp_ids: Default::default() })
     }
@@ -957,6 +983,57 @@ impl Store {
             .map_err(db_err)
     }
 
+    // ---- skill history (#148) -------------------------------------------------------------
+
+    /// Keep an earlier version of a skill; returns its number. At most `keep` are kept per skill,
+    /// the oldest go first.
+    pub fn add_skill_version(&self, skill_id: &str, created_at: i64, source: &str, skill: &str, keep: usize) -> Result<i64> {
+        let v: i64 =
+            self.db.query_row("SELECT COALESCE(MAX(version), 0) + 1 FROM skill_versions WHERE skill_id = ?1", [skill_id], |r| r.get(0)).map_err(db_err)?;
+        self.db
+            .execute(
+                "INSERT INTO skill_versions (skill_id, version, created_at, source, skill) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![skill_id, v, created_at, source, skill],
+            )
+            .map_err(db_err)?;
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        self.db
+            .execute(
+                "DELETE FROM skill_versions WHERE skill_id = ?1 AND version NOT IN
+                   (SELECT version FROM skill_versions WHERE skill_id = ?1 ORDER BY version DESC LIMIT ?2)",
+                params![skill_id, keep],
+            )
+            .map_err(db_err)?;
+        Ok(v)
+    }
+
+    /// The earlier versions of a skill, newest first.
+    pub fn skill_versions(&self, skill_id: &str) -> Result<Vec<SkillVersion>> {
+        let mut st =
+            self.db.prepare("SELECT version, created_at, source, skill FROM skill_versions WHERE skill_id = ?1 ORDER BY version DESC").map_err(db_err)?;
+        let rows = st
+            .query_map([skill_id], |r| {
+                Ok(SkillVersion { skill_id: skill_id.to_string(), version: r.get(0)?, created_at: r.get(1)?, source: r.get(2)?, skill: r.get(3)? })
+            })
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    pub fn skill_version(&self, skill_id: &str, version: i64) -> Result<Option<SkillVersion>> {
+        self.db
+            .query_row("SELECT created_at, source, skill FROM skill_versions WHERE skill_id = ?1 AND version = ?2", params![skill_id, version], |r| {
+                Ok(SkillVersion { skill_id: skill_id.to_string(), version, created_at: r.get(0)?, source: r.get(1)?, skill: r.get(2)? })
+            })
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// A deleted skill takes its history along.
+    pub fn delete_skill_versions(&self, skill_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM skill_versions WHERE skill_id = ?1", [skill_id]).map_err(db_err)?;
+        Ok(())
+    }
+
     // ---- usage ----------------------------------------------------------------------------
 
     /// Tokens per month (local time), backend and model, newest month first.
@@ -1450,6 +1527,40 @@ mod tests {
         c.persona = Some(aiscraft_core::Persona { kind: aiscraft_core::PersonaKind::Character, id: "c1".into(), name: "Goethe".into() });
         s.save_conversation(&c).unwrap();
         assert_eq!(s.conversation("p").unwrap().unwrap().persona, c.persona);
+        let v: i64 = s.db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    /// A database from before the skill history (#148) opens, keeps its skills and keeps
+    /// versions from then on: at most `keep` per skill, numbers never reused, gone with the skill.
+    #[test]
+    fn migrates_to_skill_history_and_caps_versions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            r#"ALTER TABLE conversations ADD COLUMN sources TEXT NOT NULL DEFAULT '{}';
+               ALTER TABLE conversations ADD COLUMN extra TEXT NOT NULL DEFAULT '{}';
+               INSERT INTO settings VALUES ('skills', '[{"id":"s1","title":"Elternbrief","when":"","steps":"1. Anlass","created_at":1,"updated_at":1}]');
+               PRAGMA user_version = 4;"#,
+        )
+        .unwrap();
+        let before: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'skill_versions'").unwrap().exists([]).unwrap();
+        assert!(!before);
+        let s = Store::init(db).unwrap();
+        assert_eq!(s.setting("skills").unwrap().unwrap()[0]["title"], "Elternbrief");
+        assert!(s.skill_versions("s1").unwrap().is_empty());
+        for i in 1..=5 {
+            assert_eq!(s.add_skill_version("s1", i, "person", &format!("{{\"steps\":\"{i}\"}}"), 3).unwrap(), i);
+        }
+        s.add_skill_version("s2", 9, "learned", "{}", 3).unwrap();
+        let vs = s.skill_versions("s1").unwrap();
+        assert_eq!(vs.iter().map(|v| v.version).collect::<Vec<_>>(), [5, 4, 3], "newest first, the oldest dropped");
+        assert_eq!(s.skill_version("s1", 4).unwrap().unwrap().skill, "{\"steps\":\"4\"}");
+        assert!(s.skill_version("s1", 1).unwrap().is_none());
+        assert_eq!(s.add_skill_version("s1", 6, "restored", "{}", 3).unwrap(), 6, "numbers go on");
+        s.delete_skill_versions("s1").unwrap();
+        assert!(s.skill_versions("s1").unwrap().is_empty());
+        assert_eq!(s.skill_versions("s2").unwrap().len(), 1, "other skills keep theirs");
         let v: i64 = s.db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, SCHEMA_VERSION);
     }

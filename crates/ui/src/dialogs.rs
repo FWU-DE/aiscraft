@@ -57,6 +57,10 @@ pub enum Dialog {
         when: String,
         steps: String,
     },
+    /// „Frühere Fassungen“ of one learned skill (#148), each with „Wiederherstellen“.
+    SkillHistory {
+        id: String,
+    },
     AddVault {
         name: String,
         username: String,
@@ -241,7 +245,7 @@ impl AisCraftApp {
                 Dialog::Settings { .. } => (ctx.content_rect().width() - 48.0).clamp(600.0, 940.0),
                 Dialog::Welcome { .. } | Dialog::PrivacySetup(_) => 640.0,
                 Dialog::Login { .. } | Dialog::WelcomeSignIn => 520.0,
-                Dialog::Install { .. } | Dialog::Share { .. } => 600.0,
+                Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } => 600.0,
                 _ => 460.0,
             });
             let content = ui.max_rect();
@@ -658,6 +662,10 @@ impl AisCraftApp {
                     }
                 });
                 keep
+            }
+            Dialog::SkillHistory { id } => {
+                let id = id.clone();
+                self.skill_history_body(ui, &id)
             }
             Dialog::RenameArtifact { id, title } => {
                 ui.heading("Umbenennen");
@@ -1247,6 +1255,9 @@ impl AisCraftApp {
                                 if ui.small_button("Bearbeiten").clicked() {
                                     self.dialog = Some(Dialog::EditSkill { id: Some(sk.id.clone()), title: sk.title.clone(), when: sk.when.clone(), steps: sk.steps.clone() });
                                 }
+                                if ui.small_button("Frühere Fassungen").clicked() {
+                                    self.dialog = Some(Dialog::SkillHistory { id: sk.id.clone() });
+                                }
                             });
                         });
                         if !sk.when.is_empty() {
@@ -1672,6 +1683,72 @@ fn setting_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, co
     ui.add_space(12.0);
     let y = ui.cursor().top();
     ui.painter().line_segment([egui::pos2(ui.max_rect().left(), y), egui::pos2(ui.max_rect().right(), y)], egui::Stroke::new(1.0, t.border));
+}
+
+impl AisCraftApp {
+    /// „Frühere Fassungen“ of one skill (#148): newest first, each with date, who made it and
+    /// „Wiederherstellen“. Restoring keeps the current version in the list, so it can be undone.
+    fn skill_history_body(&mut self, ui: &mut Ui, id: &str) -> bool {
+        let t = self.tokens.clone();
+        let Some(skill) = self.state.skills.iter().find(|s| s.id == id).cloned() else {
+            // The skill is gone (deleted elsewhere): back to the list.
+            self.dialog = Some(Dialog::Settings { tab: SettingsTab::Skills, new_note: String::new() });
+            return false;
+        };
+        ui.heading("Frühere Fassungen");
+        ui.label(muted(&t, format!("„{}“, zuletzt geändert {}", skill.title, fmt_time(skill.updated_at))));
+        ui.label(small_muted(
+            &t,
+            format!(
+                "Jede Änderung behält die Fassung davor, höchstens {}. Auch Wiederherstellen lässt sich so rückgängig machen.",
+                aiscraft_engine::MAX_SKILL_VERSIONS
+            ),
+        ));
+        ui.add_space(8.0);
+        let versions = self.engine.call("skill.history", json!({"id": id})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        if versions.is_empty() {
+            ui.label(muted(&t, "Noch keine früheren Fassungen. Sobald du oder das Modell das Vorgehen ändert, steht die alte Fassung hier."));
+        }
+        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+            for v in &versions {
+                let n = v.get("version").and_then(Value::as_i64).unwrap_or(0);
+                let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let at = v.get("at").and_then(Value::as_i64).unwrap_or(0);
+                card(&t).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(fmt_time(at)).strong());
+                        ui.label(small_muted(&t, text("source_label")));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Wiederherstellen").on_hover_text("Diese Fassung wieder verwenden; die jetzige bleibt hier").clicked() {
+                                self.run("skill.restore", json!({"id": id, "version": n}));
+                            }
+                        });
+                    });
+                    let title = text("title");
+                    if title != skill.title {
+                        ui.label(small_muted(&t, format!("Titel: {title}")));
+                    }
+                    let when = text("when");
+                    if !when.is_empty() {
+                        ui.label(small_muted(&t, format!("Wann: {when}")));
+                    }
+                    let steps = text("steps");
+                    let mut preview = steps.lines().take(4).collect::<Vec<_>>().join(" · ");
+                    if steps.lines().count() > 4 {
+                        preview.push_str(" …");
+                    }
+                    ui.add(egui::Label::new(small_muted(&t, preview)).wrap());
+                });
+                ui.add_space(6.0);
+            }
+        });
+        ui.add_space(6.0);
+        if ui.button("Zurück").clicked() {
+            self.dialog = Some(Dialog::Settings { tab: SettingsTab::Skills, new_note: String::new() });
+            return false;
+        }
+        true
+    }
 }
 
 fn aiscraft_backends_cookie_name() -> &'static str {

@@ -490,6 +490,29 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
     }
     show(&mut h, &tx, "none");
 
+    // „Frühere Fassungen“ of a skill (#148), with a long title and long steps.
+    let skill = call(
+        &engine,
+        "skill.create",
+        json!({"title": "Elternbrief zum Wandertag der Klassen 5 bis 7 mit Rücklaufzettel und Kostenaufstellung", "when": "Wenn ein Elternbrief gebraucht wird", "steps": "1. Anlass klären"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for i in 1..=3 {
+        let steps = (1..=8)
+            .map(|n| format!("{n}. Schritt {n} der Fassung {i}, mit einer recht langen Beschreibung, was dabei zu beachten ist"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        call(&engine, "skill.update", json!({"id": skill, "steps": steps}));
+    }
+    let what = at("Frühere Fassungen eines Vorgehens");
+    show(&mut h, &tx, &format!("skill_history:{skill}"));
+    settle(&mut h, &what, |h| label(h, "Frühere Fassungen") && h.query_all(By::new().label("Wiederherstellen")).count() == 3);
+    check(&mut h, &what);
+    show(&mut h, &tx, "none");
+    call(&engine, "skill.delete", json!({"id": skill}));
+
     // The setup of „Namen schützen“ (#73), every step, with a class list with a long name.
     let list = call(
         &engine,

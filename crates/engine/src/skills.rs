@@ -29,6 +29,55 @@ pub struct Skill {
     pub updated_at: i64,
     #[serde(default)]
     pub uses: u32,
+    /// Who made this version (#148): "learned", "model", "person" or "restored". Empty for skills
+    /// from before the history: learned when they came from a chat, else the person's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+}
+
+/// Earlier versions kept per skill (#148); the oldest go first.
+pub const MAX_VERSIONS: usize = 20;
+
+/// What a version holds: the parts a person or the model changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Content {
+    title: String,
+    #[serde(default)]
+    when: String,
+    #[serde(default)]
+    steps: String,
+}
+
+impl Skill {
+    fn content(&self) -> Content {
+        Content { title: self.title.clone(), when: self.when.clone(), steps: self.steps.clone() }
+    }
+
+    fn origin(&self) -> &str {
+        match self.origin.as_str() {
+            "" if self.source_conversation.is_some() => "learned",
+            "" => "person",
+            o => o,
+        }
+    }
+}
+
+/// How people read who made a version.
+fn origin_label(origin: &str) -> &'static str {
+    match origin {
+        "learned" => "Gelernt",
+        "model" => "Vom Modell aktualisiert",
+        "restored" => "Wiederhergestellt",
+        "person" => "Von dir bearbeitet",
+        _ => "Unbekannt",
+    }
+}
+
+/// Keep `old` as an earlier version, before it is replaced by a change.
+fn keep_version(c: &Ctx, old: &Skill) -> Result<()> {
+    let data = serde_json::to_string(&old.content())?;
+    c.store(|st| st.add_skill_version(&old.id, old.updated_at, old.origin(), &data, MAX_VERSIONS))?;
+    Ok(())
 }
 
 pub(crate) fn load(c: &Ctx) -> Vec<Skill> {
@@ -38,8 +87,13 @@ pub(crate) fn load(c: &Ctx) -> Vec<Skill> {
 fn save(c: &Ctx, mut all: Vec<Skill>) -> Result<()> {
     // Keep the 40 most useful: most used, then newest.
     all.sort_by(|a, b| b.uses.cmp(&a.uses).then(b.updated_at.cmp(&a.updated_at)));
+    let dropped: Vec<String> = all.iter().skip(MAX_SKILLS).map(|s| s.id.clone()).collect();
     all.truncate(MAX_SKILLS);
     c.store(|st| st.set_setting(KEY, &serde_json::to_value(&all)?))?;
+    // A skill that is gone takes its history along.
+    for id in &dropped {
+        c.store(|st| st.delete_skill_versions(id))?;
+    }
     c.update(|s| s.skills = all);
     Ok(())
 }
@@ -73,6 +127,7 @@ pub(crate) fn relevant(c: &Ctx, request: &str, max: usize) -> Vec<Skill> {
         created_at: 0,
         updated_at: 0,
         uses: 0,
+        origin: String::new(),
     });
     let all: Vec<Skill> = c.state().skills.iter().cloned().chain(from_plugins).collect();
     let mut scored: Vec<(usize, Skill)> = all
@@ -242,9 +297,16 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
     let mut all = load(c);
     let id = match all.iter_mut().find(|x| x.title.eq_ignore_ascii_case(&title)) {
         Some(x) => {
-            x.when = when.chars().take(300).collect();
-            x.steps = steps.chars().take(4000).collect();
-            x.updated_at = now;
+            let when: String = when.chars().take(300).collect();
+            let steps: String = steps.chars().take(4000).collect();
+            // The model updates a skill it learned before: the old version stays in the history.
+            if x.when != when || x.steps != steps {
+                keep_version(c, x)?;
+                x.when = when;
+                x.steps = steps;
+                x.updated_at = now;
+                x.origin = "model".into();
+            }
             x.id.clone()
         }
         None => {
@@ -257,6 +319,7 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
                 created_at: now,
                 updated_at: now,
                 uses: 0,
+                origin: "learned".into(),
             };
             let id = sk.id.clone();
             all.push(sk);
@@ -312,6 +375,7 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         created_at: now,
         updated_at: now,
         uses: 0,
+        origin: "person".into(),
     };
     let id = sk.id.clone();
     let mut all = load(&c);
@@ -324,16 +388,25 @@ pub(crate) async fn update(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let mut all = load(&c);
     let sk = all.iter_mut().find(|s| s.id == id).ok_or_else(|| Error::not_found("Vorgehen nicht gefunden"))?;
+    let mut next = sk.content();
     if let Some(t) = opt_str(&p, "title").filter(|t| !t.trim().is_empty()) {
-        sk.title = t.chars().take(80).collect();
+        next.title = t.chars().take(80).collect();
     }
     if let Some(w) = opt_str(&p, "when") {
-        sk.when = w;
+        next.when = w;
     }
     if let Some(st) = opt_str(&p, "steps").filter(|t| !t.trim().is_empty()) {
-        sk.steps = st;
+        next.steps = st;
     }
-    sk.updated_at = now_ms();
+    // Saving without a change makes no version.
+    if next != sk.content() {
+        keep_version(&c, sk)?;
+        sk.title = next.title;
+        sk.when = next.when;
+        sk.steps = next.steps;
+        sk.updated_at = now_ms();
+        sk.origin = "person".into();
+    }
     save(&c, all)?;
     Ok(json!({}))
 }
@@ -347,5 +420,53 @@ pub(crate) async fn delete(c: Ctx, p: Value) -> Result<Value> {
         return Err(Error::not_found("Vorgehen nicht gefunden"));
     }
     save(&c, all)?;
+    // Deleted means gone: its earlier versions too.
+    c.store(|st| st.delete_skill_versions(&id))?;
     Ok(json!({}))
+}
+
+/// The earlier versions of one skill, newest first, with date and who made them (#148).
+pub(crate) async fn history(c: Ctx, p: Value) -> Result<Value> {
+    let id = req_str(&p, "id")?;
+    if !load(&c).iter().any(|s| s.id == id) {
+        return Err(Error::not_found("Vorgehen nicht gefunden"));
+    }
+    let versions = c.store(|st| st.skill_versions(&id))?;
+    let out: Vec<Value> = versions
+        .into_iter()
+        .filter_map(|v| {
+            // A version we cannot read (written by a newer version) is left out, not fatal.
+            let content: Content = serde_json::from_str(&v.skill).ok()?;
+            Some(json!({
+                "version": v.version,
+                "at": v.created_at,
+                "source": v.source,
+                "source_label": origin_label(&v.source),
+                "title": content.title,
+                "when": content.when,
+                "steps": content.steps,
+            }))
+        })
+        .collect();
+    Ok(Value::Array(out))
+}
+
+/// Bring back an earlier version. The version replaced by it goes into the history, so a
+/// restore can be undone like any other change (#148).
+pub(crate) async fn restore(c: Ctx, p: Value) -> Result<Value> {
+    let id = req_str(&p, "id")?;
+    let version = p.get("version").and_then(Value::as_i64).ok_or_else(|| Error::invalid("version fehlt (eine Zahl aus skill.history)"))?;
+    let mut all = load(&c);
+    let sk = all.iter_mut().find(|s| s.id == id).ok_or_else(|| Error::not_found("Vorgehen nicht gefunden"))?;
+    let v = c.store(|st| st.skill_version(&id, version))?.ok_or_else(|| Error::not_found("Diese frühere Fassung gibt es nicht (mehr)"))?;
+    let content: Content = serde_json::from_str(&v.skill)
+        .map_err(|_| Error::invalid("Diese Fassung stammt aus einer neueren AIS.ChatCraft-Version und lässt sich nicht lesen"))?;
+    keep_version(&c, sk)?;
+    sk.title = content.title.chars().take(80).collect();
+    sk.when = content.when;
+    sk.steps = content.steps;
+    sk.updated_at = now_ms();
+    sk.origin = "restored".into();
+    save(&c, all)?;
+    Ok(json!({"id": id, "restored": version}))
 }

@@ -1539,6 +1539,79 @@ fn skills_recall_and_learning() {
     assert!(engine.state().skills.iter().any(|s| s.title == "Elternbrief schreiben"));
 }
 
+/// Skill history (#148): every change keeps the version before it, with date and who made it;
+/// at most `MAX_VERSIONS` per skill; a restore is a change of its own and can be undone;
+/// deleting a skill takes its history along.
+#[test]
+fn skill_history_keeps_versions_and_restore_is_a_new_version() {
+    let (engine, _) = engine_with_recording(
+        r#"{"title": "Elternbrief schreiben", "when": "Wenn ein Elternbrief gebraucht wird", "steps": "1. Anlass klären\n2. Entwurf als Dokument"}"#,
+    );
+    let id = engine.call("skill.create", json!({"title": "Elternbrief schreiben", "when": "Elternbrief", "steps": "1. Entwurf"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let history = |engine: &Engine| engine.call("skill.history", json!({"id": id})).unwrap().as_array().cloned().unwrap();
+    assert!(history(&engine).is_empty(), "a new skill has no earlier version");
+
+    // The person edits it; saving without a change keeps no version.
+    engine.call("skill.update", json!({"id": id, "steps": "1. Anlass\n2. Entwurf"})).unwrap();
+    engine.call("skill.update", json!({"id": id, "steps": "1. Anlass\n2. Entwurf"})).unwrap();
+    let h = history(&engine);
+    assert_eq!(h.len(), 1);
+    assert_eq!(
+        (h[0]["steps"].as_str(), h[0]["source"].as_str(), h[0]["source_label"].as_str()),
+        (Some("1. Entwurf"), Some("person"), Some("Von dir bearbeitet"))
+    );
+    assert!(h[0]["at"].as_i64().unwrap() > 0, "with its date");
+
+    // The model updates it after a chat with tool steps: the person's version goes into the history.
+    engine.call("chat.send", json!({"text": "Schreib einen Elternbrief zum Sportfest"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let mut m = engine.ctx().store(|st| st.messages(&conv)).unwrap().into_iter().find(|m| m.role == aiscraft_core::Role::Assistant).unwrap();
+    for i in 0..2 {
+        m.tool_calls.push(aiscraft_core::ToolCall { id: format!("t{i}"), name: "document_create".into(), arguments: json!({}), outcome: Some("ok".into()) });
+    }
+    engine.ctx().store(|st| st.save_message(&m)).unwrap();
+    assert_eq!(engine.block_on(crate::skills::learn_from(engine.ctx(), &conv)).unwrap().as_deref(), Some(id.as_str()));
+    let h = history(&engine);
+    assert_eq!(h.len(), 2);
+    assert_eq!((h[0]["steps"].as_str(), h[0]["source"].as_str()), (Some("1. Anlass\n2. Entwurf"), Some("person")));
+    let current = || engine.state().skills.iter().find(|s| s.id == id).cloned().unwrap();
+    assert_eq!((current().steps.as_str(), current().origin.as_str()), ("1. Anlass klären\n2. Entwurf als Dokument", "model"));
+
+    // Restore the person's first version: it is current again, and the model's version is kept.
+    let first = h[1]["version"].as_i64().unwrap();
+    engine.call("skill.restore", json!({"id": id, "version": first})).unwrap();
+    assert_eq!((current().steps.as_str(), current().when.as_str(), current().origin.as_str()), ("1. Entwurf", "Elternbrief", "restored"));
+    let h = history(&engine);
+    assert_eq!(h.len(), 3, "the restore is a new version");
+    assert_eq!((h[0]["steps"].as_str(), h[0]["source"].as_str()), (Some("1. Anlass klären\n2. Entwurf als Dokument"), Some("model")));
+    // … and can be undone like any change.
+    engine.call("skill.restore", json!({"id": id, "version": h[0]["version"]})).unwrap();
+    assert_eq!(current().steps, "1. Anlass klären\n2. Entwurf als Dokument");
+    assert_eq!(history(&engine)[0]["source"], "restored");
+
+    // At most MAX_VERSIONS per skill, the oldest dropped.
+    for i in 0..30 {
+        engine.call("skill.update", json!({"id": id, "steps": format!("Fassung {i}")})).unwrap();
+    }
+    let h = history(&engine);
+    assert_eq!(h.len(), crate::skills::MAX_VERSIONS);
+    assert_eq!(h[0]["steps"], "Fassung 28");
+    assert_eq!(h[crate::skills::MAX_VERSIONS - 1]["steps"], "Fassung 9");
+    assert!(engine.call("skill.restore", json!({"id": id, "version": first})).is_err(), "a dropped version is gone");
+
+    // Bad input is refused with a message, never a crash.
+    assert!(engine.call("skill.restore", json!({"id": id})).is_err());
+    assert!(engine.call("skill.history", json!({"id": "gibt-es-nicht"})).is_err());
+
+    // Deleting the skill takes its history along.
+    engine.call("skill.delete", json!({"id": id})).unwrap();
+    assert!(engine.ctx().store(|st| st.skill_versions(&id)).unwrap().is_empty());
+    assert!(engine.call("skill.history", json!({"id": id})).is_err());
+}
+
 #[test]
 fn memory_tidy_archives_duplicates() {
     let (engine, _) = engine_with_recording("ok");
