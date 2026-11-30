@@ -3,7 +3,7 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
-## 0.5.0 (in Vorbereitung)
+## 0.5.0 (2026-11-30)
 
 - **Weiterschreiben, während eine Antwort läuft:** Du kannst schon die nächste Nachricht
   schicken. Sie wird gesammelt und gleich danach beantwortet; eine Nachfrage wie „nimm doch
@@ -18,7 +18,7 @@ der neuen Version in der App („Was ist neu“, auch ohne Internet).
   eigene Anweisungen, Dateien und Klassenlisten, die in jedem Chat des Projekts gelten.
 - **„Erneut versuchen“ direkt am Fehler:** Bricht eine Antwort ab, bevor etwas geschehen ist
   (Netz weg, Server überlastet), versuchst du es mit einem Klick noch einmal.
-- **Gelernte Fähigkeiten mit Verlauf:** Auf der Gedächtnis-Seite siehst du frühere Fassungen
+- **Gelernte Fähigkeiten mit Verlauf:** Unter Einstellungen › Fähigkeiten siehst du frühere Fassungen
   einer Fähigkeit und kannst eine wiederherstellen.
 - **Läuft im Hintergrund weiter:** Zeitpläne und Hintergrundaufgaben laufen weiter, wenn du das
   Fenster schließt; AIS.ChatCraft bleibt im Infobereich. Auf Wunsch bleibt der Rechner wach,
