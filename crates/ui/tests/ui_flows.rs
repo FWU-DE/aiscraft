@@ -962,3 +962,90 @@ fn windows_close_with_an_x_and_a_click_beside_them() {
     h.key_press(egui::Key::Escape);
     step_until(&mut h, "Esc closes the handbook", |h| h.query_all_by_label("Erste Schritte").next().is_none());
 }
+
+/// A local OpenAI-compatible server whose first chat request fails with HTTP `status`; later
+/// requests are answered „Wieder da.“. The engine is set up to use it.
+fn failing_once_backend(engine: &Engine, status: u16) {
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let url = engine.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let failed = failed.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = vec![0u8; 1 << 16];
+                    loop {
+                        let k = sock.read(&mut chunk).await.unwrap_or(0);
+                        if k == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..k]);
+                        let s = String::from_utf8_lossy(&buf).to_string();
+                        if let Some(h) = s.find("\r\n\r\n") {
+                            let len = s[..h]
+                                .lines()
+                                .find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                                .unwrap_or(0);
+                            if buf.len() >= h + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    if buf.starts_with(b"GET") {
+                        let body = r#"{"data":[{"id":"m"}]}"#;
+                        let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+                        let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
+                        return;
+                    }
+                    if !failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let body = r#"{"error":{"message":"Etwas ging schief"}}"#;
+                        let head =
+                            format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+                        let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
+                        return;
+                    }
+                    let c = json!({"choices":[{"delta":{"content": "Wieder da."}}]});
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
+                    let _ = sock.write_all(format!("data: {c}\n\ndata: [DONE]\n\n").as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    });
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url, "name": "Test"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+}
+
+/// #147: an answer that failed before anything ran (503) shows „Erneut versuchen“ at the error,
+/// which sends the request again; an invalid request (400) shows no button but what to change.
+#[test]
+fn retry_button_at_an_error_only_when_sending_again_may_help() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    failing_once_backend(&engine, 503);
+    assert!(engine.call("chat.send", serde_json::json!({"text": "Hallo"})).is_err());
+    let mut h = harness(&engine);
+    h.run_steps(6);
+    assert!(h.query_by_label_contains("Etwas ging schief").is_some(), "the error is shown");
+    click_until(&mut h, "Erneut versuchen", "the request is sent again", |_| {
+        engine.state().messages.last().is_some_and(|m| m.content == "Wieder da." && m.error.is_none())
+    });
+    h.run_steps(6);
+    assert!(h.query_by_label_contains("Wieder da.").is_some());
+    assert!(h.query_by_label("Erneut versuchen").is_none(), "no error, no button");
+
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    failing_once_backend(&engine, 400);
+    assert!(engine.call("chat.send", serde_json::json!({"text": "Hallo"})).is_err());
+    let mut h = harness(&engine);
+    h.run_steps(6);
+    assert!(h.query_by_label_contains("Etwas ging schief").is_some(), "the error is shown");
+    assert!(h.query_by_label_contains("Bitte die Anfrage ändern").is_some(), "it says what to change");
+    assert!(h.query_by_label("Erneut versuchen").is_none(), "an invalid request is not sent again");
+}

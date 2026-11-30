@@ -97,6 +97,7 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         };
         hydrate(std::slice::from_mut(&mut m));
         assert_eq!(m.attachments[0].data_base64.as_deref(), Some(base64::engine::general_purpose::STANDARD.encode(png).as_str()));

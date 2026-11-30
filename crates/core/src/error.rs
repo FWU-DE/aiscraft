@@ -23,6 +23,19 @@ pub enum ErrorKind {
     Cancelled,
 }
 
+impl ErrorKind {
+    /// Whether the same request may work when sent again (#147): the connection broke or the
+    /// server could not answer right now (5xx, rate limit, timeout). An invalid request, a
+    /// refusal or a missing sign-in fails the same way again.
+    pub fn may_pass(self) -> bool {
+        matches!(self, Self::Network | Self::Busy)
+    }
+}
+
+/// Added to an answer the server refused as invalid (4xx other than 429, #147): sending it again
+/// would fail the same way, so say what to change instead.
+pub const CHANGE_REQUEST_HINT: &str = "Noch einmal senden hilft hier nicht: Bitte die Anfrage ändern (zum Beispiel die Nachricht kürzen oder einen Anhang entfernen) oder ein anderes Modell wählen.";
+
 #[derive(Debug, Clone, thiserror::Error, Serialize, Deserialize)]
 #[error("{message}")]
 pub struct Error {

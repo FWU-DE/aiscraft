@@ -755,8 +755,14 @@ impl AisCraftApp {
                 .show(ui, |ui| {
                     ui.label(RichText::new(err).color(t.danger));
                     ui.horizontal(|ui| {
-                        if is_last && ui.button("Erneut versuchen").clicked() {
-                            self.run("chat.regenerate", json!({}));
+                        // #147: the engine says whether sending again may help (nothing ran yet,
+                        // a cause that may pass); otherwise the error says what to change.
+                        if is_last
+                            && m.retry
+                            && !generating
+                            && ui.button("Erneut versuchen").on_hover_text("Dieselbe Anfrage noch einmal senden; bisher lief noch kein Werkzeug").clicked()
+                        {
+                            self.run("chat.retry", json!({}));
                         }
                         let backend = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.backend_id.clone());
                         if let Some(b) = backend

@@ -89,6 +89,7 @@ fn ensure_conversation(c: &Ctx, first_text: &str) -> Result<String> {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     });
     c.store(|st| st.save_conversation(&conv))?;
     if let Some(g) = &greeting {
@@ -155,6 +156,7 @@ pub(crate) async fn complete(c: &Ctx, system: Option<&str>, prompt: &str) -> Res
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     let req = ChatRequest {
         conversation_id: new_id(),
@@ -327,6 +329,7 @@ pub(crate) async fn send_full(
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     if let Some((p, _)) = &protection {
         crate::privacy::save_mapping(&c, &conv, &p.mapping)?;
@@ -419,6 +422,7 @@ pub(crate) async fn send_background(c: &Ctx, conv_id: &str, prompt: &str) -> Res
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     c.store(|st| st.save_message(&user))?;
     put_message(c, conv_id, &user);
@@ -457,6 +461,27 @@ pub(crate) async fn regenerate(c: Ctx) -> Result<Value> {
         restore_fork(&c, &conv, &id);
     }
     out
+}
+
+/// „Erneut versuchen“ (#147): send the request of the failed last answer again, only when the
+/// engine marked that answer as safe to repeat (it failed before any tool step ran, for a cause
+/// that may pass). The failed answer stays as an older version.
+pub(crate) async fn retry(c: Ctx) -> Result<Value> {
+    let state = c.state();
+    let conv = state.current.clone().ok_or_else(|| Error::invalid("Kein Chat offen"))?;
+    if state.is_generating(&conv) {
+        return Err(Error::invalid("Die Antwort läuft noch"));
+    }
+    match state.messages.last() {
+        Some(m) if m.role == Role::Assistant && m.error.is_some() && m.retry => {}
+        Some(m) if m.role == Role::Assistant && m.error.is_some() => {
+            return Err(Error::invalid(
+                "Diese Antwort wird nicht einfach noch einmal gesendet: Entweder lief schon ein Werkzeugschritt, oder die Anfrage selbst muss sich ändern. Bitte die Nachricht anpassen und neu senden.",
+            ));
+        }
+        _ => return Err(Error::invalid("Die letzte Antwort ist nicht fehlgeschlagen; nichts zu wiederholen")),
+    }
+    regenerate(c).await
 }
 
 pub(crate) async fn edit(c: Ctx, message_id: String, text: String) -> Result<Value> {
@@ -726,6 +751,7 @@ fn new_answer(conv_id: &str, model_name: &str) -> Message {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     }
 }
 
@@ -957,6 +983,12 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     let mut fallbacks = crate::fallback::chain(&c, &conv);
     let (mut active, mut active_id, mut model_id) = (backend.clone(), conv.backend_id.clone(), conv.model_id.clone());
     let mut fallback_step: Option<aiscraft_core::ActivityStep> = None;
+    // Whether a tool step of this answer ran (or was about to): then a failure is never offered
+    // „Erneut versuchen“, a call cut off midway stays uncertain (#24, #147).
+    let mut tool_step = false;
+    if let Ok(mut used) = c.0.bridge_used.lock() {
+        used.remove(&conv_id);
+    }
     for round in 0..MAX_TOOL_ROUNDS {
         let mut history = c.store(|st| st.messages(&conv_id))?;
         history.retain(|m| m.id != answer.id);
@@ -1033,6 +1065,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         match round_result {
             Ok(calls) if calls.is_empty() => break,
             Ok(calls) => {
+                tool_step = true;
                 answer.tool_calls = calls.clone();
                 put_message(&c, &conv_id, &answer);
                 if *cancel_rx.borrow() {
@@ -1109,13 +1142,24 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             answer.activity.push(aiscraft_core::ActivityStep { label: crate::trust::STOPPED.into(), done: true, ..Default::default() });
             result = Ok(());
         }
-        Err(e) => answer.error = Some(e.message.clone()),
+        Err(e) => {
+            answer.error = Some(failure_text(e));
+            answer.retry = e.kind.may_pass();
+        }
         Ok(()) => {}
     }
     // Files a tool created through the Claude CLI's tool bridge.
     answer.attachments.extend(crate::tools::take_files(&c, &conv_id));
     if result.is_ok() && answer.content.trim().is_empty() && answer.tool_calls.is_empty() && answer.activity.iter().all(|s| s.document.is_none()) {
         answer.error = Some("Keine Antwort erhalten".into());
+        answer.retry = true;
+    }
+    // „Erneut versuchen“ only when nothing ran yet (#147): no tool step of ours, none over the
+    // tool bridge, and no step the server ran itself (AIS.chat's tools, Claude's web search).
+    let bridged = c.0.bridge_used.lock().map(|mut used| used.remove(&conv_id)).unwrap_or(true);
+    let server_steps = answer.activity.iter().any(|s| s.label != crate::fallback::FALLBACK);
+    if tool_step || bridged || server_steps || !answer.tool_calls.is_empty() {
+        answer.retry = false;
     }
     put_message(&c, &conv_id, &answer);
     if result.is_ok() && answer.error.is_none() {
@@ -1197,6 +1241,12 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     result.map(|()| json!({"conversation_id": conv_id, "message_id": answer.id, "text": answer.content}))
 }
 
+/// What a failed answer says. A request the service refused as invalid (4xx other than 429) would
+/// fail the same way again: say what to change instead of offering to send it again (#147).
+fn failure_text(e: &Error) -> String {
+    if e.kind == ErrorKind::Invalid { format!("{} {}", e.message, aiscraft_core::CHANGE_REQUEST_HINT) } else { e.message.clone() }
+}
+
 pub(crate) fn plain_message(conv: &str, role: Role, text: &str) -> Message {
     Message {
         id: new_id(),
@@ -1213,6 +1263,7 @@ pub(crate) fn plain_message(conv: &str, role: Role, text: &str) -> Message {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     }
 }
 
@@ -1272,7 +1323,8 @@ async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> 
         Err(e) => Err(e),
     };
     if let Err(e) = &outcome {
-        answer.error = Some(e.message.clone());
+        answer.error = Some(failure_text(e));
+        answer.retry = e.kind.may_pass();
     }
     put_message(&c, &conv_id, &answer);
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conv_id);
