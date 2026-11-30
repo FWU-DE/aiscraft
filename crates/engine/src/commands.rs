@@ -741,9 +741,15 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(crate::tools::insert(c, p))
     ),
-    cmd!("tool.answer", "Werkzeugaufruf erlauben oder ablehnen", "Konnektoren", None, "id: string, allow: bool", false, |c, p| Box::pin(crate::tools::answer(
-        c, p
-    ))),
+    cmd!(
+        "tool.answer",
+        "Werkzeugaufruf erlauben oder ablehnen",
+        "Konnektoren",
+        None,
+        "id: string, allow: bool, edits?: {schlüssel: Wert} (nur mit allow: true; ändert die Werte aus editable der Freigabe, ausgeführt wird genau die geänderte Fassung)",
+        false,
+        |c, p| Box::pin(crate::tools::answer(c, p))
+    ),
     cmd!(
         "trust.rule_add",
         "Eigene Regel für die Vertrauensprüfung",

@@ -323,6 +323,19 @@ pub struct Approval {
     /// trust check saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// The top-level values the owner may change before the yes (#145): text, numbers, yes/no.
+    /// Empty where an edit is not offered (computer use, the own computer, schedules).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editable: Vec<EditField>,
+}
+
+/// A value on an approval card that can be changed before the yes (#145).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditField {
+    /// The argument's key.
+    pub key: String,
+    /// For people: „Betreff“, „An“, or the key.
+    pub label: String,
 }
 
 /// One value worth checking before a yes: „An“ kollegium@schule.de.

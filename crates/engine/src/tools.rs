@@ -26,7 +26,7 @@ const APPROVAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 #[derive(Default)]
 pub(crate) struct ToolRuntime {
     clients: Mutex<HashMap<String, Arc<McpClient>>>,
-    waiters: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    waiters: Mutex<HashMap<String, Waiter>>,
     /// Files the file tools created, per conversation, until the chat loop puts them on the answer.
     files: Mutex<HashMap<String, Vec<aiscraft_core::Attachment>>>,
     /// Views of tool results (#74) by call id, until the chat loop puts them on the tool message.
@@ -39,6 +39,19 @@ pub(crate) struct ToolRuntime {
     /// Checked pictures of connector results (#144) by call id, until the chat loop or the
     /// tool bridge takes them.
     pub(crate) images: crate::tool_images::Waiting,
+}
+
+/// An open question on a card: where the answer goes, and the tool's input schema that changed
+/// values are checked against (#145).
+struct Waiter {
+    tx: tokio::sync::oneshot::Sender<Reply>,
+    schema: Value,
+}
+
+/// The owner's answer: yes or no, with a yes perhaps changed arguments (#145).
+struct Reply {
+    allow: bool,
+    edited: Option<crate::approval_edit::Edited>,
 }
 
 // ---- built-in tools -------------------------------------------------------------------------
@@ -490,8 +503,19 @@ pub(crate) async fn run_step(c: &Ctx, conv: &str, calls: &[ToolCall], ev: &crate
         let asked = async {
             // One approval, one result: the yes is claimed before the call runs.
             let call = ready.call.clone();
-            if let Some(id) = ask(c, conv, &ready.conn, &ready.tool, &ready.call.arguments, trust, note, ready.window.clone()).await {
-                execute(c, conv, Ready { why: crate::action_log::Why::Approved, ..*ready }, Some(format!("approval:{id}"))).await
+            if let Some((id, edited)) = ask(c, conv, &ready.conn, &ready.tool, &ready.call.arguments, trust, note, ready.window.clone()).await {
+                let claim = Some(format!("approval:{id}"));
+                match edited {
+                    None => execute(c, conv, Ready { why: crate::action_log::Why::Approved, ..*ready }, claim).await,
+                    // Changed on the card (#145): exactly the changed arguments run, once.
+                    Some(e) => match with_edit(c, conv, *ready, &e) {
+                        Ok(r) => {
+                            let (text, err, label) = execute(c, conv, r, claim).await;
+                            (format!("{}\n{text}", e.note), err, label)
+                        }
+                        Err(why) => logged(c, conv, &call, (format!("Nicht ausgeführt: {why}"), true, "error")),
+                    },
+                }
             } else {
                 logged(c, conv, &call, ("Die Person hat diese Aktion abgelehnt. Nicht erneut versuchen, sondern nachfragen.".to_string(), true, "denied"))
             }
@@ -900,9 +924,27 @@ async fn execute_once(c: &Ctx, conv: &str, r: Ready, claim: Option<String>) -> O
     }
 }
 
+/// The call as the owner changed it on the card (#145): the changed arguments are filled in the
+/// same way the model's were (vault values; for local files the names of „Namen schützen“ and
+/// the path checked again), and the action log names the change.
+fn with_edit(c: &Ctx, conv: &str, r: Ready, e: &crate::approval_edit::Edited) -> std::result::Result<Ready, String> {
+    let local = r.conn.id == crate::local_files::ID;
+    let source = if local { crate::privacy::reveal_value(c, conv, &e.arguments) } else { e.arguments.clone() };
+    let tool = if local { crate::local_files::prepare(c, &r.call.name, &source, true)? } else { r.tool };
+    let (arguments, secrets) = crate::vault::fill(c, &source).map_err(|x| x.message)?;
+    Ok(Ready {
+        tool,
+        call: ToolCall { arguments: e.arguments.clone(), ..r.call },
+        arguments,
+        secrets,
+        why: crate::action_log::Why::Edited(e.changes.clone()),
+        ..r
+    })
+}
+
 /// Ask the owner and wait for the answer (or the timeout, which counts as no).
-/// Returns the approval's id on a yes. `window` is the program's content a computer-use step
-/// works on (#97), shown on the card.
+/// Returns the approval's id on a yes, with the arguments when the owner changed them (#145).
+/// `window` is the program's content a computer-use step works on (#97), shown on the card.
 #[allow(clippy::too_many_arguments)]
 async fn ask(
     c: &Ctx,
@@ -913,10 +955,10 @@ async fn ask(
     trust: Option<TrustVerdict>,
     note: Option<String>,
     window: Option<String>,
-) -> Option<String> {
+) -> Option<(String, Option<crate::approval_edit::Edited>)> {
     let id = new_id();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), tx);
+    c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Waiter { tx, schema: tool.input_schema.clone() });
     let approval = Approval {
         id: id.clone(),
         conversation_id: conv.to_string(),
@@ -928,12 +970,13 @@ async fn ask(
         highlights: crate::highlights::highlights(&crate::privacy::reveal_value(c, conv, args), &tool.input_schema),
         note,
         window,
+        editable: crate::approval_edit::editable(&conn.id, args, &tool.input_schema),
     };
     c.update(|s| s.approvals.push(approval));
-    let answer = tokio::time::timeout(APPROVAL_TIMEOUT, rx).await.ok().and_then(Result::ok).unwrap_or(false);
+    let answer = tokio::time::timeout(APPROVAL_TIMEOUT, rx).await.ok().and_then(Result::ok).unwrap_or(Reply { allow: false, edited: None });
     c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     c.update(|s| s.approvals.retain(|a| a.id != id));
-    answer.then_some(id)
+    answer.allow.then_some((id, answer.edited))
 }
 
 /// After a restart, actions that were still running may have run: they become uncertain, the
@@ -965,19 +1008,36 @@ pub(crate) fn deny_all(c: &Ctx, conv: &str) {
     let ids: Vec<String> = c.state().approvals.iter().filter(|a| a.conversation_id == conv).map(|a| a.id.clone()).collect();
     let mut w = c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner);
     for id in ids {
-        if let Some(tx) = w.remove(&id) {
-            let _ = tx.send(false);
+        if let Some(waiter) = w.remove(&id) {
+            let _ = waiter.tx.send(Reply { allow: false, edited: None });
         }
     }
 }
 
+/// `tool.answer`: yes or no; with a yes, `edits` changes values first (#145). Changed values
+/// that do not fit the tool are refused and the question stays open.
 pub(crate) async fn answer(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let allow = p.get("allow").and_then(Value::as_bool).ok_or_else(|| Error::invalid("allow (ja/nein) fehlt"))?;
-    let tx =
+    let edits = match p.get("edits") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(o)) => Some(o.clone()).filter(|o| !o.is_empty()),
+        Some(_) => return Err(Error::invalid("edits muss ein Objekt sein: {\"schlüssel\": neuer Wert}")),
+    };
+    let edited = match edits.filter(|_| allow) {
+        None => None,
+        Some(edits) => {
+            let schema = c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).get(&id).map(|w| w.schema.clone());
+            let approval = c.state().approvals.iter().find(|a| a.id == id).cloned();
+            let (Some(schema), Some(approval)) = (schema, approval) else { return Err(Error::not_found("Diese Frage ist nicht mehr offen")) };
+            crate::approval_edit::apply(&c, &approval, &schema, &edits)?
+        }
+    };
+    let changed = edited.is_some();
+    let waiter =
         c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id).ok_or_else(|| Error::not_found("Diese Frage ist nicht mehr offen"))?;
-    let _ = tx.send(allow);
-    Ok(json!({}))
+    let _ = waiter.tx.send(Reply { allow, edited });
+    Ok(json!({"changed": changed}))
 }
 
 // ---- own rules (#22) ------------------------------------------------------------------------

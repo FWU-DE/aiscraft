@@ -6,6 +6,7 @@ mod accounts;
 mod action_log;
 pub mod ai_badge;
 mod ai_label;
+mod approval_edit;
 mod apps;
 mod archive;
 mod artifacts;
@@ -822,6 +823,8 @@ mod trust_tests;
 
 #[cfg(test)]
 mod accounts_tests;
+#[cfg(test)]
+mod approval_edit_tests;
 #[cfg(test)]
 mod apps_tests;
 #[cfg(test)]
