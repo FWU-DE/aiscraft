@@ -16,6 +16,10 @@ pub enum UiRequest {
     /// Open a dialog by name: settings, memory, login, add_backend, palette, welcome, look, share
     /// (the open artifact's), join, privacy_setup[:step].
     Show { what: String, reply: std::sync::mpsc::Sender<Result<Value, String>> },
+    /// The window to the front (the tray's „Öffnen“, a second start of the app; #149).
+    Open,
+    /// The tray's „AIS.ChatCraft beenden“: at once, or first what would stop.
+    Quit,
 }
 
 /// Where the panels sat in the last frame and the widths they start with, in points. Read by the
@@ -148,6 +152,16 @@ pub struct AisCraftApp {
     toast_seen: std::collections::HashMap<u64, f64>,
     /// The window width at which the sidebar was last folded or unfolded automatically.
     narrow: Option<bool>,
+    /// The desktop app has a tray icon (#149): closing hides the window instead.
+    pub(crate) tray_icon: bool,
+    /// Hide the window in the first frame (started at sign-in, into the tray).
+    pub(crate) start_hidden: bool,
+    /// The window closes for real now (`app.quit`, the tray's „Beenden“).
+    pub(crate) quitting: bool,
+    /// The last `app.quit` acted on.
+    pub(crate) quit_seen: u64,
+    /// What lives as long as the window (the tray icon).
+    keep: Vec<Box<dyn std::any::Any>>,
 }
 
 /// Information and success toasts disappear after this long (two and a half times as long with a
@@ -260,6 +274,7 @@ impl AisCraftApp {
         } else {
             None
         };
+        let state_quit = state.background.quit;
         let mut app = Self {
             control,
             engine,
@@ -320,9 +335,24 @@ impl AisCraftApp {
             home: Default::default(),
             toast_seen: Default::default(),
             narrow: None,
+            tray_icon: false,
+            start_hidden: false,
+            quitting: false,
+            quit_seen: state_quit,
+            keep: Vec::new(),
         };
         app.register_code_theme();
         app
+    }
+
+    /// The desktop app's tray icon (#149), kept alive with the window: closing the window hides
+    /// it, and `UiRequest::Open`/`UiRequest::Quit` come from the icon's menu. `start_hidden`: the
+    /// first frame goes into the tray (started at sign-in). Without this, closing quits.
+    pub fn with_tray(mut self, icon: Box<dyn std::any::Any>, start_hidden: bool) -> Self {
+        self.keep.push(icon);
+        self.tray_icon = true;
+        self.start_hidden = start_hidden;
+        self
     }
 
     /// Read the Omarchy theme from `omarchy` instead of the desktop's (tests, offscreen pictures).
@@ -683,6 +713,10 @@ impl AisCraftApp {
                             self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Usage, new_note: String::new() });
                             true
                         }
+                        "schedules" => {
+                            self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Schedules, new_note: String::new() });
+                            true
+                        }
                         "skills" => {
                             self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Skills, new_note: String::new() });
                             true
@@ -789,6 +823,8 @@ impl AisCraftApp {
                     };
                     let _ = reply.send(if ok { Ok(json!({})) } else { Err(format!("Unbekannt: {what}")) });
                 }
+                UiRequest::Open => self.show_window(ctx),
+                UiRequest::Quit => self.ask_quit(ctx),
             }
             ctx.request_repaint();
         }
@@ -822,6 +858,7 @@ impl eframe::App for AisCraftApp {
             self.archive = None;
         }
         self.control_requests(&ctx);
+        self.background_frame(&ctx);
         self.quick_entry(&ctx);
         self.know_frame(&ctx);
         self.update_frame(&ctx);

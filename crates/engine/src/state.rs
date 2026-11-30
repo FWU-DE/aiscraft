@@ -121,6 +121,9 @@ pub struct State {
     /// Readability shown under answers (`message.readability`, #48), by message id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub readability: BTreeMap<String, crate::readability::Readability>,
+    /// Running in the background (#149): tray, autostart, wake lock, quit.
+    #[serde(default)]
+    pub background: crate::background::BackgroundState,
 }
 
 /// Work running in the background (#69).
@@ -535,6 +538,15 @@ pub struct Settings {
     pub fallback_models: Vec<crate::fallback::FallbackModel>,
     /// Backup models at another service may get the chat (off by default).
     pub fallback_other_services: bool,
+    /// Closing the window keeps AIS.ChatCraft running in the tray (#149, on by default: owner's
+    /// decision 2026-11-30), so schedules, watches, check-ins and tasks keep working.
+    pub tray: bool,
+    /// The one-time hint after the first close was shown.
+    pub tray_hint_shown: bool,
+    /// „Rechner wach halten, solange er am Strom hängt“ while something is planned (off by default).
+    pub keep_awake: bool,
+    /// „Beim Anmelden starten“, in the tray (off by default); changed with `app.autostart`.
+    pub autostart: bool,
 }
 
 /// What a rule does: let matching actions run without asking, or never let them run.
@@ -592,6 +604,10 @@ impl Default for Settings {
             trust_rules: Vec::new(),
             fallback_models: Vec::new(),
             fallback_other_services: false,
+            tray: true,
+            tray_hint_shown: false,
+            keep_awake: false,
+            autostart: false,
         }
     }
 }

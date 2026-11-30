@@ -120,7 +120,8 @@ const EXTERNAL_NAMESPACES: &[&str] = &[
 
 /// Whole verbs that stay inside the app even in an allowed namespace: settings switches
 /// (`chat.set_sources` turns on tools and connectors), update handling.
-const OWNER_ONLY_VERBS: &[&str] = &["set", "set_sources", "set_search", "check_update", "update_open", "update_skip", "update_dismiss"];
+const OWNER_ONLY_VERBS: &[&str] =
+    &["set", "set_sources", "set_search", "check_update", "update_open", "update_skip", "update_dismiss", "quit", "window_closed", "autostart", "keep_awake"];
 
 /// Words of a verb (split at `_`) that keep a command inside the app: installs, downloads,
 /// switches, sign-in and every deletion.
@@ -557,7 +558,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Einstellung ändern",
         "Einstellungen",
         None,
-        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt, value: any",
+        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake, value: any",
         false,
         |c, p| Box::pin(async move {
             let key = req_str(&p, "key")?;
@@ -566,6 +567,9 @@ static COMMANDS: &[CommandSpec] = &[
             }
             if key == "fallback_models" || key == "fallback_other_services" {
                 return Err(Error::invalid("Ersatzmodelle ändert fallback.set"));
+            }
+            if key == "autostart" {
+                return Err(Error::invalid("„Beim Anmelden starten“ ändert app.autostart"));
             }
             let value = p.get("value").cloned().unwrap_or(Value::Null);
             let mut settings = serde_json::to_value(&c.state().settings)?;
@@ -932,6 +936,21 @@ static COMMANDS: &[CommandSpec] = &[
         crate::update::skip(&c, &p)
     })),
     cmd!("app.update_dismiss", "Update-Hinweis ausblenden", "App", None, "", false, |c, _| Box::pin(async move { crate::update::dismiss(&c) })),
+    cmd!("app.quit_check", "Was beim Beenden stehen bleibt", "App", None, "", false, |c, _| Box::pin(crate::background::quit_check(c))),
+    cmd!(
+        "app.quit",
+        "AIS.ChatCraft beenden",
+        "App",
+        None,
+        "confirm?: bool (ohne: beendet nur, wenn nichts stehen bleibt; sonst kommt die Liste zurück)",
+        true,
+        |c, p| Box::pin(crate::background::quit(c, p))
+    ),
+    cmd!("app.window_closed", "Fenster in den Infobereich", "App", None, "", false, |c, _| Box::pin(crate::background::window_closed(c))),
+    cmd!("app.autostart", "Beim Anmelden starten", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::autostart(c, p))),
+    cmd!("app.keep_awake", "Rechner wach halten, solange er am Strom hängt", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::keep_awake(
+        c, p
+    ))),
     cmd!("app.state", "Zustand lesen", "App", None, "", false, |c, _| Box::pin(async move { Ok(serde_json::to_value(&*c.state())?) })),
     cmd!("app.commands", "Befehle auflisten", "App", None, "", false, |_, _| Box::pin(async move {
         Ok(Value::Array(
@@ -1902,6 +1921,10 @@ mod external_tests {
             "project.delete",
             "research.set_search",
             "app.update_open",
+            "app.quit",
+            "app.window_closed",
+            "app.autostart",
+            "app.keep_awake",
             // Feature areas that do not exist yet stay closed by category.
             "computer.set",
             "computer.never_allow",
