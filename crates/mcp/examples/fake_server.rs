@@ -2,7 +2,9 @@
 //!
 //! `FAKE_MCP_MODE`: unset = normal, `silent` = never answers, `exit` = dies at once.
 //! Tools: `echo`, `fail`, `slow` (never answers), `delay` (answers after `ms`), `crash`,
-//! `image`, `ask` (sends the client a `roots/list` request first), `notify`, `huge`.
+//! `image`, `ask` (sends the client a `roots/list` request first), `notify`, `huge`, `images`
+//! (five good pictures between broken ones: bad base64, text called a PNG, an SVG), `image_big`
+//! (a PNG of 6 MB).
 //! `FAKE_MCP_MODE=apps` adds tools with views (MCP Apps): `board` (read-only, a good view),
 //! `board_save` (only for the view, changes something), `board_model` (only for the model),
 //! `board_huge`, `board_type`, `board_star` (hostile views), and answers `resources/read`.
@@ -106,6 +108,8 @@ fn main() {
                             json!({"name": "ask"}),
                             json!({"name": "notify"}),
                             json!({"name": "huge"}),
+                            json!({"name": "images", "annotations": {"readOnlyHint": true}}),
+                            json!({"name": "image_big", "annotations": {"readOnlyHint": true}}),
                         ];
                         if mode == "apps" {
                             let view = |n: &str, uri: &str, vis: Value, ro: bool| {
@@ -155,6 +159,26 @@ fn main() {
                             {"type": "resource", "resource": {"uri": "file:///tmp/y.txt", "text": "inline"}}
                         ]}),
                     ),
+                    "images" => {
+                        let png = json!({"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"});
+                        result(
+                            &out,
+                            &id,
+                            json!({"content": [
+                                {"type": "text", "text": "Diagramm erstellt"},
+                                png,
+                                {"type": "image", "data": "@@nicht base64@@", "mimeType": "image/png"},
+                                {"type": "image", "data": "SGFsbG8gV2VsdA==", "mimeType": "image/png"},
+                                {"type": "image", "data": "PHN2Zz48L3N2Zz4=", "mimeType": "image/svg+xml"},
+                                png, png, png, png
+                            ]}),
+                        );
+                    }
+                    "image_big" => {
+                        // The PNG signature and a zero byte, then zeros: 6 MB in all.
+                        let data = format!("iVBORw0KGgoA{}", "AAAA".repeat(2 * 1024 * 1024));
+                        result(&out, &id, json!({"content": [{"type": "image", "data": data, "mimeType": "image/png"}]}));
+                    }
                     "ask" => {
                         write(&out, &json!({"jsonrpc": "2.0", "id": "srv-1", "method": "roots/list", "params": {}}));
                         asking = Some(id);

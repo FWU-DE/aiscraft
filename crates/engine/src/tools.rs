@@ -36,6 +36,9 @@ pub(crate) struct ToolRuntime {
     structured: Mutex<HashMap<String, Value>>,
     /// Views open right now (#74), for host events.
     pub(crate) open_views: crate::apps::OpenViews,
+    /// Checked pictures of connector results (#144) by call id, until the chat loop or the
+    /// tool bridge takes them.
+    pub(crate) images: crate::tool_images::Waiting,
 }
 
 // ---- built-in tools -------------------------------------------------------------------------
@@ -834,7 +837,13 @@ async fn execute_once(c: &Ctx, conv: &str, r: Ready, claim: Option<String>) -> O
         Ok(res) => {
             finish("done");
             remember_view(c, &r, &res);
-            (wrap_untrusted(&r.call.name, &crate::vault::scrub(&res.model_text(), &r.secrets)), res.is_error, if res.is_error { "error" } else { "ok" })
+            // Pictures (#144) go along as pictures, checked; what is refused becomes a note.
+            let (images, notes) = crate::tool_images::extract(&res.content);
+            if !r.call.id.starts_with(VIEW_CALL) {
+                crate::tool_images::remember(c, &r.call.id, images);
+            }
+            let text = wrap_untrusted(&r.call.name, &crate::vault::scrub(&res.model_text(), &r.secrets));
+            (crate::tool_images::with_notes(text, &notes), res.is_error, if res.is_error { "error" } else { "ok" })
         }
         // The request may have reached the connector: say so, never try again.
         Err(e)

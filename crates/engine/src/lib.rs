@@ -49,6 +49,7 @@ mod style;
 mod tasks;
 pub mod templates;
 mod temporary;
+mod tool_images;
 pub mod tools;
 mod trust;
 mod update;
@@ -833,6 +834,8 @@ mod nod_tests;
 mod sandbox_browser_tests;
 #[cfg(test)]
 mod sandbox_tests;
+#[cfg(test)]
+mod tool_images_tests;
 #[cfg(test)]
 mod update_tests;
 

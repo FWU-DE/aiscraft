@@ -961,6 +961,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         let mut history = c.store(|st| st.messages(&conv_id))?;
         history.retain(|m| m.id != answer.id);
         files::hydrate(&mut history);
+        // Connector pictures (#144): as pictures for a model that sees them, else a note.
+        crate::tool_images::prepare(&mut history, crate::tool_images::sees(&c, &active_id, &model_id));
         if let Some(g) = guard.as_mut() {
             g.messages(&mut history);
         }
@@ -1054,7 +1056,10 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                     let mut tool_msg = new_answer(&conv_id, "");
                     tool_msg.role = Role::Tool;
                     tool_msg.model = None;
-                    tool_msg.content = text;
+                    // The connector's pictures (#144) as files on the tool message, never in the database.
+                    let (pictures, notes) = crate::tool_images::attach(&c, &conv_id, crate::tool_images::take(&c, &call.id));
+                    tool_msg.content = crate::tool_images::with_notes(text, &notes);
+                    tool_msg.attachments = pictures;
                     let view = crate::tools::take_view(&c, &call.id);
                     let view = view.or_else(|| crate::apps::cancelled_view(&c, &call.name, outcome));
                     tool_msg.tool_result =

@@ -69,7 +69,7 @@ async fn list_tools_follows_pages_and_skips_nameless() {
     let c = connect().await;
     let tools = c.list_tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["echo", "fail", "slow", "delay", "crash", "image", "ask", "notify", "huge"]);
+    assert_eq!(names, ["echo", "fail", "slow", "delay", "crash", "image", "ask", "notify", "huge", "images", "image_big"]);
     assert!(tools[0].annotations.is_read_only());
     assert_eq!(tools[0].description.as_deref(), Some("Echo text"));
     assert_eq!(tools[1].annotations.destructive_hint, Some(true));
