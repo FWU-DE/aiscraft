@@ -58,6 +58,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::apps::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::explore::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::cards::COMMANDS.iter().map(CommandSpec::copy));
         all
     })
 }
@@ -1288,6 +1289,8 @@ pub(crate) fn markdown_export(title: &str, messages: &[Message]) -> String {
         // A format request: the teacher's words and one line instead of the whole spec.
         match crate::learn::formats::split_request(&m.content).filter(|_| m.role == Role::User) {
             Some(r) => out.push_str(&format!("## {who}\n\n{}\n\n_Mit Formatvorgabe: {}_\n\n", r.topic, r.format.label)),
+            // Answer cards (#150) as readable Markdown.
+            None if m.role == Role::Assistant => out.push_str(&format!("## {who}\n\n{}\n\n", aiscraft_core::cards::with_cards_as_markdown(m.content.trim()))),
             None => out.push_str(&format!("## {who}\n\n{}\n\n", m.content.trim())),
         }
         for a in &m.attachments {

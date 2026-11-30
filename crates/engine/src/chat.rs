@@ -871,6 +871,13 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             None => note,
         })
     };
+    // Answer cards (#150): where the app writes the system prompt and the model may use tools;
+    // AIS.chat's prompt is set on its server.
+    let system = match system {
+        _ if !(caps.system_prompt && (!tools.is_empty() || bridge.is_some())) => system,
+        Some(s) => Some(format!("{s}\n\n{}", crate::cards::CARD_NOTE)),
+        None => Some(crate::cards::CARD_NOTE.to_string()),
+    };
 
     // Backends without a system prompt (AIS.chat): memory and project instructions go at the top of
     // the message, once and again only after they change, when the person agreed to it; fitting
