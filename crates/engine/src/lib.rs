@@ -853,9 +853,9 @@ mod apps_tests;
 #[cfg(test)]
 mod archive_tests;
 #[cfg(test)]
-mod cards_tests;
-#[cfg(test)]
 mod background_tests;
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod chatux_tests;
 #[cfg(test)]
