@@ -903,6 +903,7 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         };
         let req = ChatRequest {
             conversation_id: "c".into(),
@@ -1080,6 +1081,7 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         };
         let req = ChatRequest {
             conversation_id: "c".into(),
@@ -1147,6 +1149,7 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         };
         let req = ChatRequest {
             conversation_id: "c".into(),

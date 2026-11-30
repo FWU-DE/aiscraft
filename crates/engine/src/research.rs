@@ -436,6 +436,7 @@ fn note_in_chat(c: &Ctx, conv: &str, text: &str) {
         tool_result: None,
         thinking: String::new(),
         citations: Vec::new(),
+        retry: false,
     };
     let _ = c.store(|st| st.save_message(&m));
     c.update(|s| {

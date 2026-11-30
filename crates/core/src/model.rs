@@ -136,6 +136,11 @@ pub struct Message {
     /// Passages of attached documents or web pages that back statements of this answer (#39).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<Citation>,
+    /// A failed answer that may simply be sent again („Erneut versuchen“, #147): it failed before
+    /// any tool step ran, for a cause that may pass (network, server error, rate limit, timeout).
+    /// The engine decides; the UI only shows the button.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 /// A passage that backs a statement of an answer (#39, Claude's citations): where in an attached

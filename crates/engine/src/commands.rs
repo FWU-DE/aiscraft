@@ -226,6 +226,8 @@ static COMMANDS: &[CommandSpec] = &[
         Ok(json!({"stopped": chat::stop(&c, &conv)}))
     })),
     cmd!("chat.regenerate", "Antwort neu erzeugen", "Chat", Some("Ctrl+R"), "", true, |c, _| Box::pin(chat::regenerate(c))),
+    // #147: only for a failed last answer the engine marked as safe to repeat (`Message::retry`).
+    cmd!("chat.retry", "Fehlgeschlagene Antwort erneut versuchen", "Chat", None, "", false, |c, _| Box::pin(chat::retry(c))),
     cmd!("chat.edit", "Nachricht bearbeiten und neu senden", "Chat", None, "message_id: string, text: string", false, |c, p| Box::pin(async move {
         chat::edit(c, req_str(&p, "message_id")?, req_str(&p, "text")?).await
     })),
@@ -1520,6 +1522,7 @@ async fn import_remote_chat(c: &Ctx, backend_id: &str, id: &str, title: Option<S
                 tool_result: None,
                 thinking: String::new(),
                 citations: Vec::new(),
+                retry: false,
             })?;
         }
         Ok(())

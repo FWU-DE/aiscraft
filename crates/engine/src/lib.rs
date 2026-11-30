@@ -209,6 +209,9 @@ pub(crate) struct Inner {
     pub(crate) web_local_ok: std::sync::atomic::AtomicBool,
     /// Pages the page reader read over the tool bridge (#122), per chat, until the answer takes them.
     pub(crate) bridge_pages: Mutex<HashMap<String, Vec<aiscraft_core::ActivityLink>>>,
+    /// Chats in which a tool ran over the tool bridge during the current answer, until the answer
+    /// takes the mark: such an answer is never offered „Erneut versuchen“ (#147).
+    pub(crate) bridge_used: Mutex<std::collections::HashSet<String>>,
     /// Where the update check reads releases from; off for engines in memory.
     pub(crate) update_feed: Mutex<update::Feed>,
     /// The self-update (#125): release found, running download, prepared restart.
@@ -305,6 +308,7 @@ impl Engine {
             pictures_online: opts.data_dir.is_some(),
             web_local_ok: std::sync::atomic::AtomicBool::new(false),
             bridge_pages: Mutex::new(HashMap::new()),
+            bridge_used: Mutex::new(std::collections::HashSet::new()),
             update_feed: Mutex::new(if opts.data_dir.is_some() && !cfg!(test) && std::env::var_os("AISCRAFT_NO_UPDATE_CHECK").is_none() {
                 update::Feed::GitHub
             } else {
