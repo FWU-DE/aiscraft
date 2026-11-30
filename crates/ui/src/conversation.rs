@@ -69,6 +69,7 @@ impl AisCraftApp {
                 }
                 self.approval_cards(ui);
                 self.browser_takeover_panel(ui);
+                self.queued_messages(ui);
                 ui.add_space(20.0);
             });
         });
@@ -436,6 +437,21 @@ impl AisCraftApp {
                 });
             });
         });
+    }
+
+    /// Messages sent while the answer runs (#142): shown as „wartet“ until the turn takes them.
+    fn queued_messages(&mut self, ui: &mut Ui) {
+        let Some(conv) = self.state.current.clone() else { return };
+        let waiting = self.state.queued.get(&conv).cloned().unwrap_or_default();
+        for mut m in waiting {
+            // Placeholders of „Namen schützen“ shown as the names, as in the chat (#55).
+            m.content = self.engine.reveal(&conv, &m.content);
+            self.user_message(ui, &m);
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                ui.label(small_muted(&self.tokens, "wartet: wird in dieser Antwort mitbeantwortet"));
+            });
+            ui.add_space(18.0);
+        }
     }
 
     fn user_message(&mut self, ui: &mut Ui, m: &Message) {
@@ -1559,11 +1575,8 @@ impl AisCraftApp {
             self.context_hint(ui);
         }
         // The topic for a pending „Erstellen“ goes to its command, not into the chat as a message.
-        if send
-            && !generating
-            && let Some((cmd, _)) = self.create_pending
-        {
-            if crate::learn_panel::topic_usable(&self.composer) {
+        if send && let Some((cmd, _)) = self.create_pending {
+            if !generating && crate::learn_panel::topic_usable(&self.composer) {
                 let topic = std::mem::take(&mut self.composer).trim().to_string();
                 self.create_pending = None;
                 self.run(cmd, json!({"topic": topic}));
@@ -1571,7 +1584,7 @@ impl AisCraftApp {
             self.focus_composer = true;
             send = false;
         }
-        if send && !generating {
+        if send && !(generating && image_mode) {
             let text = std::mem::take(&mut self.composer);
             let files: Vec<String> = self.pending_files.drain(..).map(|p| p.display().to_string()).collect();
             let links = std::mem::take(&mut self.pending_links);
@@ -1604,6 +1617,9 @@ impl AisCraftApp {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ok = !self.composer.trim().is_empty() || !self.pending_files.is_empty() || !self.pending_links.is_empty();
+                // While an answer runs, typed text can still be sent: it waits and is answered in
+                // the same turn (#142); Esc stops.
+                let generating = generating && !(ok && !image_mode);
                 let (rect, b) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
                 let name = if generating { "Anhalten (Esc)" } else { "Senden" };
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, generating || ok, name));

@@ -347,6 +347,8 @@ impl Engine {
         ctx.load()?;
         // Chats longer than 30 days in the trash go for good (#77).
         archive::purge_expired(&ctx);
+        // Messages that waited for an answer when the app ended are normal messages now (#142).
+        chat::restore_queued(&ctx);
         // Leftovers of a run that ended without closing (engines in memory share a folder, skip).
         if opts.data_dir.is_some() {
             temporary::clean_up(&ctx);
@@ -834,6 +836,8 @@ mod local_files_tests;
 
 #[cfg(test)]
 mod nod_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod sandbox_browser_tests;
 #[cfg(test)]

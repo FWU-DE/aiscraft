@@ -205,7 +205,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Senden",
         "Chat",
         Some("Enter"),
-        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand)",
+        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand). While an answer runs in the open chat, the message waits (`queued: true`) and is answered in the same turn (#142)",
         false,
         |c, p| Box::pin(async move {
             let text = opt_str(&p, "text").unwrap_or_default();
