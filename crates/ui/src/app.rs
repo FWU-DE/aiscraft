@@ -687,6 +687,12 @@ impl AisCraftApp {
                             self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Skills, new_note: String::new() });
                             true
                         }
+                        // „Frühere Fassungen“ of one skill (#148).
+                        w if w.starts_with("skill_history:") => {
+                            let id = w.trim_start_matches("skill_history:").to_string();
+                            self.dialog = Some(Dialog::SkillHistory { id });
+                            true
+                        }
                         "connectors" => {
                             self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Connectors, new_note: String::new() });
                             true

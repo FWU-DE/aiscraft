@@ -86,7 +86,7 @@ pub use schedule_ideas::ScheduleIdea;
 pub use schedule_templates::{TemplateView, template_views};
 pub use schedules::{Cron, Schedule, next_run as schedule_next_run, parse_when};
 pub use secrets::Secrets;
-pub use skills::Skill;
+pub use skills::{MAX_VERSIONS as MAX_SKILL_VERSIONS, Skill};
 pub use state::*;
 pub use tasks::{TASK_RESULT, TaskCard, running_summary, task_card};
 pub use tools::{obsidian_vaults, presets as connector_presets};

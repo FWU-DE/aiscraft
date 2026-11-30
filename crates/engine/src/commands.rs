@@ -835,6 +835,16 @@ static COMMANDS: &[CommandSpec] = &[
         crate::skills::update(c, p)
     )),
     cmd!("skill.delete", "Vorgehen löschen", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::delete(c, p))),
+    cmd!("skill.history", "Frühere Fassungen eines Vorgehens", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::history(c, p))),
+    cmd!(
+        "skill.restore",
+        "Frühere Fassung eines Vorgehens wiederherstellen",
+        "Fähigkeiten",
+        None,
+        "id: string, version: number (aus skill.history)",
+        false,
+        |c, p| Box::pin(crate::skills::restore(c, p))
+    ),
     cmd!("memory.tidy", "Notizen aufräumen", "Gedächtnis", None, "", false, |c, _| Box::pin(async move {
         Ok(json!({"archived": crate::skills::lint_memory(&c)?}))
     })),
@@ -1892,6 +1902,7 @@ mod external_tests {
             "backend.update",
             "memory.add",
             "skill.create",
+            "skill.restore",
             "schedule.create",
             "files.local_set",
             "chat.set_sources",

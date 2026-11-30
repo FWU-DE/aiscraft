@@ -297,7 +297,7 @@ Manche Konnektoren liefern zu einem Ergebnis eine kleine Oberfläche, etwa einen
 
 ## Fähigkeiten und Hinweise
 
-**Fähigkeiten:** Nach Aufgaben mit mehreren Werkzeugschritten merkt sich AIS.ChatCraft das Vorgehen, ohne persönliche Daten. Passende Vorgehen gehen bei ähnlichen Anfragen als Hinweis mit, nie als Erlaubnis.
+**Fähigkeiten:** Nach Aufgaben mit mehreren Werkzeugschritten merkt sich AIS.ChatCraft das Vorgehen, ohne persönliche Daten. Passende Vorgehen gehen bei ähnlichen Anfragen als Hinweis mit, nie als Erlaubnis. Jede Änderung eines Vorgehens, ob von dir oder vom Modell, behält die Fassung davor: „Frühere Fassungen“ in Einstellungen › Fähigkeiten zeigt sie mit Datum und Herkunft (höchstens 20), „Wiederherstellen“ holt eine zurück. Auch das Wiederherstellen lässt sich so rückgängig machen. Ein gelöschtes Vorgehen nimmt seine früheren Fassungen mit.
 
 **Erinnern:** Passende Ausschnitte aus früheren Chats gehen als Kontext mit. Bei AIS.chat stehen sie und passende Vorgehen oben in deiner Nachricht, je Chat nur einmal, weil AIS.chat sie im Verlauf behält; „Mitgeschickt: …“ unter der Nachricht zeigt, welche früheren Chats und Vorgehen mitgingen. Ausschnitte früherer Chats nimmt AIS.ChatCraft nur, wenn „Andere Chats durchsuchen“ in den Quellen an ist.
 
