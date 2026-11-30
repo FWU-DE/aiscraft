@@ -311,6 +311,7 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         };
         let mut h = vec![tool(4), tool(4), tool(4)];
         prepare(&mut h, true);

@@ -950,6 +950,7 @@ mod tests {
             tool_result: None,
             thinking: String::new(),
             citations: Vec::new(),
+            retry: false,
         };
         let mut tool = m(Role::Tool, "Diagramm");
         tool.tool_result = Some(aiscraft_core::ToolResultInfo { call_id: "t1".into(), name: "x".into(), ..Default::default() });
