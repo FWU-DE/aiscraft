@@ -10,9 +10,9 @@
   "nod": {
     "repo": "n8n-io/nod",
     "license": "Apache-2.0",
-    "compared": "nod-v0.9.8",
-    "date": "2026-11-26",
-    "adopted": "v0.9.7: system proxy and system certificates. v0.9.8: structuredContent next to a summary text goes to the model (#1476), remembering in any language (#1490), monthly, rare and clock-change schedules projected correctly and old rules still pausable (#1315, #1514), speech rate limits no longer called missing credit (#1334). Not adopted: Telegram/WhatsApp channels, Fedora RPM.",
-    "issues": [63, 64, 65, 66, 67, 68, 69]
+    "compared": "nod-v0.10.3",
+    "date": "2026-11-30",
+    "adopted": "v0.9.7: system proxy and system certificates. v0.9.8: structuredContent next to a summary text goes to the model (#1476), remembering in any language (#1490), monthly, rare and clock-change schedules projected correctly and old rules still pausable (#1315, #1514), speech rate limits no longer called missing credit (#1334). v0.10.0: messages while an answer runs (#142), answer cards with choices (#150). v0.10.1: tool results bounded by the context left (#143), retry when nothing ran yet (#147), skill history (#148). v0.10.2: keep running in the tray, keep-awake switch (#149). Runtime nod-v0.10.3 (#140). Not adopted: one shared browser with saved sign-ins and sign-in on the site's own page (conflicts with #107), Telegram/WhatsApp, map and flight cards, Fedora RPM.",
+    "issues": [63, 64, 65, 66, 67, 68, 69, 142, 143, 147, 148, 149, 150]
   }
 }
