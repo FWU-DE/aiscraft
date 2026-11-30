@@ -1,6 +1,7 @@
 //! AIS.ChatCraft data model (layer 0). Pure data: no I/O, no async runtime, compiles for wasm.
 
 pub mod attribution;
+pub mod cards;
 mod error;
 pub mod explore;
 pub mod h5p;

@@ -734,8 +734,11 @@ impl AisCraftApp {
             // and Mermaid diagrams are drawn by crate::markup. Cited statements get [n] markers
             // (#39) that open the citation like the entries under the answer.
             let content = crate::citations::with_markers(&m.content, &m.citations);
+            let mut choice_k = 0;
             for (k, seg) in crate::markup::segments(&content).into_iter().enumerate() {
                 match seg {
+                    // Answer cards (#150); a choice is picked with chat.pick.
+                    crate::markup::Segment::Card(card) => self.card_block(ui, m, &card, &mut choice_k),
                     crate::markup::Segment::Plot(src) => self.plot_block(ui, &m.id, k, src),
                     crate::markup::Segment::App(src) => self.learn_card(ui, aiscraft_core::ArtifactKind::App, src),
                     crate::markup::Segment::Worksheet(src) => self.learn_card(ui, aiscraft_core::ArtifactKind::Worksheet, src),

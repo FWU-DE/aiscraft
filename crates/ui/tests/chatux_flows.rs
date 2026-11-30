@@ -9,7 +9,7 @@ use aiscraft_engine::{Engine, Options};
 use aiscraft_ui::AisCraftApp;
 use aiscraft_ui::theme::OmarchyTheme;
 use common::{click_until, settled, step_until};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 fn harness(engine: &Engine) -> egui_kittest::Harness<'static, AisCraftApp> {
@@ -264,4 +264,43 @@ fn a_detached_document_closes_the_panel_and_its_edits_go_along_as_context() {
     h.state_mut().show_as_window(None);
     step_until(&mut h, "the document back in the panel", |h| h.state().panel_layout().artifact.is_some());
     assert_eq!(engine.state().open_artifact.as_deref(), Some(id.as_str()));
+}
+
+/// #150: answer cards. A choice card offers its options as buttons; a click sends the option as
+/// the owner's message, and the card stays, answered and read-only. A bad link is plain text.
+#[test]
+fn a_choice_card_is_answered_with_a_click() {
+    fn cards(req: &str) -> Vec<Value> {
+        if req.matches("\"role\":\"user\"").count() <= 1 {
+            let text = "Zwei Wege:\n\n```aiscraft-card\n{\"type\":\"list\",\"title\":\"Material\",\"items\":[{\"title\":\"Lehrplan\",\"link\":\"https://schule.example/plan\"},{\"title\":\"Vorlage\",\"link\":\"javascript:alert(1)\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Niveaustufe?\",\"options\":[{\"label\":\"Grundlegend\"},{\"label\":\"Erweitert\",\"detail\":\"mit Transfer\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"choice\",\"options\":[]}\n```";
+            vec![json!({"choices":[{"delta":{"content": text}}]})]
+        } else {
+            vec![json!({"choices":[{"delta":{"content":"Gut, dann grundlegend."}}]})]
+        }
+    }
+    let engine = engine_with(cards);
+    engine.call("chat.send", json!({"text": "Arbeitsblatt Brüche"})).unwrap();
+    let mut h = harness(&engine);
+    step_until(&mut h, "the cards show", |h| h.query_by_label("Welche Niveaustufe?").is_some() && h.query_by_label("Grundlegend").is_some());
+    assert!(h.query_by_label("https://schule.example/plan").is_some(), "a web address is a link");
+    let bad = h.get_by_label("javascript:alert(1)");
+    assert_ne!(bad.accesskit_node().role(), egui::accesskit::Role::Link, "anything else is plain text");
+    assert!(shows(&h, "\"options\":[]"), "an invalid card stays a code block");
+    assert!(shows(&h, "Antippen sendet"), "an open choice says what a click does");
+
+    let e = engine.clone();
+    click_until(&mut h, "Grundlegend", "the pick is sent", move |_| {
+        e.state().messages.iter().any(|m| m.role == aiscraft_core::Role::User && m.content == "Grundlegend")
+    });
+    step_until(&mut h, "the card is answered", |h| shows(h, "Beantwortet: „Grundlegend“") && shows(h, "dann grundlegend"));
+    assert!(h.get_by_label("Erweitert\nmit Transfer").accesskit_node().is_disabled(), "an answered card is read-only");
+    assert_eq!(engine.state().messages.iter().filter(|m| m.role == aiscraft_core::Role::User).count(), 2, "one click, one message");
+}
+
+/// Whether some node shows `text` as its name or its text.
+fn shows(h: &egui_kittest::Harness<'static, AisCraftApp>, text: &str) -> bool {
+    h.query_all(egui_kittest::kittest::By::new()).any(|n| {
+        let a = n.accesskit_node();
+        a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
+    })
 }

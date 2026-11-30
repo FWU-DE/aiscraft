@@ -12,6 +12,7 @@ mod archive;
 mod artifacts;
 mod attach;
 mod bridge;
+pub mod cards;
 mod chat;
 mod chat_import;
 pub mod citations;
@@ -830,6 +831,8 @@ mod approval_edit_tests;
 mod apps_tests;
 #[cfg(test)]
 mod archive_tests;
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod chatux_tests;
 #[cfg(test)]

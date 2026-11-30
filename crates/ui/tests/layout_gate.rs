@@ -32,6 +32,10 @@ const STAY_FRAMES: usize = 40;
 /// An answer that tests wrapping: a wide table, a long code line, a long word and a long URL.
 const LONG_ANSWER: &str = "## Photosynthese im Überblick\n\nPflanzen bauen aus Licht, Wasser und Kohlenstoffdioxid Traubenzucker auf. Ein sehr langes Wort: Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellungsbetrieb. Eine lange Adresse: https://example.org/unterricht/biologie/klasse-7/photosynthese/arbeitsmaterialien/versuche/blattfarbstoffe-chromatographie-anleitung-fuer-schuelerinnen-und-schueler.html\n\n| Stoff | Rolle | Wo | Wann | Menge | Hinweis für den Unterricht |\n|---|---|---|---|---|---|\n| Chlorophyll | fängt das Licht ein | Chloroplasten | tagsüber | viel | grüner Blattfarbstoff, mit Chromatographie sichtbar machen |\n| Wasser | liefert Elektronen | Wurzeln, Leitbündel | immer | sehr viel | Versuch mit gefärbtem Wasser und Selleriestangen |\n\n```python\n# Eine absichtlich sehr lange Codezeile, die nicht umbrochen werden darf und seitlich scrollen muss\nsauerstoff_pro_stunde = blaetter * flaeche_pro_blatt_in_quadratzentimetern * lichtstaerke_in_lux * wirkungsgrad / 1000\n```\n\n1. Blätter nehmen **Kohlenstoffdioxid** auf.\n2. Die Wurzeln liefern **Wasser**.\n\n> 6 CO2 + 6 H2O → C6H12O6 + 6 O2\n\nSoll ich daraus ein Arbeitsblatt machen?";
 
+/// Answer cards (#150) with long texts: a schedule, a comparison with four columns, a list with
+/// a long link and a choice.
+const CARD_ANSWER: &str = "Vorschlag:\n\n```aiscraft-card\n{\"type\":\"schedule\",\"title\":\"Photosynthese in der Klasse 7b, Doppelstunde mit Versuch und Sicherung\",\"items\":[{\"time\":\"08:00–08:10 Uhr (Einstieg)\",\"title\":\"Einstieg mit einem Foto einer Pflanze im Dunkeln und im Licht\",\"detail\":\"Die Klasse stellt Vermutungen an; die Vermutungen kommen an die Tafel und werden am Ende der Stunde mit dem Ergebnis verglichen.\"},{\"time\":\"08:10\",\"title\":\"Versuch\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"comparison\",\"title\":\"Vier Varianten\",\"columns\":[\"Grundlegend mit Wortspeicher\",\"Erweitert\",\"Donaudampfschifffahrtsgesellschaft\",\"Förderung\"],\"rows\":[{\"label\":\"Aufgabenarten und Umfang\",\"values\":[\"5 Lückentexte mit Wortspeicher und Bildern\",\"3 Lückentexte, 2 Transferfragen\",\"Kapitänsmützenabzeichenherstellungsbetrieb\",\"\"]}]}\n```\n\n```aiscraft-card\n{\"type\":\"list\",\"items\":[{\"title\":\"Lehrplan\",\"detail\":\"Der Lehrplan für Biologie in der Sekundarstufe I, Abschnitt Stoffwechsel der Pflanzen\",\"link\":\"https://example.org/unterricht/biologie/klasse-7/photosynthese/arbeitsmaterialien/versuche/blattfarbstoffe-chromatographie.html\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Variante soll ich als Arbeitsblatt ausarbeiten, mit Lösungen und Hinweisen?\",\"options\":[{\"label\":\"Grundlegend mit Wortspeicher und Bildern zu jeder Aufgabe\",\"detail\":\"Für Kinder, die noch Hilfe beim Lesen brauchen, mit kurzen Sätzen und einem Wortspeicher am Rand\"},{\"label\":\"Erweitert\"}]}\n```";
+
 /// A local OpenAI-compatible server that always streams `answer`; a request that says „langsam“
 /// never gets one (a task that keeps running, #69).
 fn answer_backend(engine: &Engine, answer: &'static str) -> String {
@@ -82,6 +86,7 @@ fn answer_backend(engine: &Engine, answer: &'static str) -> String {
                         let _ = sock.write_all(format!("data: {c}\n\ndata: {done}\n\ndata: [DONE]\n\n").as_bytes()).await;
                         return;
                     }
+                    let answer = if text.contains("Stundenablauf") { CARD_ANSWER } else { answer };
                     let c = json!({"choices":[{"delta":{"content": answer}}]});
                     let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
                     let _ = sock.write_all(format!("data: {c}\n\ndata: [DONE]\n\n").as_bytes()).await;
@@ -345,6 +350,13 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
     check(&mut h, &at("Chat, Suche"));
     h.key_press(egui::Key::Escape);
     settle(&mut h, &at("Chat, Suche geschlossen"), |h| !label(h, "Im Chat suchen"));
+
+    // Answer cards (#150): schedule, comparison, list with a link and an open choice.
+    call(&engine, "chat.new", json!({}));
+    call(&engine, "chat.send", json!({"text": "Stundenablauf Photosynthese"}));
+    settle(&mut h, &at("Chat mit Antwortkarten"), |h| h.query_all_by_label("Erweitert").count() >= 2 && label(h, "Kopieren"));
+    check(&mut h, &at("Chat mit Antwortkarten"));
+    call(&engine, "chat.open", json!({"id": chat}));
 
     // A connector tool's result with a view (#74): the card under it.
     let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/examples/fake_server");

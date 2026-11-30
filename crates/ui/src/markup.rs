@@ -34,6 +34,8 @@ pub enum Segment<'a> {
     H5p(&'a str),
     /// An ```` ```aiscraft-board ```` block with JSON (the whiteboard format, #56).
     Board(&'a str),
+    /// A valid ```` ```aiscraft-card ```` block (#150); an invalid one stays a code block.
+    Card(Box<aiscraft_core::cards::Card>),
 }
 
 /// Split an answer for drawing.
@@ -143,6 +145,7 @@ fn split_blocks<'a>(md: &'a str, out: &mut Vec<Segment<'a>>) {
                         "mermaid" => Some(Segment::Mermaid(body)),
                         "aiscraft-worksheet" | "aiscraft-arbeitsblatt" => Some(Segment::Worksheet(body)),
                         "aiscraft-h5p" => Some(Segment::H5p(body)),
+                        aiscraft_core::cards::CARD_LANGUAGE => aiscraft_core::cards::parse(body).ok().map(|c| Segment::Card(Box::new(c))),
                         "aiscraft-board" | "aiscraft-whiteboard" if body.trim_start().starts_with('{') => Some(Segment::Board(body)),
                         "html" | "htm" | "xhtml" | "" if aiscraft_engine::learn::is_html_document(body) => Some(Segment::App(body)),
                         "math" | "latex" | "tex" if !body.trim().is_empty() && body.len() <= crate::math::MAX_TEX => Some(Segment::Math(body.trim())),
@@ -405,6 +408,11 @@ pub fn show(ui: &mut Ui, md: &mut egui_commonmark::CommonMarkCache, t: &Tokens, 
             None
         }
         Segment::Mermaid(src) => mermaid_block(ui, t, src, salt),
+        // In documents every card is read-only; the chat lets the owner pick (crate::cards).
+        Segment::Card(card) => {
+            crate::cards::show(ui, t, card, crate::cards::ChoiceView::default());
+            None
+        }
         // In documents: the source, folded (the chat shows these as cards).
         Segment::App(src) | Segment::Worksheet(src) | Segment::H5p(src) | Segment::Board(src) => {
             let label = match seg {
