@@ -166,10 +166,25 @@ pub fn body(req: &ChatRequest) -> Value {
             Role::System => continue,
             Role::Tool => {
                 let r = m.tool_result.as_ref();
+                let text = if m.content.is_empty() { "(leer)".to_string() } else { m.content.clone() };
+                // Pictures of a connector's result (#144) go inside the tool result.
+                let pictures: Vec<Value> = m
+                    .attachments
+                    .iter()
+                    .filter(|a| a.mime.starts_with("image/"))
+                    .filter_map(|a| a.data_base64.as_ref().map(|d| json!({"type": "image", "source": {"type": "base64", "media_type": a.mime, "data": d}})))
+                    .collect();
+                let content = if pictures.is_empty() {
+                    json!(text)
+                } else {
+                    let mut blocks = vec![json!({"type": "text", "text": text})];
+                    blocks.extend(pictures);
+                    Value::Array(blocks)
+                };
                 let block = json!({
                     "type": "tool_result",
                     "tool_use_id": r.map(|r| r.call_id.clone()).unwrap_or_default(),
-                    "content": if m.content.is_empty() { "(leer)".to_string() } else { m.content.clone() },
+                    "content": content,
                     "is_error": r.is_some_and(|r| r.is_error),
                 });
                 ("user", vec![block])
@@ -915,6 +930,52 @@ mod tests {
         let opus45 = ChatRequest { model: "claude-opus-4-5".into(), effort: Some("max".into()), ..req.clone() };
         assert_eq!(body(&opus45)["output_config"]["effort"], "high");
         assert!(body(&ChatRequest { effort: Some("viel".into()), ..req }).get("output_config").is_none(), "unknown levels are dropped");
+    }
+
+    #[test]
+    fn tool_pictures_go_inside_the_tool_result() {
+        let m = |role, c: &str| Message {
+            id: "x".into(),
+            conversation_id: "c".into(),
+            role,
+            content: c.into(),
+            created_at: 0,
+            model: None,
+            attachments: vec![],
+            activity: vec![],
+            error: None,
+            usage: None,
+            tool_calls: vec![],
+            tool_result: None,
+            thinking: String::new(),
+            citations: Vec::new(),
+        };
+        let mut tool = m(Role::Tool, "Diagramm");
+        tool.tool_result = Some(aiscraft_core::ToolResultInfo { call_id: "t1".into(), name: "x".into(), ..Default::default() });
+        tool.attachments.push(aiscraft_core::Attachment {
+            name: "Konnektor-Bild 1.png".into(),
+            mime: "image/png".into(),
+            data_base64: Some("QUJD".into()),
+            ..Default::default()
+        });
+        let plain = m(Role::Tool, "nur Text");
+        let req = ChatRequest {
+            conversation_id: "c".into(),
+            model: DEFAULT_MODEL.into(),
+            system: None,
+            messages: vec![m(Role::User, "a"), tool, plain],
+            tools: vec![],
+            tool_bridge: None,
+            persona: None,
+            web: false,
+            effort: None,
+        };
+        let b = body(&req);
+        let result = &b["messages"][0]["content"][1];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["content"][0], json!({"type": "text", "text": "Diagramm"}));
+        assert_eq!(result["content"][1], json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}));
+        assert_eq!(b["messages"][0]["content"][2]["content"], "nur Text", "without pictures the content stays text");
     }
 
     fn sse(events: &[Value]) -> String {

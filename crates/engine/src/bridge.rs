@@ -142,8 +142,14 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
                     list.push(link);
                 }
             }
+            // A connector's pictures (#144) go back as MCP pictures when the model sees them.
+            let images = crate::tool_images::take(c, &call.id);
+            let sees = c.state().conversation(conv).is_some_and(|x| crate::tool_images::sees(c, &x.backend_id, &x.model_id));
+            let (pictures, notes) = crate::tool_images::bridge_blocks(images, sees);
             record(c, conv, ToolCall { outcome: Some(outcome.to_string()), ..call });
-            ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+            let mut content = vec![json!({"type": "text", "text": crate::tool_images::with_notes(text, &notes)})];
+            content.extend(pictures);
+            ok(json!({"content": content, "isError": is_error}))
         }
         other => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Methode {other} gibt es nicht")}}),
     })
