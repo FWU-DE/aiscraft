@@ -228,12 +228,12 @@ pub(crate) async fn send_full(
     if state.selection.model_id.is_empty() {
         return Err(Error::invalid(format!("Kein Modell gewählt. {} ist vielleicht nicht angemeldet.", backend.config().name)));
     }
-    if let Some(cur) = &state.current
-        && state.is_generating(cur)
-    {
+    // While an answer runs, the message waits and is answered in the same turn (#142).
+    let running = state.current.as_ref().is_some_and(|cur| state.is_generating(cur));
+    let kind = state.current.as_ref().and_then(|id| state.conversation(id)).map(|c| c.kind).unwrap_or(state.selection.kind);
+    if running && kind == ConversationKind::Image {
         return Err(Error::invalid("Die vorige Antwort läuft noch"));
     }
-    let kind = state.current.as_ref().and_then(|id| state.conversation(id)).map(|c| c.kind).unwrap_or(state.selection.kind);
     // „Namen schützen“ (#55): the message keeps what leaves the device; the names stay in the
     // chat's mapping, the title too (the UI shows it with the names). `raw` is the person's own
     // text, for memory notes.
@@ -332,17 +332,20 @@ pub(crate) async fn send_full(
         crate::privacy::save_mapping(&c, &conv, &p.mapping)?;
         user.activity.push(protected_step(p.replaced()));
     }
-    c.store(|st| st.save_message(&user))?;
-    // The state is copied on every change; image bytes stay out of it (requests read the copy).
-    let mut shown = user.clone();
-    for a in shown.attachments.iter_mut() {
-        a.data_base64 = None;
-    }
-    c.update(|s| {
-        if s.current.as_deref() == Some(&conv) {
-            s.messages.push(shown);
+    let queued = running && queue(&c, &conv, &user)?;
+    if !queued {
+        c.store(|st| st.save_message(&user))?;
+        // The state is copied on every change; image bytes stay out of it (requests read the copy).
+        let mut shown = user.clone();
+        for a in shown.attachments.iter_mut() {
+            a.data_base64 = None;
         }
-    });
+        c.update(|s| {
+            if s.current.as_deref() == Some(&conv) {
+                s.messages.push(shown);
+            }
+        });
+    }
 
     // A temporary chat leaves no notes behind (#34).
     let temporary = c.state().conversation(&conv).is_some_and(|x| x.temporary);
@@ -358,6 +361,9 @@ pub(crate) async fn send_full(
             format!("Gemerkt ({}): {note_text}", area.label()),
             Some(NoticeAction { label: "Rückgängig".into(), command: "memory.archive".into(), params: json!({"id": nid}) }),
         );
+    }
+    if queued {
+        return Ok(json!({"conversation_id": conv, "message_id": user.id, "queued": true}));
     }
 
     // The open document: for Claude (API) a document of its own that the answer can cite (#39),
@@ -829,6 +835,78 @@ pub(crate) fn put_message(c: &Ctx, conv_id: &str, m: &Message) {
     });
 }
 
+/// At most this many messages wait for one running answer (#142).
+const MAX_QUEUED: usize = 20;
+
+/// Keep `user` waiting for the running answer in `conv` (#142): stored, so it survives a restart,
+/// and shown as „wartet“. `false` when the answer ended meanwhile: then it is sent as usual.
+fn queue(c: &Ctx, conv: &str, user: &Message) -> Result<bool> {
+    if c.state().queued.get(conv).is_some_and(|q| q.len() >= MAX_QUEUED) {
+        return Err(Error::invalid(format!("Höchstens {MAX_QUEUED} Nachrichten können warten, bis die Antwort fertig ist")));
+    }
+    c.store(|st| st.queue_message(user))?;
+    let mut shown = user.clone();
+    for a in shown.attachments.iter_mut() {
+        a.data_base64 = None;
+    }
+    let waiting = c.update(|s| {
+        let on = s.is_generating(conv);
+        if on {
+            s.queued.entry(conv.to_string()).or_default().push(shown);
+        }
+        on
+    });
+    if !waiting {
+        c.store(|st| st.unqueue_message(&user.id))?;
+    }
+    Ok(waiting)
+}
+
+/// The waiting messages become normal messages of the chat, after everything so far (#142).
+/// Returns how many there were.
+fn settle_queued(c: &Ctx, conv: &str, waiting: Vec<Message>) -> usize {
+    let n = waiting.len();
+    for m in waiting {
+        // Taken out of the queue only once it is a message of the chat: nothing gets lost.
+        if c.store(|st| st.save_message(&m)).is_ok() {
+            let _ = c.store(|st| st.unqueue_message(&m.id));
+        }
+        c.update(|s| {
+            if s.current.as_deref() == Some(conv) && !s.messages.iter().any(|x| x.id == m.id) {
+                s.messages.push(m);
+            }
+        });
+    }
+    n
+}
+
+/// Take the messages that waited for this answer into the chat (#142).
+fn take_queued(c: &Ctx, conv: &str) -> usize {
+    let waiting = c.update(|s| s.queued.remove(conv).unwrap_or_default());
+    settle_queued(c, conv, waiting)
+}
+
+/// After a restart: messages that were still waiting are normal messages of their chat; they go
+/// along with the next message (#142).
+pub(crate) fn restore_queued(c: &Ctx) {
+    let waiting = c.store(|st| st.queued_messages()).unwrap_or_default();
+    for m in waiting {
+        let conv = m.conversation_id.clone();
+        // A chat that is gone takes its waiting messages with it.
+        if c.store(|st| st.conversation(&conv)).ok().flatten().is_none() {
+            let _ = c.store(|st| st.unqueue_message(&m.id));
+            continue;
+        }
+        settle_queued(c, &conv, vec![m]);
+    }
+}
+
+/// A new answer for what waited after the turn ended (#142), behind a boxed future declared
+/// `Send` (the generation starts itself again).
+fn answer_queued(c: Ctx, conv_id: String) -> futures::future::BoxFuture<'static, Result<Value>> {
+    Box::pin(async move { generate_with(c, conv_id, None, true).await })
+}
+
 async fn generate_with(c: Ctx, conv_id: String, context: Option<String>, interactive: bool) -> Result<Value> {
     generate_with_doc(c, conv_id, context, None, interactive).await
 }
@@ -952,7 +1030,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     let mut read_pages: Vec<aiscraft_core::ActivityLink> = Vec::new();
     // What the trust check may rely on: the owner's own messages as stored (no attached text,
     // no tool results, no names swapped for placeholders), each with the answer it replied to.
-    let evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
+    let mut evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
     // Backup models (#66): where the request goes now, and who may step in when the model fails.
     let mut fallbacks = crate::fallback::chain(&c, &conv);
     let (mut active, mut active_id, mut model_id) = (backend.clone(), conv.backend_id.clone(), conv.model_id.clone());
@@ -1031,7 +1109,17 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             answer.activity.push(step.clone());
         }
         match round_result {
-            Ok(calls) if calls.is_empty() => break,
+            // Messages the person sent meanwhile are answered in the same turn (#142).
+            Ok(calls) if calls.is_empty() => {
+                if !interactive || round + 1 == MAX_TOOL_ROUNDS || *cancel_rx.borrow() || take_queued(&c, &conv_id) == 0 {
+                    break;
+                }
+                put_message(&c, &conv_id, &answer);
+                evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
+                answer = new_answer(&conv_id, &model_name);
+                answer.activity.extend(fallback_step.clone());
+                put_message(&c, &conv_id, &answer);
+            }
             Ok(calls) => {
                 answer.tool_calls = calls.clone();
                 put_message(&c, &conv_id, &answer);
@@ -1064,6 +1152,11 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                 if *cancel_rx.borrow() {
                     result = Err(Error::cancelled());
                     break;
+                }
+                // A follow-up sent meanwhile („nimm lieber die 7b“) steers the next round and is
+                // the owner's words for the next step's trust check (#142).
+                if interactive && take_queued(&c, &conv_id) > 0 {
+                    evidence = crate::trust::evidence(&c.store(|st| st.messages(&conv_id))?);
                 }
                 answer = new_answer(&conv_id, &model_name);
                 // Pages read for the answer are its sources.
@@ -1100,6 +1193,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         }
     }
 
+    let stopped = matches!(&result, Err(e) if e.kind == ErrorKind::Cancelled);
     match &result {
         Err(e) if e.kind == ErrorKind::Cancelled => {
             if answer.content.is_empty() && answer.tool_calls.is_empty() {
@@ -1146,8 +1240,9 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     }
     let _ = c.store(|st| st.save_conversation(&updated));
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conv_id);
-    c.update(|s| {
+    let left = c.update(|s| {
         s.generating.retain(|g| g != &conv_id);
+        let left = s.queued.remove(&conv_id).unwrap_or_default();
         if let Some(x) = s.conversations.iter_mut().find(|x| x.id == conv_id) {
             x.updated_at = updated.updated_at;
             x.sources = updated.sources.clone();
@@ -1156,7 +1251,16 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             s.selection.sources = updated.sources.clone();
         }
         s.conversations.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
+        left
     });
+    // Messages that came in as the turn ended (or after work without a person present) get an
+    // answer of their own; after a stop or an error they stay as normal messages (#142).
+    if settle_queued(&c, &conv_id, left) > 0 && !stopped && result.is_ok() && answer.error.is_none() {
+        let (ctx, id) = (c.clone(), conv_id.clone());
+        c.spawn(async move {
+            let _ = answer_queued(ctx, id).await;
+        });
+    }
 
     // The allowance moved; read it again in the background.
     if caps.remote_history {

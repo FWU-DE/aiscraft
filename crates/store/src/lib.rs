@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS project_files (
     chars INTEGER NOT NULL, path TEXT NOT NULL, text TEXT NOT NULL, added_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);
+CREATE TABLE IF NOT EXISTS queued_messages (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, created_at INTEGER NOT NULL, message TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS project_chunks USING fts5(text, file_id UNINDEXED, project_id UNINDEXED, idx UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
 "#;
 
@@ -384,6 +387,7 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         tx.execute("DELETE FROM message_heads WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         tx.execute("DELETE FROM tool_claims WHERE conversation_id = ?1", [id]).map_err(db_err)?;
+        tx.execute("DELETE FROM queued_messages WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         // Documents, whiteboards and worksheets from the chat stay; they just lose the link.
         tx.execute("UPDATE artifacts SET conversation_id = NULL WHERE conversation_id = ?1", [id]).map_err(db_err)?;
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id]).map_err(db_err)?;
@@ -595,6 +599,51 @@ impl Store {
                 .map_err(db_err)?;
         }
         tx.commit().map_err(db_err)
+    }
+
+    /// Keep a message the person sent while an answer was running (#142) until the running turn
+    /// takes it, so it survives a restart. Image bytes stay out, as in `save_message`.
+    pub fn queue_message(&self, m: &Message) -> Result<()> {
+        if self.is_temporary(&m.conversation_id)
+            && let Some(t) = &self.temp
+        {
+            return t.queue_message(m);
+        }
+        let mut m = m.clone();
+        for a in m.attachments.iter_mut() {
+            a.data_base64 = None;
+        }
+        self.db
+            .execute(
+                "INSERT INTO queued_messages (id, conversation_id, created_at, message) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET message = excluded.message",
+                params![m.id, m.conversation_id, m.created_at, serde_json::to_string(&m)?],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The running turn took a waiting message (it is a normal message now), or it went away.
+    pub fn unqueue_message(&self, id: &str) -> Result<()> {
+        if let Some(t) = &self.temp {
+            t.unqueue_message(id)?;
+        }
+        self.db.execute("DELETE FROM queued_messages WHERE id = ?1", [id]).map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Every waiting message (of all chats in the file), oldest first. One that cannot be read
+    /// (written by a newer version) is skipped.
+    pub fn queued_messages(&self) -> Result<Vec<Message>> {
+        let mut st = self.db.prepare("SELECT message FROM queued_messages ORDER BY created_at, rowid").map_err(db_err)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(m) = serde_json::from_str::<Message>(&row.map_err(db_err)?) {
+                out.push(m);
+            }
+        }
+        Ok(out)
     }
 
     /// The message a new one goes after: the head, or the end of the shown branch.
@@ -1351,6 +1400,31 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
         }
+    }
+
+    /// #142: a message sent while an answer runs waits outside the chat (no place in its branch,
+    /// no search entry, no image bytes), oldest first, until it is taken; it goes with its chat.
+    #[test]
+    fn waiting_messages_stay_out_of_the_chat_until_taken() {
+        let s = Store::open_in_memory().unwrap();
+        s.save_conversation(&conv("a", 1)).unwrap();
+        s.save_message(&msg("a", "u1", Role::User, "Erste Frage")).unwrap();
+        let mut late = msg("a", "q2", Role::User, "Zweite Frage");
+        late.created_at = 3;
+        late.attachments.push(Attachment { name: "bild.png".into(), mime: "image/png".into(), data_base64: Some("AAAA".into()), ..Default::default() });
+        s.queue_message(&late).unwrap();
+        let mut early = msg("a", "q1", Role::User, "Nimm lieber die 7b");
+        early.created_at = 2;
+        s.queue_message(&early).unwrap();
+        let waiting = s.queued_messages().unwrap();
+        assert_eq!(waiting.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["q1", "q2"]);
+        assert!(waiting[1].attachments[0].data_base64.is_none(), "image bytes stay out of the database");
+        assert_eq!(s.messages("a").unwrap().len(), 1, "not part of the chat yet");
+        assert!(s.search("Zweite", 10).unwrap().is_empty());
+        s.unqueue_message("q1").unwrap();
+        assert_eq!(s.queued_messages().unwrap().len(), 1);
+        s.delete_conversation("a").unwrap();
+        assert!(s.queued_messages().unwrap().is_empty(), "a purged chat leaves no waiting message behind");
     }
 
     /// A database from schema 2 (no `extra` column) opens, keeps its chats and stores personas.

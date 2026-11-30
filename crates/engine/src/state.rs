@@ -41,6 +41,10 @@ pub struct State {
     pub selection: Selection,
     /// Conversations with an answer being generated right now.
     pub generating: Vec<String>,
+    /// Messages the person sent while an answer was running (#142), by chat: shown as „wartet“,
+    /// answered in the same turn.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queued: BTreeMap<String, Vec<Message>>,
     /// Tasks, schedules and page watches running in the background (#69), for the status line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<RunningJob>,
