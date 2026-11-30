@@ -567,6 +567,14 @@ Igel, Winterschlaf und Fotosynthese.",
     }
     let _ = std::fs::remove_file(&file);
 
+    // „Neu in Version X“ (#153), opened from the menu: every version's notes, scrolled.
+    call(&engine, "app.whats_new", json!({}));
+    settle(&mut h, &at("Was ist neu"), |h| label(h, "Alles klar") && h.query_by_label_contains("Neu in Version").is_some());
+    check(&mut h, &at("Was ist neu"));
+    call(&engine, "app.whats_new_seen", json!({}));
+    show(&mut h, &tx, "none");
+    settle(&mut h, &at("Was ist neu geschlossen"), |h| !label(h, "Alles klar"));
+
     // Archive and trash (#77), with long titles and the entries at the bottom of the sidebar.
     for (text, cmd) in [
         ("Elternbrief zur Klassenfahrt der 7b nach Berlin mit Kostenaufstellung, Packliste und Notfallnummern", "chat.archive"),

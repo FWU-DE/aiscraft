@@ -407,6 +407,8 @@ Ohne deine Zustimmung wird nichts heruntergeladen oder installiert. Selbst aktua
 
 Dafür geht eine anonyme Anfrage an `api.github.com` (die Releases von FWU-DE/aiscraft), ohne Konto und ohne Daten aus deinen Chats. Unter **Einstellungen › Über** schaltest du das ab, prüfst mit **Jetzt prüfen** sofort und siehst deine Version.
 
+Nach einem Update zeigt AIS.ChatCraft einmal das Fenster **Neu in Version …** mit allem, was sich seit deiner letzten Version geändert hat, auch ohne Internet. Später findest du es unter **Einstellungen › Über** („Was ist neu in Version …“) oder mit Strg+K und **Was ist neu**.
+
 ## Erscheinungsbild
 
 Unter **Einstellungen › Darstellung** wählst du, wie AIS.ChatCraft aussieht. Jede Wahl gilt sofort. Beim ersten Start fragt der Begrüßungsdialog danach. Wer AIS.ChatCraft schon eingerichtet hatte, sieht die Frage nach dem Update einmal.
