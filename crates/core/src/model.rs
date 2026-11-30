@@ -781,6 +781,30 @@ pub struct ModelInfo {
     pub context_window: Option<u64>,
 }
 
+/// Assumed context window when neither the service nor the model name tells (most current models
+/// take at least this much).
+pub const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
+
+/// The usual context window of well-known model families, by the model id (lower case match).
+pub fn known_context_window(model_id: &str) -> Option<u64> {
+    let id = model_id.to_ascii_lowercase();
+    let table: [(&str, u64); 12] = [
+        ("claude", 200_000),
+        ("gemini", 1_000_000),
+        ("gpt-4.1", 1_000_000),
+        ("gpt-5", 400_000),
+        ("gpt-4o", 128_000),
+        ("o3", 200_000),
+        ("o4", 200_000),
+        ("mistral-large", 128_000),
+        ("llama-3", 128_000),
+        ("llama3", 128_000),
+        ("qwen", 32_000),
+        ("deepseek", 128_000),
+    ];
+    table.iter().find(|(k, _)| id.contains(k)).map(|(_, w)| *w)
+}
+
 /// The model answers through Anthropic's Messages API: Claude (API), or Claude on Vertex AI.
 /// Such models take documents with citations, thinking effort and are billed per token.
 pub fn speaks_anthropic(kind: BackendKind, model: &str) -> bool {

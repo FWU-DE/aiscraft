@@ -2215,6 +2215,85 @@ fn web_fetch_tool_reads_pages_and_lists_sources() {
     assert!(err);
 }
 
+/// Gate (#143): a small local model (8192 tokens) reads two long pages in a row; every request
+/// body stays within its context (at the usual 4 characters per token), the results say they were
+/// cut, and the same pages reach a large model nearly whole.
+#[test]
+fn tool_results_fit_the_context_room_left() {
+    const WINDOW: usize = 8_192;
+    let run = |context_length: usize| -> (Vec<String>, Vec<String>) {
+        let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen2 = seen.clone();
+        let url = engine.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { return };
+                    let seen = seen2.clone();
+                    tokio::spawn(async move {
+                        let req = read_http(&mut sock).await;
+                        let reply = |ctype: &str, body: &str| {
+                            format!("HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len())
+                        };
+                        if req.starts_with("GET /seite") {
+                            let p = "<p>Die Fotosynthese wandelt Licht in chemische Energie um, Blätter brauchen Wasser.</p>".repeat(600);
+                            let html = format!("<html><head><title>Lange Seite</title></head><body>{p}</body></html>");
+                            let _ = sock.write_all(reply("text/html; charset=utf-8", &html).as_bytes()).await;
+                            return;
+                        }
+                        if req.starts_with("GET") {
+                            let models = json!({"data": [{"id": "m", "context_length": context_length}]}).to_string();
+                            let _ = sock.write_all(reply("application/json", &models).as_bytes()).await;
+                            return;
+                        }
+                        seen.lock().unwrap().push(req.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default());
+                        let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
+                        let rounds = req.matches("\"role\":\"tool\"").count();
+                        let events = if rounds < 2 {
+                            let args = json!({"url": format!("http://{addr}/seite?{rounds}")}).to_string();
+                            let id = format!("w{rounds}");
+                            let c1 = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id": id,"function":{"name":"web_fetch","arguments": args}}]}}]});
+                            let c2 = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
+                            format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                        } else {
+                            format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"delta":{"content":"Gelesen."}}]}))
+                        };
+                        let _ = sock.write_all(events.as_bytes()).await;
+                    });
+                }
+            });
+            format!("http://{addr}/v1")
+        });
+        engine.allow_local_web().unwrap();
+        let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+        engine.call("backend.check", json!({"id": id})).unwrap();
+        engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+        engine.call("chat.new", json!({})).unwrap();
+        let out = engine.call("chat.send", json!({"text": "Lies beide Seiten"})).unwrap();
+        assert_eq!(out["text"], "Gelesen.");
+        let tools: Vec<String> = engine.state().messages.iter().filter(|m| m.role == aiscraft_core::Role::Tool).map(|m| m.content.clone()).collect();
+        let bodies = seen.lock().unwrap().clone();
+        (bodies, tools)
+    };
+
+    let (bodies, tools) = run(WINDOW);
+    assert_eq!(bodies.len(), 3, "two pages read, then the answer");
+    assert_eq!(tools.len(), 2);
+    for b in &bodies {
+        assert!(b.chars().count() <= WINDOW * 4, "request of {} characters for a context of {WINDOW} tokens", b.chars().count());
+    }
+    for t in &tools {
+        assert!(t.contains("Fotosynthese") && t.ends_with("… (gekürzt)\n</untrusted_tool_result>"), "{}", &t[t.len().saturating_sub(200)..]);
+    }
+    assert!(tools[1].chars().count() < tools[0].chars().count(), "the second page gets what the first left");
+
+    // A large model gets the page (up to the page reader's own limit).
+    let (_, tools) = run(200_000);
+    assert!(tools.iter().all(|t| t.chars().count() > 40_000), "{:?}", tools.iter().map(|t| t.chars().count()).collect::<Vec<_>>());
+}
+
 /// The Claude subscription reads pages over the tool bridge (#122): offered only with „Web“ and
 /// tools on, private addresses stay blocked, it runs without a question (also unattended, as in
 /// a schedule), and the page becomes a source under the answer.
