@@ -323,10 +323,7 @@ mod platform {
 
     pub fn tray(ui: mpsc::Sender<UiRequest>, waker: Waker, icon: egui::IconData) -> Result<Box<dyn std::any::Any>, String> {
         // ksni wants ARGB32 in network byte order; egui has RGBA.
-        let data = icon.rgba.chunks_exact(4).flat_map(|p| match p {
-            [r, g, b, a] => [*a, *r, *g, *b],
-            _ => [0; 4],
-        });
+        let data = icon.rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [a, r, g, b]);
         let icon = ksni::Icon { width: icon.width as i32, height: icon.height as i32, data: data.collect() };
         let handle = AisTray { ui, waker, icon }.spawn().map_err(|e| e.to_string())?;
         Ok(Box::new(handle))
