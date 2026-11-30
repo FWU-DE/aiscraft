@@ -94,6 +94,10 @@ pub struct AisCraftApp {
     pub(crate) sidebar_open: bool,
     pub(crate) search_text: String,
     pub(crate) project_filter: Option<String>,
+    /// Projects whose chats show in the sidebar (#146).
+    pub(crate) open_projects: std::collections::HashSet<String>,
+    /// The chat whose project was last unfolded on opening it.
+    pub(crate) revealed_for: Option<String>,
     pub(crate) editing: Option<(String, String)>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) palette: Option<Palette>,
@@ -289,6 +293,8 @@ impl AisCraftApp {
             sidebar_open: true,
             search_text: String::new(),
             project_filter: None,
+            open_projects: Default::default(),
+            revealed_for: None,
             editing: None,
             dialog: welcome,
             palette: None,

@@ -229,6 +229,7 @@ impl AisCraftApp {
             Item::Chat { id, .. } => self.run("chat.open", json!({"id": id})),
             Item::Project { id, .. } => {
                 self.project_filter = Some(id.clone());
+                self.open_projects.insert(id.clone());
                 self.run("chat.new", json!({"project": id}));
             }
             Item::Model { backend, model, .. } => self.run("chat.select_model", json!({"backend": backend, "model": model})),

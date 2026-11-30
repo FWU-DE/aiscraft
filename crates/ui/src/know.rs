@@ -390,6 +390,47 @@ impl AisCraftApp {
         });
     }
 
+    /// The class lists of a project in the project dialog (#146): every chat in the project
+    /// protects their names („Namen schützen“). Lists for all chats and lists imported only for
+    /// this project always count; the others can be named here. Only list names, never pupils.
+    pub(crate) fn project_class_lists(&mut self, ui: &mut Ui, project: &str, chosen: &mut Vec<String>) {
+        let t = self.tokens.clone();
+        ui.add_space(8.0);
+        ui.label("Klassenlisten");
+        ui.label(small_muted(&t, "Jeder Chat im Projekt schützt diese Namen automatisch: Sie werden vor dem Senden durch Platzhalter ersetzt."));
+        let lists = self.state.privacy.lists.clone();
+        if lists.is_empty() {
+            ui.label(small_muted(&t, "Noch keine Klassenliste. Unter Einstellungen › Namen schützen liest du eine ein."));
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("project-class-lists").max_height(120.0).show(ui, |ui| {
+            for l in &lists {
+                let fixed = match l.project_id.as_deref() {
+                    None => Some("gilt für alle Chats"),
+                    Some(p) if p == project => Some("nur für dieses Projekt eingelesen"),
+                    Some(_) => None,
+                };
+                let label = if l.count == 1 { format!("{} (1 Name)", l.name) } else { format!("{} ({} Namen)", l.name, l.count) };
+                match fixed {
+                    Some(why) => {
+                        let mut on = true;
+                        ui.add_enabled(false, egui::Checkbox::new(&mut on, label)).on_disabled_hover_text(why);
+                    }
+                    None => {
+                        let mut on = chosen.contains(&l.id);
+                        if ui.checkbox(&mut on, label).changed() {
+                            if on {
+                                chosen.push(l.id.clone());
+                            } else {
+                                chosen.retain(|x| x != &l.id);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// Templates on the start page (#54).
     pub(crate) fn templates_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();

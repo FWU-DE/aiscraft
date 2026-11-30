@@ -36,6 +36,7 @@ pub mod office;
 mod pictures;
 pub mod privacy;
 mod proactive;
+mod projects;
 pub mod quick;
 pub mod readability;
 pub mod research;
@@ -837,6 +838,8 @@ mod computer_tests;
 mod know_tests;
 #[cfg(test)]
 mod local_files_tests;
+#[cfg(test)]
+mod project_tests;
 
 #[cfg(test)]
 mod nod_tests;

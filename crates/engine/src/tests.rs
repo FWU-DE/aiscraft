@@ -1308,6 +1308,7 @@ fn every_command_has_a_functional_test() {
         include_str!("chatux_tests.rs"),
         include_str!("nod_tests.rs"),
         include_str!("know_tests.rs"),
+        include_str!("project_tests.rs"),
         include_str!("local_files_tests.rs"),
         include_str!("computer_tests.rs"),
         include_str!("sandbox_tests.rs"),

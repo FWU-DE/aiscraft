@@ -181,6 +181,28 @@ fn multi_select_archives_several_chats_at_once() {
     assert!(in_sidebar(&h, "Zweiter Chat") && !in_sidebar(&h, "Erster Chat") && in_sidebar(&h, "Archiv (2)"));
 }
 
+/// The sidebar groups chats by project (#146): a project's chats leave the plain list and show
+/// under the project once it is unfolded; opening one unfolds its project; a new chat starts
+/// inside the project.
+#[test]
+fn the_sidebar_groups_chats_by_project() {
+    let (engine, ids) = engine_with_chats(&["Quiz Zellbestandteile", "Elternbrief"]);
+    let pid = engine.call("project.create", json!({"name": "Biologie 7b"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("chat.move", json!({"id": ids[0], "project": pid})).unwrap();
+    let mut h = harness(&engine);
+    step_until(&mut h, "the project with its count", |h| in_sidebar(h, "Biologie 7b (1)") && in_sidebar(h, "Elternbrief"));
+    assert!(!in_sidebar(&h, "Quiz Zellbestandteile"), "folded, the project's chat is not in the list");
+    click_until(&mut h, "Biologie 7b (1)", "the project unfolds", |h| in_sidebar(h, "Quiz Zellbestandteile") && in_sidebar(h, "Neuer Chat im Projekt"));
+    click_until(&mut h, "Biologie 7b (1)", "and folds again", |h| !in_sidebar(h, "Quiz Zellbestandteile"));
+    // Opening the chat (from the palette, the start page …) unfolds its project.
+    engine.call("chat.open", json!({"id": ids[0]})).unwrap();
+    step_until(&mut h, "the open chat's project unfolds", |h| in_sidebar(h, "Neuer Chat im Projekt"));
+    click_until(&mut h, "Neuer Chat im Projekt", "a new chat inside the project", |_| {
+        let s = engine.state();
+        s.current.is_none() && s.selection.project_id.as_deref() == Some(pid.as_str())
+    });
+}
+
 /// Every entry a chat's menu can have, sidebar and header (#123).
 const MENU_ENTRIES: [&str; 10] = [
     "Umbenennen …",

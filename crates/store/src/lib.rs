@@ -169,6 +169,13 @@ struct ConvExtra {
     remote_id: Option<String>,
 }
 
+/// Project fields that live in one JSON column (#146).
+#[derive(Default, Serialize, Deserialize)]
+struct ProjectExtra {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    class_lists: Vec<String>,
+}
+
 pub struct Store {
     db: Connection,
     /// Temporary chats (#34): their conversation, messages and search entries live in this
@@ -264,6 +271,13 @@ impl Store {
         }
         // Skill history (#148).
         db.execute_batch(SKILL_VERSIONS).map_err(db_err)?;
+        // Projects (#146): the class lists a project names, in one JSON column. An added column
+        // again: an older version keeps the project without its lists.
+        let has_project_extra: bool =
+            db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'extra'").and_then(|mut st| st.exists([])).map_err(db_err)?;
+        if !has_project_extra {
+            db.execute_batch("ALTER TABLE projects ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'").map_err(db_err)?;
+        }
         db.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}")).map_err(db_err)?;
         Ok(Self { db, temp: None, temp_ids: Default::default() })
     }
@@ -833,17 +847,24 @@ impl Store {
     // ---- projects -------------------------------------------------------------------------
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut st = self.db.prepare("SELECT id, name, instructions, created_at FROM projects ORDER BY name COLLATE NOCASE").map_err(db_err)?;
-        let rows = st.query_map([], |r| Ok(Project { id: r.get(0)?, name: r.get(1)?, instructions: r.get(2)?, created_at: r.get(3)? })).map_err(db_err)?;
+        let mut st = self.db.prepare("SELECT id, name, instructions, created_at, extra FROM projects ORDER BY name COLLATE NOCASE").map_err(db_err)?;
+        let rows = st
+            .query_map([], |r| {
+                // An extra column we cannot read (written by a newer version) counts as empty.
+                let extra: ProjectExtra = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+                Ok(Project { id: r.get(0)?, name: r.get(1)?, instructions: r.get(2)?, created_at: r.get(3)?, class_lists: extra.class_lists })
+            })
+            .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
 
     pub fn save_project(&self, p: &Project) -> Result<()> {
+        let extra = serde_json::to_string(&ProjectExtra { class_lists: p.class_lists.clone() })?;
         self.db
             .execute(
-                "INSERT INTO projects (id, name, instructions, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions",
-                params![p.id, p.name, p.instructions, p.created_at],
+                "INSERT INTO projects (id, name, instructions, created_at, extra) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions, extra = excluded.extra",
+                params![p.id, p.name, p.instructions, p.created_at, extra],
             )
             .map_err(db_err)?;
         Ok(())
@@ -1708,6 +1729,39 @@ mod tests {
         assert_eq!(v, SCHEMA_VERSION);
     }
 
+    /// Projects (#146): a database from before projects named class lists opens, its projects
+    /// keep name and instructions, take class lists and keep them across a reopen.
+    #[test]
+    fn migrates_projects_and_keeps_their_class_lists() {
+        let path = std::env::temp_dir().join(format!("aiscraft-migrate-projects-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 INSERT INTO projects VALUES ('p', 'Mathe 7b', 'Klasse 7, Lehrplan Bayern', 5);
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let old = s.projects().unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!((old[0].name.as_str(), old[0].instructions.as_str(), old[0].created_at), ("Mathe 7b", "Klasse 7, Lehrplan Bayern", 5));
+        assert!(old[0].class_lists.is_empty());
+        let mut p = old[0].clone();
+        p.class_lists = vec!["liste-7b".into(), "liste-ag".into()];
+        s.save_project(&p).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.projects().unwrap(), vec![p.clone()], "the lists survive a reopen");
+        // A broken extra column (a newer version's) reads as no lists, never as an error.
+        s.db.execute("UPDATE projects SET extra = 'kaputt' WHERE id = 'p'", []).unwrap();
+        assert!(s.projects().unwrap()[0].class_lists.is_empty());
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn migrates_schema_1_and_keeps_sources() {
         let path = std::env::temp_dir().join(format!("aiscraft-migrate-{}.db", std::process::id()));
@@ -1738,7 +1792,7 @@ mod tests {
         s.save_backend(&BackendConfig { name: "Y".into(), ..b.clone() }).unwrap();
         assert_eq!(s.backends().unwrap()[0].name, "Y");
 
-        s.save_project(&Project { id: "p".into(), name: "Mathe 7b".into(), instructions: "Du bist…".into(), created_at: 0 }).unwrap();
+        s.save_project(&Project { id: "p".into(), name: "Mathe 7b".into(), instructions: "Du bist…".into(), created_at: 0, class_lists: vec![] }).unwrap();
         let mut c = conv("c", 1);
         c.project_id = Some("p".into());
         s.save_conversation(&c).unwrap();

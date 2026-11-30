@@ -312,6 +312,57 @@ fn class_lists_import_and_remove() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Projects (#146, owner's decision): a project names class lists, and every chat in it protects
+/// their names automatically: a new chat in the project, a chat moved in, every request. A chat
+/// outside the project is not touched by them.
+#[test]
+fn project_class_lists_protect_every_chat() {
+    let (engine, seen) = engine_with(&["[S1] und [S2] sind dabei."]);
+    let pid = engine.call("project.create", json!({"name": "Mathe 7b"})).unwrap()["id"].as_str().unwrap().to_string();
+    let other = engine.call("project.create", json!({"name": "Deutsch 7b"})).unwrap()["id"].as_str().unwrap().to_string();
+    // The list was imported for another project: it does not count in Mathe yet.
+    let list = engine.call("privacy.list_add", json!({"name": "7b", "text": "Lea Müller\nJonas Schmidt", "project": other})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!engine.state().has_class_list_for(Some(&pid)) && !engine.state().has_class_list_for(None));
+    // A chat written before, outside every project.
+    engine.call("chat.send", json!({"text": "Eine Frage ohne Namen"})).unwrap();
+    let earlier = engine.state().current.clone().unwrap();
+
+    let r = engine.call("privacy.project_lists", json!({"project": pid, "lists": [list]})).unwrap();
+    assert_eq!(r["protected"], true);
+    let before = posted(&seen).len();
+
+    // A new chat in the project: on without any switch.
+    engine.call("chat.new", json!({"project": pid})).unwrap();
+    assert!(engine.state().protection_on());
+    engine.call("chat.send", json!({"text": "Lea Müller und Jonas Schmidt haben heute gefehlt."})).unwrap();
+    engine.call("chat.send", json!({"text": "Was mache ich mit Lea?"})).unwrap();
+    let s = engine.state();
+    assert_eq!(engine.shown_messages(&s)[1].content, "Lea und Jonas sind dabei.", "the names come back on the device");
+    // The earlier chat, moved into the project: protected from now on, its history too.
+    engine.call("chat.move", json!({"id": earlier, "project": pid})).unwrap();
+    engine.call("chat.open", json!({"id": earlier})).unwrap();
+    assert!(engine.state().protection_on());
+    engine.call("chat.send", json!({"text": "Schreib Jonas Schmidt eine Rückmeldung."})).unwrap();
+    let reqs: Vec<String> = posted(&seen).split_off(before);
+    assert_eq!(reqs.len(), 3);
+    for r in &reqs {
+        for name in ["Lea", "Müller", "Jonas", "Schmidt"] {
+            assert!(!r.contains(name), "„{name}“ reached the backend: {}", r[r.find("\r\n\r\n").unwrap_or(0)..].chars().take(1200).collect::<String>());
+        }
+        assert!(r.contains("[S"), "placeholders go along: {r}");
+    }
+
+    // Outside the project the list does not count: no automatic protection there.
+    engine.call("chat.new", json!({"project": null})).unwrap();
+    assert!(!engine.state().protection_on());
+    // Taking the list off the project ends the automatic protection there.
+    engine.call("privacy.project_lists", json!({"project": pid, "lists": []})).unwrap();
+    assert!(!engine.state().has_class_list_for(Some(&pid)));
+}
+
 fn found(kind: Kind, key: &str, display: &str) -> Found {
     Found { start: 0, end: 0, kind, key: key.into(), display: display.into(), ambiguous: false }
 }
