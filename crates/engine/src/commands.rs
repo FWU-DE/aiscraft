@@ -209,12 +209,15 @@ static COMMANDS: &[CommandSpec] = &[
         "Senden",
         "Chat",
         Some("Enter"),
-        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand). While an answer runs in the open chat, the message waits (`queued: true`) and is answered in the same turn (#142)",
+        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), image_style?: none|photorealistic|cartoon (image chats), files in image chats are input images (PNG, JPEG, WebP; at most 4; only for models that take them), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand). While an answer runs in the open chat, the message waits (`queued: true`) and is answered in the same turn (#142)",
         false,
         |c, p| Box::pin(async move {
             let text = opt_str(&p, "text").unwrap_or_default();
             if let Some(r) = opt_str(&p, "aspect_ratio") {
                 set_aspect(&c, &r)?;
+            }
+            if let Some(st) = opt_str(&p, "image_style") {
+                set_image_style(&c, &st)?;
             }
             // A file is a path, or {path, range} for only some pages, a sheet or some slides.
             let files: Vec<String> =
@@ -313,6 +316,18 @@ static COMMANDS: &[CommandSpec] = &[
         set_aspect(&c, &req_str(&p, "ratio")?)?;
         Ok(json!({}))
     })),
+    cmd!(
+        "chat.set_image_style",
+        "Bildstil wählen",
+        "Chat",
+        None,
+        "style: none|photorealistic|cartoon (nur für Bildmodelle, die Stile anbieten)",
+        false,
+        |c, p| Box::pin(async move {
+            set_image_style(&c, &req_str(&p, "style")?)?;
+            Ok(json!({"style": c.state().selection.image_style}))
+        })
+    ),
     cmd!(
         "chat.save_image",
         "Bild speichern",
@@ -1131,13 +1146,15 @@ async fn chat_new(c: Ctx, p: Value) -> Result<Value> {
         model_id
     };
     let aspect_ratio = state.selection.aspect_ratio.clone();
+    let image_style = state.selection.image_style.clone();
     c.update(|s| {
         s.current = None;
         s.find = None;
         s.citation = None;
         s.messages.clear();
         s.variants.clear();
-        s.selection = Selection { backend_id, model_id, project_id, sources: Default::default(), persona: None, kind, aspect_ratio, temporary: false };
+        s.selection =
+            Selection { backend_id, model_id, project_id, sources: Default::default(), persona: None, kind, aspect_ratio, image_style, temporary: false };
     });
     crate::temporary::discard_closed(&c);
     persist_selection(&c);
@@ -1205,6 +1222,7 @@ pub(crate) async fn chat_open(c: Ctx, p: Value) -> Result<Value> {
             persona: conv.persona.clone(),
             kind: conv.kind,
             aspect_ratio: s.selection.aspect_ratio.clone(),
+            image_style: s.selection.image_style.clone(),
             temporary: conv.temporary,
         };
     });
@@ -1415,6 +1433,18 @@ fn set_aspect(c: &Ctx, ratio: &str) -> Result<()> {
     }
     let r = ratio.to_string();
     c.update(|s| s.selection.aspect_ratio = r);
+    persist_selection(c);
+    Ok(())
+}
+
+/// The style for the next images (#129); `none` (or empty) for no style.
+fn set_image_style(c: &Ctx, style: &str) -> Result<()> {
+    let key = match style.trim() {
+        "" | "none" => String::new(),
+        k if aiscraft_core::IMAGE_STYLES.iter().any(|(s, _, _)| *s == k) => k.to_string(),
+        _ => return Err(Error::invalid("Bildstil muss none, photorealistic oder cartoon sein")),
+    };
+    c.update(|s| s.selection.image_style = key);
     persist_selection(c);
     Ok(())
 }
@@ -1725,6 +1755,7 @@ async fn persona_start(c: Ctx, p: Value) -> Result<Value> {
             persona: Some(info.persona()),
             kind: ConversationKind::Chat,
             aspect_ratio: s.selection.aspect_ratio.clone(),
+            image_style: s.selection.image_style.clone(),
             temporary: false,
         };
     });

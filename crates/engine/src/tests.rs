@@ -813,7 +813,7 @@ fn scripted_ais(engine: &Engine) -> (String, std::sync::Arc<std::sync::Mutex<Vec
                     } else if req.starts_with("GET /_next/static/chunks/editor.js") {
                         ("200 OK", "application/javascript", reference(0x55, "ingestWebContentAction"))
                     } else if req.starts_with("GET /image-generation ") {
-                        ("200 OK", "text/html", page("images", r#"4:{"models":[{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"}}]}"#))
+                        ("200 OK", "text/html", page("images", r#"4:{"models":[{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"},"supportedImageFormats":["jpeg","png","webp"]},{"id":"m-img2","name":"img2","displayName":"Nur-Text-Bildmodell","priceMetadata":{"type":"image"}}]}"#))
                     } else if req.starts_with("GET /_next/static/chunks/images.js") {
                         ("200 OK", "application/javascript", reference(0x44, "generateImageAction"))
                     } else if req.starts_with("GET /avatars/") && req.to_ascii_lowercase().contains("\r\ncookie:") {
@@ -1179,7 +1179,7 @@ fn ais_chat_image_generation() {
     let (engine, posted) = ais_engine();
     let s = engine.state();
     let b = s.backend("ais-chat").unwrap();
-    assert_eq!(b.image_models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m-img"]);
+    assert_eq!(b.image_models.iter().map(|m| (m.id.as_str(), m.vision, m.image_styles)).collect::<Vec<_>>(), [("m-img", true, true), ("m-img2", false, true)]);
     assert!(!b.models.iter().any(|m| m.id == "m-img"), "image models are not text models");
 
     engine.call("chat.new_image", json!({})).unwrap();
@@ -1247,7 +1247,61 @@ fn ais_chat_image_generation() {
     assert!(second.contains(r#""conversationId":"srv-img""#) && second.contains("portrait"), "{second}");
     engine.call("chat.regenerate", json!({})).unwrap();
     assert_eq!(engine.state().messages.len(), 4);
-    assert!(engine.call("chat.send", json!({"text": "x", "files": ["/etc/hostname"]})).is_err(), "no input images yet");
+    let second = posted.lock().unwrap().last().cloned().unwrap();
+    assert!(second.contains(r#""inputFileIds":[]"#) && !second.contains(r#""style""#), "without image or style as before: {second}");
+
+    // #129: an input image (photo or sketch) and a style go into the action.
+    let dir = std::env::temp_dir().join(format!("aiscraft-vorlage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sketch = dir.join("skizze.png");
+    {
+        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+        let pic = Image::from_u8(40, 30, ChannelLayout::Rgb, vec![120; 40 * 30 * 3]).unwrap();
+        std::fs::write(&sketch, craft_image_codecs::encode(&pic, Format::Png, &EncodeOptions::default()).unwrap()).unwrap();
+    }
+    assert!(engine.call("chat.set_image_style", json!({"style": "aquarell"})).is_err());
+    assert_eq!(engine.call("chat.set_image_style", json!({"style": "photorealistic"})).unwrap()["style"], "photorealistic");
+    let uploads = |p: &[String]| p.iter().filter(|r| r.starts_with("POST /api/v1/files")).count();
+    let before = uploads(&posted.lock().unwrap());
+    engine.call("chat.send", json!({"text": "mach daraus ein Comic", "files": [sketch.display().to_string()], "image_style": "cartoon"})).unwrap();
+    let posts = posted.lock().unwrap().clone();
+    assert_eq!(uploads(&posts), before + 1, "the input image was uploaded");
+    let sent = posts.last().unwrap();
+    assert!(sent.contains(r#""inputFileIds":["file-up"]"#), "{sent}");
+    assert!(sent.contains(r#""style":{"displayName":"Cartoon","name":"cartoon","prompt":"Create a cartoon-style image"#), "{sent}");
+    assert_eq!(engine.state().selection.image_style, "cartoon");
+    let user = engine.state().messages.iter().rev().find(|m| m.role == aiscraft_core::Role::User).cloned().unwrap();
+    assert_eq!((user.attachments.len(), user.attachments[0].remote_id.as_deref()), (1, Some("file-up")));
+    // Drawn again: the same input image and style, no new upload.
+    engine.call("chat.regenerate", json!({})).unwrap();
+    let posts = posted.lock().unwrap().clone();
+    assert_eq!(uploads(&posts), before + 1);
+    assert!(posts.last().unwrap().contains(r#""inputFileIds":["file-up"]"#));
+    // No style again: none goes along.
+    engine.call("chat.set_image_style", json!({"style": "none"})).unwrap();
+    engine.call("chat.send", json!({"text": "noch einmal"})).unwrap();
+    let sent = posted.lock().unwrap().last().cloned().unwrap();
+    assert!(!sent.contains(r#""style""#) && sent.contains(r#""inputFileIds":[]"#), "{sent}");
+
+    // Only PNG, JPEG and WebP by their bytes, at most four, nothing is saved or sent before.
+    let n = engine.state().messages.len();
+    let fake = dir.join("falsch.png");
+    std::fs::write(&fake, b"GIF89a nicht wirklich").unwrap();
+    let err = engine.call("chat.send", json!({"text": "x", "files": [fake.display().to_string()]})).unwrap_err();
+    assert!(err.message.contains("PNG-, JPEG- und WebP"), "{}", err.message);
+    assert!(engine.call("chat.send", json!({"text": "x", "files": ["/etc/hostname"]})).is_err());
+    let five = vec![sketch.display().to_string(); 5];
+    assert!(engine.call("chat.send", json!({"text": "x", "files": five})).unwrap_err().message.contains("Höchstens 4"));
+    assert!(engine.call("chat.send", json!({"text": "x", "links": ["https://schule.example/"]})).is_err());
+    assert_eq!(engine.state().messages.len(), n);
+    assert_eq!(uploads(&posted.lock().unwrap()), before + 1);
+    // A model that takes no input images says so.
+    engine.call("chat.new_image", json!({"model": "m-img2"})).unwrap();
+    let err = engine.call("chat.send", json!({"text": "x", "files": [sketch.display().to_string()]})).unwrap_err();
+    assert_eq!(err.kind, aiscraft_core::ErrorKind::Unsupported);
+    assert!(err.message.contains("Nur-Text-Bildmodell nimmt keine Vorlagenbilder an"), "{}", err.message);
+    let _ = std::fs::remove_dir_all(&dir);
+    engine.call("chat.new_image", json!({})).unwrap();
 
     // A refusal from the server is shown on the answer.
     assert!(engine.call("chat.send", json!({"text": "Fehler bitte"})).is_err());

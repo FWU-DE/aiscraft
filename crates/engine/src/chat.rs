@@ -243,21 +243,26 @@ pub(crate) async fn send_full(
     let mut protection = crate::privacy::for_send(&c, &text, &decisions);
     let text = protection.as_ref().map(|(p, _)| p.text.clone()).unwrap_or(text);
     if kind == ConversationKind::Image {
-        if !paths.is_empty() || !links.is_empty() {
-            return Err(Error::unsupported("Vorlagenbilder für die Bilderzeugung kann AIS.ChatCraft noch nicht mitschicken."));
+        if !links.is_empty() {
+            return Err(Error::unsupported("In Bild-Chats gehen keine Links mit. Hänge ein Bild als Vorlage an oder beschreibe es."));
         }
         if text.is_empty() {
             return Err(Error::invalid("Beschreibe, was das Bild zeigen soll"));
         }
+        // Input images (#129) are checked and uploaded before anything is saved.
+        let inputs = input_images(&c, &paths).await?;
+        crate::attach::forget(&c, &paths);
+        let ids: Vec<String> = inputs.iter().filter_map(|a| a.remote_id.clone()).collect();
         let conv = ensure_conversation(&c, &text)?;
         let mut user = plain_message(&conv, Role::User, &text);
+        user.attachments = inputs;
         if let Some((p, _)) = &protection {
             crate::privacy::save_mapping(&c, &conv, &p.mapping)?;
             user.activity.push(protected_step(p.replaced()));
         }
         c.store(|st| st.save_message(&user))?;
         put_message(&c, &conv, &user);
-        return image_answer(c, conv, text).await;
+        return image_answer(c, conv, text, ids).await;
     }
     let caps = backend.capabilities();
     if !force {
@@ -446,9 +451,12 @@ pub(crate) async fn regenerate(c: Ctx) -> Result<Value> {
         return Err(Error::invalid("Die Antwort läuft noch"));
     }
     let image_chat = state.conversation(&conv).is_some_and(|x| x.kind == ConversationKind::Image);
-    let Some(prompt) = state.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.content.clone()) else {
+    let Some(last_user) = state.messages.iter().rev().find(|m| m.role == Role::User) else {
         return Err(Error::invalid("Nichts zum neu Erzeugen"));
     };
+    let prompt = last_user.content.clone();
+    // An image drawn again works from the same input images (#129).
+    let inputs: Vec<String> = last_user.attachments.iter().filter(|a| files::is_image(&a.mime)).filter_map(|a| a.remote_id.clone()).collect();
     // The new answer becomes another version of the first one after the last user message;
     // the old answer (and its tool rounds) stays and can be shown again.
     let mut forked = None;
@@ -460,7 +468,7 @@ pub(crate) async fn regenerate(c: Ctx) -> Result<Value> {
         c.update(|s| s.messages.truncate(pos + 1));
         forked = Some(id);
     }
-    let out = if image_chat { image_answer(c.clone(), conv.clone(), prompt).await } else { generate(c.clone(), conv.clone()).await };
+    let out = if image_chat { image_answer(c.clone(), conv.clone(), prompt, inputs).await } else { generate(c.clone(), conv.clone()).await };
     if out.is_err()
         && let Some(id) = forked
     {
@@ -1400,19 +1408,91 @@ fn image_ext(mime: &str) -> &'static str {
     }
 }
 
-/// Draw an image for `prompt` in an image chat. The answer carries the image as an attachment;
-/// the bytes go to the attachments folder, not into the database.
-async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> {
+/// The selected image model of the open (or next) image chat.
+fn image_model(c: &Ctx) -> Option<aiscraft_core::ModelInfo> {
+    let s = c.state();
+    let (backend, model) = match s.current.as_ref().and_then(|id| s.conversation(id)) {
+        Some(conv) => (conv.backend_id.clone(), conv.model_id.clone()),
+        None => (s.selection.backend_id.clone(), s.selection.model_id.clone()),
+    };
+    s.backend(&backend).and_then(|b| b.image_models.iter().find(|m| m.id == model).cloned())
+}
+
+/// Input images for an image chat (#129): a photo or sketch the model works from. Only for
+/// models that take them, at most `IMAGE_INPUT_LIMIT`, only PNG, JPEG and WebP by their bytes,
+/// within the attachment size caps; prepared like any picture for AIS.chat (no location, scaled),
+/// kept in the attachments folder and uploaded. Returns the attachments with their upload ids.
+async fn input_images(c: &Ctx, paths: &[String]) -> Result<Vec<aiscraft_core::Attachment>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = aiscraft_core::IMAGE_INPUT_LIMIT;
+    if paths.len() > limit {
+        return Err(Error::invalid(format!("Höchstens {limit} Vorlagenbilder pro Bild")));
+    }
+    let model = image_model(c);
+    if !model.as_ref().is_some_and(|m| m.vision) {
+        let name = model.map(|m| m.name).unwrap_or_else(|| "Dieses Bildmodell".into());
+        return Err(Error::unsupported(format!(
+            "{name} nimmt keine Vorlagenbilder an. Wähle ein Bildmodell, das Bilder bearbeiten kann, oder sende nur den Text."
+        )));
+    }
+    let backend = c.backend(&c.state().selection.backend_id)?;
+    if !backend.capabilities().uploads {
+        return Err(Error::unsupported(format!("{} nimmt keine Vorlagenbilder an.", backend.config().name)));
+    }
+    let target = crate::attach::Target::of(backend.config().kind);
+    let mut out = Vec::new();
+    for p in paths {
+        let path = p.clone();
+        let prep = tokio::task::spawn_blocking(move || -> Result<crate::attach::Prepared> {
+            let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("Datei").to_string();
+            let not_image = || Error::invalid(format!("{name}: Als Vorlage gehen nur PNG-, JPEG- und WebP-Bilder."));
+            let mut head = [0u8; 16];
+            let n = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).map_err(|e| Error::invalid(format!("{name}: {e}")))?;
+            let kind = crate::tool_images::sniff(head.get(..n).unwrap_or_default());
+            if !matches!(kind, Some("image/png" | "image/jpeg" | "image/webp")) {
+                return Err(not_image());
+            }
+            let prep = crate::attach::prepare(Path::new(&path), "", target)?;
+            if !files::is_image(&prep.mime) {
+                return Err(not_image());
+            }
+            Ok(prep)
+        })
+        .await
+        .map_err(|e| Error::invalid(format!("Vorbereiten abgebrochen: {e}")))??;
+        let copy = files::keep_copy(&c.0.attachments_dir, Path::new(&prep.name), &prep.bytes)?;
+        let mut a = crate::attach::attachment(&prep, &copy, false);
+        a.remote_id = Some(backend.upload(a.name.clone(), a.mime.clone(), prep.bytes).await?);
+        out.push(a);
+    }
+    Ok(out)
+}
+
+/// Draw an image for `prompt` in an image chat, from the uploaded input images `inputs`, in the
+/// chosen style where the model offers styles (#129). The answer carries the image as an
+/// attachment; the bytes go to the attachments folder, not into the database.
+async fn image_answer(c: Ctx, conv_id: String, prompt: String, inputs: Vec<String>) -> Result<Value> {
     let conv = c.state().conversation(&conv_id).cloned().ok_or_else(|| Error::not_found("Chat nicht gefunden"))?;
     let backend = c.backend(&conv.backend_id)?;
     let aspect = Some(c.state().selection.aspect_ratio.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| "quadratic".into());
+    let styles = c.state().backend(&conv.backend_id).is_some_and(|b| b.image_models.iter().any(|m| m.id == conv.model_id && m.image_styles));
+    let style = Some(c.state().selection.image_style.clone()).filter(|s| styles && !s.is_empty());
     let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(conv_id.clone(), cancel_tx);
     c.update(|s| s.generating.push(conv_id.clone()));
     let mut answer = new_answer(&conv_id, &c.state().model_name(&conv.backend_id, &conv.model_id));
     put_message(&c, &conv_id, &answer);
     sync_variants(&c, &conv_id);
-    let req = aiscraft_core::ImageRequest { prompt, model: conv.model_id.clone(), aspect_ratio: aspect, conversation_id: conv.remote_id.clone() };
+    let req = aiscraft_core::ImageRequest {
+        prompt,
+        model: conv.model_id.clone(),
+        aspect_ratio: aspect,
+        conversation_id: conv.remote_id.clone(),
+        input_file_ids: inputs,
+        style,
+    };
     let result = tokio::select! {
         r = backend.generate_image(req) => r,
         _ = cancel_rx.changed() => Err(Error::cancelled()),
@@ -1424,7 +1504,9 @@ async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> 
             let saved = files::keep_copy(&c.0.attachments_dir, Path::new(&format!("bild.{ext}")), &img.bytes);
             match saved {
                 Ok(path) => {
-                    let n = c.state().messages.iter().filter(|m| m.attachments.iter().any(|a| a.mime.starts_with("image/"))).count() + 1;
+                    let n =
+                        c.state().messages.iter().filter(|m| m.role == Role::Assistant && m.attachments.iter().any(|a| a.mime.starts_with("image/"))).count()
+                            + 1;
                     answer.attachments.push(aiscraft_core::Attachment {
                         name: format!("bild-{n}.{ext}"),
                         mime: img.mime.clone(),

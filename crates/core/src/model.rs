@@ -799,6 +799,10 @@ pub struct ModelInfo {
     /// Token points per answer relative to the default model (AIS.chat, #99): 1.0 costs the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_factor: Option<f64>,
+    /// An image model that takes a style ([`IMAGE_STYLES`], #129). For image models `vision`
+    /// says whether it takes input images (a photo or sketch to work from).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_styles: bool,
 }
 
 impl ModelInfo {
@@ -1059,6 +1063,12 @@ pub struct ImageRequest {
     /// The server's image chat to continue, if there is one already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    /// Uploaded input images to work from (#129): the backend's file ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_file_ids: Vec<String>,
+    /// A key of [`IMAGE_STYLES`] (#129); `None` for no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// A generated image.
@@ -1107,6 +1117,16 @@ impl Sources {
 
 /// The aspect ratios AIS.chat offers for images.
 pub const ASPECT_RATIOS: [(&str, &str); 3] = [("quadratic", "Quadratisch"), ("landscape", "Querformat"), ("portrait", "Hochformat")];
+
+/// The image styles AIS.chat offers (#129): key, label and the prompt AIS.chat adds
+/// (`image-style-provider.tsx`, labels from `messages/de.json`). No style is `None`.
+pub const IMAGE_STYLES: [(&str, &str, &str); 2] = [
+    ("photorealistic", "Fotorealistisch", "Create a photorealistic image with natural lighting and realistic textures"),
+    ("cartoon", "Cartoon", "Create a cartoon-style image with vibrant colors and stylized features"),
+];
+
+/// How many input images AIS.chat takes for one image (`IMAGE_GENERATION_INPUT_LIMIT`).
+pub const IMAGE_INPUT_LIMIT: usize = 4;
 
 /// One piece of a streamed answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

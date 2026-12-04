@@ -1681,9 +1681,23 @@ impl AisCraftApp {
                         self.create_menu_icon(ui);
                     }
                     step(ui, &mut acc, &mut last, start);
-                    if !image_mode
-                        && crate::kit::icon_button(ui, &t, crate::icons::Icon::Clip, "Dateien anhängen (oder hineinziehen)", t.text2, 19.0, 34.0).clicked()
-                        && let Some(files) = rfd::FileDialog::new().pick_files()
+                    // In image chats (#129): the image model, and whether it takes input images
+                    // (a photo or sketch to work from) and offers styles.
+                    let image_model = image_mode
+                        .then(|| {
+                            let sel = &self.state.selection;
+                            self.state.backend(&sel.backend_id).and_then(|b| b.image_models.iter().find(|m| m.id == sel.model_id)).cloned()
+                        })
+                        .flatten();
+                    let takes_inputs = image_model.as_ref().is_some_and(|m| m.vision);
+                    let clip_hint = if image_mode { "Bild als Vorlage anhängen (Foto oder Skizze)" } else { "Dateien anhängen (oder hineinziehen)" };
+                    if (!image_mode || takes_inputs)
+                        && crate::kit::icon_button(ui, &t, crate::icons::Icon::Clip, clip_hint, t.text2, 19.0, 34.0).clicked()
+                        && let Some(files) = if image_mode {
+                            rfd::FileDialog::new().add_filter("Bilder", &["png", "jpg", "jpeg", "webp"]).pick_files()
+                        } else {
+                            rfd::FileDialog::new().pick_files()
+                        }
                     {
                         self.take_files(files);
                     }
@@ -1710,6 +1724,25 @@ impl AisCraftApp {
                                 }
                             }
                         });
+                        if image_model.as_ref().is_some_and(|m| m.image_styles) {
+                            step(ui, &mut acc, &mut last, start);
+                            let cur = self.state.selection.image_style.clone();
+                            let label = aiscraft_core::IMAGE_STYLES.iter().find(|(k, _, _)| *k == cur).map(|(_, l, _)| *l).unwrap_or("Kein Stil");
+                            let r = crate::kit::pill(ui, &t, crate::kit::Pill::Chip, None, label, 13.5, Some(crate::icons::Icon::ChevronDown))
+                                .on_hover_text("Bildstil");
+                            egui::Popup::menu(&r).show(|ui| {
+                                if ui.add(egui::Button::selectable(cur.is_empty(), "Kein Stil")).clicked() {
+                                    self.run("chat.set_image_style", json!({"style": "none"}));
+                                    ui.close();
+                                }
+                                for (k, l, _) in aiscraft_core::IMAGE_STYLES {
+                                    if ui.add(egui::Button::selectable(k == cur, l)).clicked() {
+                                        self.run("chat.set_image_style", json!({"style": k}));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
                     } else {
                         self.sources_menu(ui);
                         step(ui, &mut acc, &mut last, start);

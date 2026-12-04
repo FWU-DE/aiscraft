@@ -16,6 +16,13 @@ der neuen Version in der App („Was ist neu“, auch ohne Internet).
   Verlauf von AIS.chat so.
 - **Modelle mit Anbieter und Denkmodus:** Die Modellwahl zeigt, von wem ein Modell stammt und ob es
   vor der Antwort nachdenkt.
+- **Bilder aus Vorlagen und mit Stil:** In Bild-Chats kannst du ein Foto oder eine Skizze als
+  Vorlage anhängen (bis zu vier) und einen Stil wählen: Fotorealistisch oder Cartoon – wie in
+  AIS.chat.
+- **Gestaltete Arbeitsblätter als PDF:** Arbeitsblatt und Lösungsblatt kommen mit Kopfzeile für
+  Name, Klasse und Datum, echten Ankreuzkästchen, Schreiblinien passend zur Klassenstufe,
+  Wörterkasten, Punktefeldern und Seitenzahlen. Formeln werden gesetzt, Lösungen stehen farbig in
+  den Feldern.
 - **Präsentationen wie in AIS.chat:** Erzeugt AIS.chat eine PowerPoint-Datei, wird sie mit Folien
   und Titeln gespeichert.
 - **AIS.chat-API-Schlüssel:** Mit einem API-Schlüssel von AIS.chat zeigt die Startseite das

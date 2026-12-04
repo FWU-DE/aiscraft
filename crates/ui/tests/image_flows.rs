@@ -65,7 +65,7 @@ fn scripted_ais(engine: &Engine) -> String {
                     let reference = |n: u8, name: &str| format!(r#"(0,a.createServerReference)("{}",a.callServer,void 0,a.findSourceMapURL,"{name}");"#, id(n));
                     let flight = |value: &str| format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{value}\n");
                     let action = req.lines().find_map(|l| l.strip_prefix("next-action: ")).unwrap_or("").to_string();
-                    let models = r#"3:{"usedBudget":1,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}},{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"}}]}"#;
+                    let models = r#"3:{"usedBudget":1,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}},{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"}},{"id":"m-edit","name":"edit","displayName":"Bearbeitungsmodell","priceMetadata":{"type":"image"},"supportedImageFormats":["png","jpeg"]}]}"#;
                     let (ctype, body) = if req.starts_with("GET /api/auth/session") {
                         ("application/json", r#"{"user":{"id":"me","firstName":"Ada","lastName":"Lehrerin"},"expires":"2030-01-01"}"#.to_string())
                     } else if req.starts_with("GET /api/conversations") {
@@ -102,6 +102,41 @@ fn badge_pixel(path: &std::path::Path) -> [u8; 3] {
     let img = image::open(path).unwrap().to_rgb8();
     let (cx, cy, r) = aiscraft_engine::ai_badge::geometry(img.width(), img.height());
     img.get_pixel(cx as u32, (cy - r * 0.85) as u32).0
+}
+
+/// #129: the composer of an image chat offers the styles, and the attach button only where the
+/// image model takes input images.
+#[test]
+fn image_composer_offers_styles_and_input_images_only_where_the_model_takes_them() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let base = scripted_ais(&engine);
+    engine.call("backend.update", json!({"id": "ais-chat", "base_url": base})).unwrap();
+    engine.call("backend.login", json!({"id": "ais-chat", "secret": "demo"})).unwrap();
+    engine.call("chat.new_image", json!({"model": "m-img"})).unwrap();
+
+    let e = engine.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, None, OmarchyTheme::none()));
+    h.run_steps(4);
+    for close in ["Später", "Fertig"] {
+        if let Some(b) = h.query_by_label(close) {
+            b.click();
+            h.run_steps(4);
+        }
+    }
+    common::step_until(&mut h, "the style chip", |h| h.query_by_label("Kein Stil").is_some());
+    assert!(h.query_by_label("Bild als Vorlage anhängen (Foto oder Skizze)").is_none(), "this model takes no input images");
+    h.get_by_label("Kein Stil").click();
+    h.run_steps(4);
+    h.get_by_label("Cartoon").click();
+    common::step_until(&mut h, "the style is chosen", |_| engine.state().selection.image_style == "cartoon");
+    assert_eq!(engine.state().selection.image_style, "cartoon");
+
+    engine.call("chat.new_image", json!({"model": "m-edit"})).unwrap();
+    common::step_until(&mut h, "the attach button", |h| h.query_by_label("Bild als Vorlage anhängen (Foto oder Skizze)").is_some());
+    assert!(h.query_by_label("Cartoon").is_some(), "the style stays chosen");
 }
 
 #[test]

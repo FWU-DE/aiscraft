@@ -777,6 +777,29 @@ fn action_stream(resp: Response) -> EventStream {
     .boxed()
 }
 
+/// The argument of `generateImageAction` (#129): input images as uploaded file ids, the style as
+/// AIS.chat's own style object (`{name, displayName, prompt}`), none of both when not chosen.
+fn image_payload(req: &ImageRequest, aspect: &str) -> Result<Value> {
+    if req.input_file_ids.len() > aiscraft_core::IMAGE_INPUT_LIMIT {
+        return Err(Error::invalid(format!("Höchstens {} Vorlagenbilder pro Bild", aiscraft_core::IMAGE_INPUT_LIMIT)));
+    }
+    if req.input_file_ids.iter().any(|id| id.is_empty() || id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+        return Err(Error::invalid("Ungültige Datei-ID eines Vorlagenbilds"));
+    }
+    let mut arg = json!({"prompt": req.prompt.trim(), "modelId": req.model, "options": {"aspectRatio": aspect}, "inputFileIds": req.input_file_ids});
+    if let Some(o) = arg.as_object_mut() {
+        if let Some(id) = &req.conversation_id {
+            o.insert("conversationId".into(), json!(id));
+        }
+        if let Some(key) = &req.style {
+            let (name, label, prompt) =
+                aiscraft_core::IMAGE_STYLES.iter().find(|(k, _, _)| *k == key.as_str()).ok_or_else(|| Error::invalid(format!("Unbekannter Bildstil {key}")))?;
+            o.insert("style".into(), json!({"name": name, "displayName": label, "prompt": prompt}));
+        }
+    }
+    Ok(arg)
+}
+
 impl Backend for AisChat {
     fn config(&self) -> &BackendConfig {
         &self.config
@@ -846,6 +869,7 @@ impl Backend for AisChat {
                     vendor: m.vendor,
                     reasoning: m.reasoning,
                     cost_factor: scrape::cost_factor(m.completion_price, default_price),
+                    image_styles: false,
                 })
                 .collect();
             if models.is_empty() {
@@ -1065,6 +1089,8 @@ impl Backend for AisChat {
             Ok(scrape::page_models(&scrape::rsc_payload(&html))
                 .into_iter()
                 .filter(|m| m.kind == "image")
+                // `vision` (from `supportedImageFormats`): the model takes input images. AIS.chat
+                // offers its styles for every image model (#129).
                 .map(|m| ModelInfo {
                     id: m.id,
                     name: m.display_name,
@@ -1074,6 +1100,7 @@ impl Backend for AisChat {
                     vendor: m.vendor,
                     reasoning: m.reasoning,
                     cost_factor: None,
+                    image_styles: true,
                 })
                 .collect())
         })
@@ -1085,10 +1112,7 @@ impl Backend for AisChat {
                 return Err(Error::invalid("Beschreibe, was das Bild zeigen soll"));
             }
             let aspect = if aiscraft_core::ASPECT_RATIOS.iter().any(|(k, _)| *k == req.aspect_ratio) { req.aspect_ratio.as_str() } else { "quadratic" };
-            let mut arg = json!({"prompt": req.prompt.trim(), "modelId": req.model, "options": {"aspectRatio": aspect}, "inputFileIds": []});
-            if let (Some(id), Some(o)) = (&req.conversation_id, arg.as_object_mut()) {
-                o.insert("conversationId".into(), json!(id));
-            }
+            let arg = image_payload(&req, aspect)?;
             let v = server_result(self.call_action("generateImageAction", &self.pages_for("generateImageAction"), &[arg]).await?)?;
             let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
             let url = s("imageUrl").filter(|u| !u.is_empty()).ok_or_else(|| Error::protocol("AIS.chat hat kein Bild geliefert"))?;
@@ -1571,11 +1595,13 @@ mod tests {
                         // Shape of 2026-11-24: `defaultImageModel` repeats the model with
                         // back-references and sorts before `models`.
                         let payload = concat!(
-                            r#"1f:[["$","$L3e","k",{"models":[{"id":"img-1","name":"gpt-image-1.5","displayName":"GPT-Image-1.5","priceMetadata":{"type":"image"},"isDeleted":false},{"id":"txt-1","name":"gpt-5","displayName":"GPT-5","priceMetadata":{"type":"text"}}],"#,
-                            r#""defaultImageModel":{"id":"img-1","name":"gpt-image-1.5","displayName":"GPT-Image-1.5","priceMetadata":"$1f:0:props:models:0:priceMetadata"}}]]"#,
+                            r#"1f:[["$","$L3e","k",{"models":[{"id":"img-1","name":"gpt-image-1.5","displayName":"GPT-Image-1.5","priceMetadata":{"type":"image"},"supportedImageFormats":["jpg","jpeg","png"],"isDeleted":false},{"id":"img-2","name":"flux","displayName":"Flux","priceMetadata":{"type":"image"}},{"id":"txt-1","name":"gpt-5","displayName":"GPT-5","priceMetadata":{"type":"text"}}],"#,
+                            r#""defaultImageModel":{"id":"img-1","name":"gpt-image-1.5","displayName":"GPT-Image-1.5","priceMetadata":"$1f:0:props:models:0:priceMetadata","supportedImageFormats":"$1f:0:props:models:0:supportedImageFormats"}}]]"#,
                             "\n"
                         );
-                        ("text/html", format!("<script>self.__next_f.push([1,{}])</script>", serde_json::to_string(payload).unwrap()))
+                        ("text/html", format!("<script>self.__next_f.push([1,{}])</script>", serde_json::to_string(payload).unwrap()) + &chunk("images"))
+                    } else if req.starts_with("GET /_next/static/chunks/images.js") {
+                        ("application/javascript", reference(0x4c, "generateImageAction"))
                     } else if req.starts_with("GET /_next/static/chunks/assistants.js") {
                         ("application/javascript", reference(0x11, "getAssistantsByFilterAction") + &reference(0x33, "setFavoriteAction"))
                     } else if req.starts_with("GET /_next/static/chunks/characters.js") {
@@ -1605,6 +1631,13 @@ mod tests {
                             ("text/x-component", flight(r#"{"success":true,"value":null}"#))
                         } else if action == id(0x5e) {
                             ("text/x-component", flight(r#"{"success":true,"value":null}"#))
+                        } else if action == id(0x4c) {
+                            (
+                                "text/x-component",
+                                flight(
+                                    r#"{"success":true,"value":{"imageUrl":"data:image/png;base64,iVBORw==","conversationId":"img-conv","assistantMessageId":"am1"}}"#,
+                                ),
+                            )
                         } else if action == id(0x7f) {
                             (
                                 "text/x-component",
@@ -1743,7 +1776,11 @@ mod tests {
         let base = scripted_ais(posted.clone()).await;
         let backend = crate::build(ais_config(base), Some("tok".into()), std::sync::Arc::new(|_, _| {})).unwrap();
         let models = backend.image_models().await.unwrap();
-        assert_eq!(models.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("img-1", "GPT-Image-1.5")]);
+        assert_eq!(
+            models.iter().map(|m| (m.id.as_str(), m.name.as_str(), m.vision, m.image_styles)).collect::<Vec<_>>(),
+            [("img-1", "GPT-Image-1.5", true, true), ("img-2", "Flux", false, true)],
+            "input images where the payload lists image formats (also as a back-reference); styles for every image model"
+        );
         backend.set_favorite(PersonaKind::LearningScenario, "0a1b-2c".into(), true).await.unwrap();
         assert_eq!(posted.lock().unwrap().len(), 1);
         assert!(backend.set_favorite(PersonaKind::Assistant, "../x".into(), true).await.is_err());
@@ -1760,6 +1797,46 @@ mod tests {
         assert!(last.ends_with(r#"[{"conversationId":"conv-9","name":"Elternabend"}]"#), "{last}");
         assert!(backend.rename_conversation("../x".into(), "a".into()).await.is_err());
         assert_eq!(posted.lock().unwrap().len(), 3);
+    }
+
+    /// #129: input images and a style go into `generateImageAction`; without them the request
+    /// stays as before (`inputFileIds: []`, no style).
+    #[tokio::test]
+    async fn image_generation_sends_input_images_and_style() {
+        let posted = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let base = scripted_ais(posted.clone()).await;
+        let backend = crate::build(ais_config(base), Some("tok".into()), std::sync::Arc::new(|_, _| {})).unwrap();
+        let req = |files: Vec<&str>, style: Option<&str>| ImageRequest {
+            prompt: " mach daraus ein Aquarell ".into(),
+            model: "img-1".into(),
+            aspect_ratio: "portrait".into(),
+            conversation_id: None,
+            input_file_ids: files.into_iter().map(str::to_string).collect(),
+            style: style.map(str::to_string),
+        };
+        let out = backend.generate_image(req(vec!["file_up1"], Some("cartoon"))).await.unwrap();
+        assert_eq!((out.mime.as_str(), out.conversation_id.as_deref()), ("image/png", Some("img-conv")));
+        let body = posted.lock().unwrap().last().cloned().unwrap();
+        let arg = body.rsplit("\r\n\r\n").next().unwrap();
+        let v: Value = serde_json::from_str(arg).unwrap();
+        assert_eq!(v[0]["inputFileIds"], json!(["file_up1"]), "{body}");
+        assert_eq!(
+            v[0]["style"],
+            json!({"name": "cartoon", "displayName": "Cartoon", "prompt": "Create a cartoon-style image with vibrant colors and stylized features"})
+        );
+        assert_eq!((v[0]["prompt"].as_str(), v[0]["options"]["aspectRatio"].as_str()), (Some("mach daraus ein Aquarell"), Some("portrait")));
+
+        backend.generate_image(req(vec![], None)).await.unwrap();
+        let body = posted.lock().unwrap().last().cloned().unwrap();
+        let v: Value = serde_json::from_str(body.rsplit("\r\n\r\n").next().unwrap()).unwrap();
+        assert_eq!(v[0], json!({"prompt": "mach daraus ein Aquarell", "modelId": "img-1", "options": {"aspectRatio": "portrait"}, "inputFileIds": []}));
+
+        // Hostile input is refused before asking the server.
+        let n = posted.lock().unwrap().len();
+        assert!(backend.generate_image(req(vec!["../x"], None)).await.is_err());
+        assert!(backend.generate_image(req(vec!["a", "b", "c", "d", "e"], None)).await.is_err());
+        assert!(backend.generate_image(req(vec![], Some("aquarell"))).await.is_err());
+        assert_eq!(posted.lock().unwrap().len(), n);
     }
 
     #[tokio::test]

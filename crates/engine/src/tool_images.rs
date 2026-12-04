@@ -48,7 +48,7 @@ impl ToolImage {
 }
 
 /// The type of a picture by its first bytes; `None` for anything else (SVG, text, executables).
-fn sniff(b: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']) {
         Some("image/png")
     } else if b.starts_with(&[0xff, 0xd8, 0xff]) {

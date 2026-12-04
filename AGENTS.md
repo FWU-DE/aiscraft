@@ -141,13 +141,16 @@ What to check, in this order (paths in `FWU-DE/ais-chat`):
 
 Adopted since: assistants, characters, learning scenarios (lists via `get…ByFilterAction`, chats
 via `sendChatMessageAction` with the id; `aischat.rs` `personas`), image generation
-(`generateImageAction`, `generate_image`), links on messages (`ingestWebContentAction` where the
+(`generateImageAction`, `generate_image`; with input images uploaded through `/api/v1/files` as
+`inputFileIds` where the model lists `supportedImageFormats`, and the styles of
+`image-style-provider.tsx` as AIS.chat's style object, `IMAGE_STYLES`, `chat.set_image_style`,
+#129), links on messages (`ingestWebContentAction` where the
 action is reachable, `check_link`) and `create_plot` diagrams (```` ```jsxgraph-json ```` blocks,
 drawn by `ui/src/plot.rs`).
 
 **Features AIS.chat has that AIS.ChatCraft does not (yet)** — check whether to adopt them:
 creating and editing assistants, characters and scenarios, custom chats (`(chat-bot)/custom`),
-image styles and input images, sharing with learners, top-up, new server-side tools in
+sharing with learners, top-up, new server-side tools in
 `src/app/api/chat/tools/`. Open an issue per
 feature worth adopting (label `ais-chat-parity`), with the AIS.chat paths and the user-visible goal.
 

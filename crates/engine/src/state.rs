@@ -404,6 +404,9 @@ pub struct Selection {
     /// Aspect ratio for the next image (`quadratic`, `landscape`, `portrait`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub aspect_ratio: String,
+    /// Style for the next image (#129): a key of `aiscraft_core::IMAGE_STYLES`, empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_style: String,
     /// The next new chat is temporary (#34): not kept, not searched, no memory notes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary: bool,
