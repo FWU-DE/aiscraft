@@ -626,3 +626,43 @@ fn real_model_keeps_names_on_the_device() {
     }
     assert!(out["outgoing"].as_str().unwrap_or(&sent).contains("Frau"), "{out}");
 }
+
+/// #163: a tool result over the Claude CLI's tool bridge goes to Anthropic past the chat loop:
+/// it passes „Namen schützen“ there, with the chat's placeholders, and they read back.
+#[test]
+fn bridge_results_are_protected_too() {
+    let Some((engine, _, _, echo)) = crate::trust_tests::setup(|_| crate::trust_tests::text("Gern.")) else { return };
+    engine.call("privacy.list_add", json!({"name": "7b", "text": "Lea Müller\nSchmidt, Jonas"})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": echo, "arguments": {"text": "Lea Müller fehlte, Jonas Schmidt auch. Mail: lea.mueller@example.org"}}});
+    let reply = engine.block_on(crate::bridge::handle(engine.ctx(), &conv, &call)).unwrap();
+    let out = reply["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(!out.contains("Müller") && !out.contains("Jonas") && !out.contains("Schmidt") && !out.contains("example.org"), "{out}");
+    assert!(out.contains("[S1] [N1]") && out.contains("[E-Mail 1]"), "{out}");
+    // The placeholders belong to the chat and read back.
+    assert!(reveal(engine.ctx(), &conv, &out).contains("Lea Müller fehlte"), "{out}");
+    // Without protection for the chat the result goes as it is.
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("privacy.list_remove", json!({"id": engine.state().privacy.lists[0].id.clone()})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let other = engine.state().current.clone().unwrap();
+    let reply = engine.block_on(crate::bridge::handle(engine.ctx(), &other, &call)).unwrap();
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("Lea Müller"));
+}
+
+#[test]
+fn merged_mappings_keep_both_sides() {
+    let e = |p: &str, o: &str, k: &str| MapEntry { placeholder: p.into(), original: o.into(), kind: Kind::Email, key: k.into() };
+    let stored = Mapping { entries: vec![e("[E-Mail 1]", "a@x.de", "a@x.de"), e("[E-Mail 2]", "b@x.de", "b@x.de")], ..Default::default() };
+    let mine = Mapping {
+        entries: vec![e("[E-Mail 1]", "a@x.de", "a@x.de"), e("[E-Mail 2]", "c@x.de", "c@x.de"), e("[E-Mail 3]", "d@x.de", "d@x.de")],
+        noted: true,
+        ..Default::default()
+    };
+    let m = stored.merged(&mine);
+    let pairs: Vec<(&str, &str)> = m.entries.iter().map(|x| (x.placeholder.as_str(), x.original.as_str())).collect();
+    assert_eq!(pairs, [("[E-Mail 1]", "a@x.de"), ("[E-Mail 2]", "b@x.de"), ("[E-Mail 3]", "d@x.de")], "a taken placeholder is not reused");
+    assert!(m.noted);
+}

@@ -5,7 +5,7 @@
 //! model's context window after the request so far and a reserve for the answer, never less than
 //! a floor (the model has to see something) and never more than the old fixed cap.
 
-use aiscraft_core::{BackendKind, ChatRequest};
+use aiscraft_core::{BackendKind, ChatRequest, ToolSpec};
 
 use crate::Ctx;
 
@@ -87,9 +87,156 @@ pub(crate) fn per_result(window: u64, used: usize, results: usize) -> usize {
     (room / results.max(1)).clamp(MIN_RESULT_CHARS, MAX_RESULT_CHARS)
 }
 
+/// Characters of a tool list as the model counts them.
+pub(crate) fn tools_chars(tools: &[ToolSpec]) -> usize {
+    tools.iter().map(|t| t.name.chars().count() + t.description.chars().count() + t.input_schema.to_string().chars().count()).sum()
+}
+
+/// The share of the context a cut tool list may take: half of what is left after the
+/// reserve for the answer, so the request and tool results keep their room (#167).
+pub(crate) fn tools_budget(window: u64) -> usize {
+    room_chars(window) / 2
+}
+
+/// Characters the request may take before the reserve for the reply.
+fn room_chars(window: u64) -> usize {
+    let tokens = usize::try_from(window.saturating_sub(reserve(window))).unwrap_or(usize::MAX);
+    tokens.saturating_mul(CHARS_PER_TOKEN)
+}
+
+/// Most characters of a tool's description in a short list.
+const SHORT_DESCRIPTION: usize = 120;
+
+/// A smaller tool list for a small context (#167; LobeHub and LibreChat load tools only when
+/// needed). The built-in list alone is about 15 000 characters, more than a 4k model takes.
+/// The tools whose words the request uses most are kept whole as long as they fit, then with
+/// the description cut to its first sentence and without the descriptions inside the
+/// parameters; the tools the request does not use only that short, in the list's order, as long
+/// as the budget lasts. A large context keeps the whole list unchanged.
+pub(crate) fn fit_tools(tools: &mut Vec<ToolSpec>, window: u64, request: &str) {
+    // A list that leaves a sixth of the room for the conversation goes as it is (the built-in
+    // list does so from 8k tokens on); a longer one is cut to half the room.
+    let chars = tools_chars(tools);
+    if chars.saturating_mul(6) <= room_chars(window).saturating_mul(5) {
+        return;
+    }
+    let budget = tools_budget(window);
+    // Words of the request, cut to their first five letters so „Seiten“ finds „Webseite“.
+    let words: Vec<String> =
+        request.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(|w| w.to_lowercase().chars().take(5).collect()).collect();
+    let score = |t: &ToolSpec| {
+        let hay = format!("{} {}", t.name.replace('_', " "), t.description).to_lowercase();
+        words.iter().filter(|w| hay.contains(w.as_str())).count()
+    };
+    let scores: Vec<usize> = tools.iter().map(score).collect();
+    // The tools the request needs most come first and stay whole while they fit, then short;
+    // the ones it does not need are short from the start. In the list's order otherwise.
+    let mut order: Vec<(usize, usize)> = scores.iter().copied().enumerate().collect();
+    order.sort_by_key(|b| std::cmp::Reverse(b.1));
+    let mut chosen: Vec<Option<ToolSpec>> = vec![None; tools.len()];
+    let mut used = 0usize;
+    for (i, score) in order {
+        let Some(t) = tools.get(i) else { continue };
+        let mut short = t.clone();
+        shorten(&mut short);
+        let candidates = if score > 0 { vec![t.clone(), short] } else { vec![short] };
+        for cand in candidates {
+            let size = tools_chars(std::slice::from_ref(&cand));
+            if used + size <= budget {
+                used += size;
+                if let Some(slot) = chosen.get_mut(i) {
+                    *slot = Some(cand);
+                }
+                break;
+            }
+        }
+    }
+    *tools = chosen.into_iter().flatten().collect();
+}
+
+fn shorten(t: &mut ToolSpec) {
+    t.description = short_description(&t.description);
+    strip_descriptions(&mut t.input_schema, 0);
+}
+
+fn short_description(d: &str) -> String {
+    let first = d.split_inclusive(['.', '!', '?']).next().unwrap_or(d).trim();
+    let mut out: String = first.chars().take(SHORT_DESCRIPTION).collect();
+    if first.chars().count() > SHORT_DESCRIPTION {
+        out.push('…');
+    }
+    out
+}
+
+fn strip_descriptions(v: &mut serde_json::Value, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    match v {
+        serde_json::Value::Object(o) => {
+            if depth > 0 {
+                o.remove("description");
+            }
+            o.remove("examples");
+            for x in o.values_mut() {
+                strip_descriptions(x, depth + 1);
+            }
+        }
+        serde_json::Value::Array(a) => {
+            for x in a.iter_mut() {
+                strip_descriptions(x, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #167: a 4k model gets a list that leaves room; the tools the request names come first;
+    /// a large model keeps the whole list.
+    #[test]
+    fn small_contexts_get_a_short_tool_list() {
+        let tool = |name: &str, desc: &str| ToolSpec {
+            name: name.into(),
+            description: format!("{desc}. {}", "Weitere Erklärung. ".repeat(40)),
+            input_schema: serde_json::json!({"type": "object", "properties": {"x": {"type": "string", "description": "lang ".repeat(60)}}}),
+        };
+        let all: Vec<ToolSpec> = (0..60)
+            .map(|i| tool(&format!("werkzeug_{i}"), "Macht etwas"))
+            .chain([tool("kalender_eintragen", "Trägt einen Termin in den Kalender ein")])
+            .collect();
+        let mut big = all.clone();
+        fit_tools(&mut big, 200_000, "Trag den Termin in den Kalender ein");
+        assert_eq!(big, all, "a large context keeps everything");
+        let mut small = all.clone();
+        fit_tools(&mut small, 4_096, "Trag den Termin in den Kalender ein");
+        assert!(tools_chars(&small) <= tools_budget(4_096), "{} > {}", tools_chars(&small), tools_budget(4_096));
+        assert!(small.iter().any(|t| t.name == "kalender_eintragen"), "the tool the request needs is kept");
+        assert!(small.len() < all.len());
+        let others: Vec<&ToolSpec> = small.iter().filter(|t| t.name != "kalender_eintragen").collect();
+        assert!(!others.is_empty());
+        assert!(others.iter().all(|t| t.description.chars().count() <= SHORT_DESCRIPTION + 1));
+        assert!(others.iter().all(|t| !t.input_schema.to_string().contains("lang lang")));
+        // When the needed tools alone are too much, they get short too.
+        let mut tiny = all.clone();
+        fit_tools(&mut tiny, 1_024, "Trag den Termin in den Kalender ein");
+        assert!(tools_chars(&tiny) <= tools_budget(1_024));
+        assert!(tiny.iter().all(|t| t.description.chars().count() <= SHORT_DESCRIPTION + 1));
+        // Shortening alone can be enough: then every tool stays.
+        let few: Vec<ToolSpec> = all.iter().take(3).cloned().collect();
+        let mut short = few.clone();
+        fit_tools(&mut short, 4_096, "");
+        assert_eq!(short.len(), 3);
+        // The tool the request needs keeps its whole description while the others make room.
+        let mut some: Vec<ToolSpec> = all.iter().take(4).cloned().collect();
+        some.push(all.last().cloned().unwrap());
+        fit_tools(&mut some, 4_096, "Trag den Termin in den Kalender ein");
+        assert_eq!(some.len(), 5);
+        assert!(some.last().unwrap().description.contains("Weitere Erklärung. Weitere"), "{:?}", some.last());
+    }
 
     #[test]
     fn the_room_has_a_floor_and_a_ceiling() {

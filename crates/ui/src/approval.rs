@@ -30,15 +30,27 @@ pub(crate) enum Answer {
     /// Yes; with the changed values when the owner edited them (#145).
     Allow(Option<serde_json::Map<String, Value>>),
     Deny,
+    /// „Werte ändern“ opened (`true`) or the changes discarded (`false`): the question's wait
+    /// rests while the owner edits (#169). Not an answer.
+    Editing(bool),
 }
 
 impl Answer {
+    /// The command these params go to.
+    pub(crate) fn command(&self) -> &'static str {
+        match self {
+            Answer::Editing(_) => "tool.editing",
+            _ => "tool.answer",
+        }
+    }
+
     /// The params of `tool.answer`.
     pub(crate) fn params(&self, id: &str) -> Value {
         match self {
             Answer::Allow(Some(edits)) => json!({"id": id, "allow": true, "edits": edits}),
             Answer::Allow(None) => json!({"id": id, "allow": true}),
             Answer::Deny => json!({"id": id, "allow": false}),
+            Answer::Editing(open) => json!({"id": id, "open": open}),
         }
     }
 }
@@ -156,7 +168,7 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
             }
             if let Some(d) = drafts.as_mut() {
                 ui.add_space(4.0);
-                ui.label(small_muted(t, "Ändere die Werte; erlaubt wird genau deine Fassung."));
+                ui.label(small_muted(t, "Ändere die Werte; erlaubt wird genau deine Fassung. Die Frage wartet, solange du änderst."));
                 edit_fields(ui, t, a, d);
             }
             egui::CollapsingHeader::new(small_muted(t, "Alle Angaben")).id_salt(("approval-args", &a.id)).default_open(a.highlights.is_empty()).show(
@@ -196,6 +208,10 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
     // The draft stays until the card goes: a change the engine refuses can be corrected.
     if start {
         drafts = Some(start_drafts(a));
+        answer = answer.or(Some(Answer::Editing(true)));
+    }
+    if discard {
+        answer = answer.or(Some(Answer::Editing(false)));
     }
     match drafts {
         Some(d) if !discard => ui.data_mut(|m| {

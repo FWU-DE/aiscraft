@@ -790,6 +790,48 @@ pub struct ModelInfo {
     /// How many input tokens the model accepts, when the backend says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Who makes the model (AIS.chat `vendor`: openai, anthropic, google, mistral, …), #99.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// The model thinks before it answers (AIS.chat `reasoning`), #99.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning: bool,
+    /// Token points per answer relative to the default model (AIS.chat, #99): 1.0 costs the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_factor: Option<f64>,
+}
+
+impl ModelInfo {
+    /// The maker as people know it („OpenAI“, „Anthropic“, …); unknown vendors as they come.
+    pub fn vendor_label(&self) -> Option<String> {
+        let v = self.vendor.as_deref()?.trim();
+        let known = match v.to_ascii_lowercase().as_str() {
+            "openai" => "OpenAI",
+            "anthropic" => "Anthropic",
+            "google" => "Google",
+            "meta" => "Meta",
+            "mistral" => "Mistral",
+            "alibabacloud" => "Alibaba Cloud",
+            "microsoft" => "Microsoft",
+            "baai" => "BAAI",
+            "bfl" => "Black Forest Labs",
+            "" => return None,
+            _ => return Some(v.to_string()),
+        };
+        Some(known.to_string())
+    }
+
+    /// What the model picker shows next to the name: maker and thinking mode (#99).
+    pub fn details(&self) -> String {
+        let mut parts: Vec<String> = self.vendor_label().into_iter().collect();
+        if self.reasoning {
+            parts.push("Denkmodus".into());
+        }
+        if let Some(f) = self.cost_factor.filter(|f| f.is_finite() && *f > 0.0) {
+            parts.push(format!("{}× Punkte", format!("{f:.1}").trim_end_matches(".0").replace('.', ",")));
+        }
+        parts.join(" · ")
+    }
 }
 
 /// Assumed context window when neither the service nor the model name tells (most current models
@@ -865,11 +907,18 @@ pub struct ServerTool {
     pub enabled: bool,
 }
 
-/// How much of a backend's allowance is used (AIS.chat token points).
+/// How much of a backend's allowance is used (AIS.chat token points; with `cents` the monthly
+/// budget of an AIS.chat API key in euro cents, #127).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Quota {
     pub used: f64,
     pub max: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cents: bool,
+    /// Only the share is known: `used` and `max` are percent (AIS.chat's token volume since its
+    /// #1789, which no longer sends the points themselves).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub percent: bool,
 }
 
 impl Quota {
@@ -1111,6 +1160,20 @@ pub fn title_from(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #99: maker and thinking mode next to the model's name.
+    #[test]
+    fn model_details_name_maker_and_thinking() {
+        let m = |vendor: Option<&str>, reasoning| ModelInfo { vendor: vendor.map(str::to_string), reasoning, ..Default::default() };
+        assert_eq!(m(Some("anthropic"), true).details(), "Anthropic · Denkmodus");
+        assert_eq!(m(Some("alibabacloud"), false).details(), "Alibaba Cloud");
+        assert_eq!(m(Some("neu-ki"), false).details(), "neu-ki");
+        assert_eq!(m(None, true).details(), "Denkmodus");
+        assert_eq!(m(Some("  "), false).details(), "");
+        let costly = ModelInfo { vendor: Some("openai".into()), cost_factor: Some(2.5), ..Default::default() };
+        assert_eq!(costly.details(), "OpenAI · 2,5× Punkte");
+        assert_eq!(ModelInfo { cost_factor: Some(1.0), ..Default::default() }.details(), "1× Punkte");
+    }
 
     #[test]
     fn title_is_first_nonempty_line_capped() {

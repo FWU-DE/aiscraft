@@ -367,9 +367,19 @@ fn info(r: &Release) -> UpdateInfo {
 /// (`aischatcraft-<version>-<os>-<arch>.<ext>`, see packaging/): on Windows the MSI, else the
 /// portable zip; on macOS the DMG; on Linux the AppImage, else deb, rpm, Flatpak or tarball.
 /// craft-update only keeps assets whose link is the repository's own release download.
+/// The portable Windows copy (`portable.txt` beside the program, #170) gets the portable zip
+/// first: on school computers it often runs without the right to install an MSI.
 fn platform_asset(r: &Release) -> Option<String> {
     let platform = craft_update::Platform::current()?;
-    craft_update::pick_asset(r, &[ASSET_STEM], platform, platform.download_kinds()).map(|(a, _)| a.url.clone())
+    let portable = std::env::current_exe().ok().is_some_and(|exe| crate::portable_data_dir(&exe).is_some());
+    asset_for(r, platform, portable)
+}
+
+fn asset_for(r: &Release, platform: craft_update::Platform, portable: bool) -> Option<String> {
+    use craft_update::PackageKind;
+    let kinds: &[PackageKind] =
+        if portable && platform.os == craft_update::Os::Windows { &[PackageKind::PortableZip, PackageKind::Msi] } else { platform.download_kinds() };
+    craft_update::pick_asset(r, &[ASSET_STEM], platform, kinds).map(|(a, _)| a.url.clone())
 }
 
 /// Check now. `background`: only when switched on and an hour after the last check, and errors
@@ -830,6 +840,14 @@ mod unit {
             "aischatcraft-0.2.0-windows-x64.msi",
             "SHA256SUMS.txt",
         ]);
+        // The portable Windows copy gets the portable zip, the installed one the MSI (#170).
+        let windows = craft_update::Platform { os: craft_update::Os::Windows, arch: craft_update::Arch::X64 };
+        assert!(asset_for(&all, windows, true).unwrap_or_default().ends_with("aischatcraft-0.2.0-windows-x64-portable.zip"));
+        assert!(asset_for(&all, windows, false).unwrap_or_default().ends_with("aischatcraft-0.2.0-windows-x64.msi"));
+        let msi_only = release(&["aischatcraft-0.2.0-windows-x64.msi"]);
+        assert!(asset_for(&msi_only, windows, true).unwrap_or_default().ends_with(".msi"), "without a zip the MSI still");
+        let linux = craft_update::Platform { os: craft_update::Os::Linux, arch: craft_update::Arch::X64 };
+        assert!(asset_for(&all, linux, true).unwrap_or_default().ends_with("linux-x86_64.AppImage"), "portable.txt only matters on Windows");
         let found = platform_asset(&all).unwrap_or_default();
         if cfg!(windows) {
             assert!(found.ends_with("windows-x64.msi"), "{found}");

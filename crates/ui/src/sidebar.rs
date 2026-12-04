@@ -671,7 +671,11 @@ impl AisCraftApp {
                     t.accent
                 },
             );
-            resp.on_hover_text(format!("{:.0} von {:.0} Token-Punkten verbraucht (aus AIS.chat, nach jeder Antwort aktualisiert)", q.used, q.max));
+            resp.on_hover_text(if q.percent {
+                format!("{:.0} % der Token-Punkte verbraucht (aus AIS.chat, nach jeder Antwort aktualisiert)", q.used)
+            } else {
+                format!("{:.0} von {:.0} Token-Punkten verbraucht (aus AIS.chat, nach jeder Antwort aktualisiert)", q.used, q.max)
+            });
         }
     }
 

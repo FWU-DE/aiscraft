@@ -180,6 +180,28 @@ fn wake_running(dir: &Path, quick: Option<&Value>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Connections the single-instance channel serves at once (#166).
+const MAX_WAKE_CONNECTIONS: usize = 4;
+/// How long the channel waits for a line before it closes the connection (#166).
+const WAKE_READ_TIME: Duration = Duration::from_secs(2);
+
+/// One of the channel's connections; dropping it frees the place.
+struct Slot(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Slot {
+    fn take(open: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Option<Slot> {
+        use std::sync::atomic::Ordering;
+        open.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_WAKE_CONNECTIONS).then_some(n + 1)).ok()?;
+        Some(Slot(open.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 impl Instance {
     /// Listen on a free local port for a second start: `app.open` shows the window,
     /// `chat.quick_ask` takes a quick entry. The port and a fresh token are in `instance`
@@ -191,10 +213,18 @@ impl Instance {
         let private = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
         private.atomic_write(&self.dir.join("instance"), format!("{port} {token}").as_bytes())?;
         std::thread::Builder::new().name("aiscraft-instanz".into()).spawn(move || {
+            let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             for stream in listener.incoming().flatten() {
+                // A local process cannot use up threads and memory (#166): a few connections at
+                // once, each with a short read time; more are closed at once.
+                let Some(slot) = Slot::take(&open) else { continue };
+                if stream.set_read_timeout(Some(WAKE_READ_TIME)).is_err() {
+                    continue;
+                }
                 let Ok(read) = stream.try_clone() else { continue };
                 let (engine, ui, waker, token) = (engine.clone(), ui.clone(), waker.clone(), token.clone());
                 let _ = std::thread::Builder::new().name("aiscraft-instanz-conn".into()).spawn(move || {
+                    let _slot = slot;
                     craft_control_protocol::serve_lines(read, stream, &token, MAX_WAKE_LINE, |method, params| {
                         Some(match method.as_str() {
                             "app.open" => {
@@ -367,6 +397,44 @@ mod tests {
         drop(first);
         assert!(claim(Some(&dir), None).unwrap().is_some(), "after the first copy ended, a start takes over");
         assert!(claim(None, None).unwrap().is_none(), "no data folder: no lock");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #166: silent connections cannot pile up. A few are served at once, more are closed at
+    /// once, and a connection that sends nothing is closed after the read time; then a start
+    /// gets through again.
+    #[test]
+    fn the_wake_channel_limits_connections_and_read_time() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("aiscraft-instance-{}", uuid::Uuid::new_v4()));
+        let first = claim(Some(&dir), None).unwrap().expect("the first copy holds the lock");
+        let engine = Engine::open(aiscraft_engine::Options { data_dir: None, secrets: None }).unwrap();
+        let (tx, rx) = mpsc::channel::<UiRequest>();
+        first.listen(engine, tx, Waker::default()).unwrap();
+        let text = std::fs::read_to_string(dir.join("instance")).unwrap();
+        let port: u16 = text.split_once(' ').unwrap().0.parse().unwrap();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let silent: Vec<std::net::TcpStream> = (0..MAX_WAKE_CONNECTIONS).map(|_| std::net::TcpStream::connect(addr).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        // One more is closed at once: reading gives the end, not a wait.
+        let mut extra = std::net::TcpStream::connect(addr).unwrap();
+        extra.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut buf = [0u8; 8];
+        let closed = |r: std::io::Result<usize>| match r {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        };
+        assert!(closed(extra.read(&mut buf)), "a connection over the limit is closed");
+        assert!(rx.try_recv().is_err());
+        // The silent ones are closed after the read time.
+        for mut s in silent {
+            s.set_read_timeout(Some(WAKE_READ_TIME + Duration::from_secs(3))).unwrap();
+            assert!(closed(s.read(&mut buf)), "a silent connection is closed after the read time");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(claim(Some(&dir), None).is_err(), "a start gets through again");
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(UiRequest::Open)));
+        drop(first);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

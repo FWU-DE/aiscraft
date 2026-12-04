@@ -836,7 +836,7 @@ fn scripted_ais(engine: &Engine) -> (String, std::sync::Arc<std::sync::Mutex<Vec
                     } else if req.starts_with("GET / ") {
                         ("200 OK", "text/html", page("app", r#"3:{"usedBudget":10,"maxBudget":100,"models":[{"id":"m-uuid","name":"gpt","displayName":"GPT","priceMetadata":{"type":"text"}},{"id":"m-other","name":"other","displayName":"Anderes","priceMetadata":{"type":"text"}}]}"#))
                     } else if req.starts_with("GET /_next/static/chunks/app.js") {
-                        ("200 OK", "application/javascript", reference(0x7f, "sendChatMessageAction") + &reference(0x5d, "deleteConversationAction"))
+                        ("200 OK", "application/javascript", reference(0x7f, "sendChatMessageAction") + &reference(0x5d, "deleteConversationAction") + &reference(0x5e, "updateConversationTitleAction"))
                     } else if req.starts_with("GET /_next/static/chunks/assistants.js") {
                         ("200 OK", "application/javascript", reference(0x11, "getAssistantsByFilterAction") + &reference(0x66, "setFavoriteAction"))
                     } else if req.starts_with("GET /_next/static/chunks/characters.js") {
@@ -871,6 +871,13 @@ fn scripted_ais(engine: &Engine) -> (String, std::sync::Arc<std::sync::Mutex<Vec
                                 flight(r#"{"success":false,"error":{"name":"ForbiddenError","message":"Kein Zugriff"}}"#)
                             } else {
                                 flight(r#"{"success":true}"#)
+                            }
+                        } else if action == id(0x5e) {
+                            // updateConversationTitleAction({conversationId, name}) (#130).
+                            if req.contains("geschuetzt") {
+                                flight(r#"{"success":false,"error":{"name":"ForbiddenError","message":"Kein Zugriff"}}"#)
+                            } else {
+                                flight(r#"{"success":true,"value":null}"#)
                             }
                         } else if action == id(0x5d) {
                             // deleteConversationAction({conversationId}) (#77).
@@ -1244,7 +1251,7 @@ fn ais_chat_image_generation() {
 
     // A refusal from the server is shown on the answer.
     assert!(engine.call("chat.send", json!({"text": "Fehler bitte"})).is_err());
-    assert!(engine.state().messages.last().unwrap().error.as_deref().unwrap_or("").contains("Kontingent"));
+    assert!(engine.state().messages.last().unwrap().error.as_deref().unwrap_or("").contains("Token-Punkte"));
 
     // Text models stay out of image chats and the other way round.
     assert!(engine.call("chat.select_model", json!({"backend": "ais-chat", "model": "m-uuid"})).is_err());
@@ -1321,6 +1328,7 @@ fn every_command_has_a_functional_test() {
         include_str!("background_tests.rs"),
         include_str!("update_tests.rs"),
         include_str!("cards_tests.rs"),
+        include_str!("approval_edit_tests.rs"),
         include_str!("chat_import.rs")
     )
     // A Windows checkout may mix CRLF and LF files; the end of the hunt is found by "\n}\n".
@@ -2364,6 +2372,13 @@ fn tool_results_fit_the_context_room_left() {
         assert!(t.contains("Fotosynthese") && t.ends_with("… (gekürzt)\n</untrusted_tool_result>"), "{}", &t[t.len().saturating_sub(200)..]);
     }
     assert!(tools[1].chars().count() < tools[0].chars().count(), "the second page gets what the first left");
+
+    // #167: a 4k model gets a shorter tool list, so the requests fit its context too.
+    let (bodies, tools) = run(4_096);
+    assert_eq!(tools.len(), 2, "the page reader stays in the list: the request asks to read");
+    for b in &bodies {
+        assert!(b.chars().count() <= 4_096 * 4, "request of {} characters for a context of 4096 tokens", b.chars().count());
+    }
 
     // A large model gets the page (up to the page reader's own limit).
     let (_, tools) = run(200_000);

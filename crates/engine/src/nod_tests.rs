@@ -492,6 +492,8 @@ fn retry_only_when_nothing_ran_and_the_cause_may_pass() {
             if up2.load(Ordering::SeqCst) { Reply::Text("Jetzt klappt es") } else { Reply::Status(503, r#"{"error":{"message":"Server überlastet"}}"#) }
         } else if body.contains("Zu lang") {
             Reply::Status(400, r#"{"error":{"message":"Die Nachricht ist zu lang"}}"#)
+        } else if body.contains("Kein Guthaben") {
+            Reply::Status(402, r#"{"error":{"message":"Budget erschöpft"}}"#)
         } else if body.contains("Fotosynthese") {
             if body.contains(r#""role":"tool""#) {
                 Reply::Status(503, r#"{"error":{"message":"Server überlastet"}}"#)
@@ -535,6 +537,16 @@ fn retry_only_when_nothing_ran_and_the_cause_may_pass() {
     let before = seen.lock().unwrap().len();
     assert!(engine.call("chat.retry", json!({})).is_err());
     assert_eq!(seen.lock().unwrap().len(), before, "no request for a refused retry");
+
+    // The quota used up (#168): no retry (it fails until the quota is refilled), and the
+    // message says so.
+    engine.call("chat.new", json!({})).unwrap();
+    assert!(engine.call("chat.send", json!({"text": "Kein Guthaben"})).is_err());
+    let used = last(&engine);
+    assert!(!used.retry, "a used-up quota is not offered again");
+    let err = used.error.unwrap();
+    assert!(err.contains("Budget erschöpft") && err.contains("aufgebraucht"), "{err}");
+    assert!(engine.call("chat.retry", json!({})).is_err());
 
     // After a tool step: never offered, also when the server failed only afterwards.
     engine.call("chat.new", json!({})).unwrap();

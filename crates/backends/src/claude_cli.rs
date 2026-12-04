@@ -380,6 +380,8 @@ impl Backend for ClaudeCli {
                     description: Some(d.to_string()),
                     vision: true,
                     context_window: Some(1_000_000),
+                    vendor: Some("anthropic".into()),
+                    ..Default::default()
                 })
                 .collect())
         })

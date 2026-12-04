@@ -99,6 +99,11 @@ pub trait Backend: Send + Sync {
     fn delete_conversation(&self, _id: String) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(Error::unsupported("Dieser Dienst hat keinen eigenen Verlauf zum Löschen")) })
     }
+    /// Rename a conversation in the service's own history (#130; AIS.chat
+    /// `updateConversationTitleAction`).
+    fn rename_conversation(&self, _id: String, _title: String) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err(Error::unsupported("Dieser Dienst hat keinen eigenen Verlauf zum Umbenennen")) })
+    }
     /// Models that draw images instead of writing text.
     fn image_models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>>> {
         Box::pin(async { Ok(Vec::new()) })

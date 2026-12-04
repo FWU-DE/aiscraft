@@ -385,7 +385,7 @@ impl Vertex {
 }
 
 fn model_info(c: &ModelCheck) -> ModelInfo {
-    ModelInfo { id: c.id.clone(), name: c.name.clone(), description: None, vision: true, context_window: None }
+    ModelInfo { id: c.id.clone(), name: c.name.clone(), description: None, vision: true, ..Default::default() }
 }
 
 impl Backend for Vertex {

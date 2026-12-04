@@ -91,6 +91,8 @@ aiscraft-collab-server = { path = "../../apps/aiscraft-collab-server" }
 # from a local server (#125). Release builds (`cargo build -p aiscraft`) never build
 # dev-dependencies, so the shipped app keeps GitHub-only links and HTTPS.
 craft-update = { workspace = true, features = ["local-mirror"] }
+# Paused time for the approval wait (#169): 15 minutes pass in a test without waiting.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

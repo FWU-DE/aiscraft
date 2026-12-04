@@ -271,8 +271,9 @@ static COMMANDS: &[CommandSpec] = &[
         if title.is_empty() {
             return Err(Error::invalid("Titel darf nicht leer sein"));
         }
-        edit_conversation(&c, &req_str(&p, "id")?, |conv| conv.title = title)?;
-        Ok(json!({}))
+        let id = req_str(&p, "id")?;
+        edit_conversation(&c, &id, |conv| conv.title = title.clone())?;
+        rename_in_ais_chat(&c, &id, &title).await
     })),
     cmd!("chat.pin", "Chat anheften", "Chat", None, "id: string, pinned: bool", false, |c, p| Box::pin(async move {
         let pinned = p.get("pinned").and_then(Value::as_bool).unwrap_or(true);
@@ -713,6 +714,15 @@ static COMMANDS: &[CommandSpec] = &[
         |c, p| Box::pin(crate::tools::answer(c, p))
     ),
     cmd!(
+        "tool.editing",
+        "Werte einer Freigabe ändern (Wartezeit anhalten)",
+        "Konnektoren",
+        None,
+        "id: string, open: bool (true: „Werte ändern“ ist offen, die Frage verfällt nicht; false: Änderungen verworfen, die Wartezeit läuft weiter)",
+        false,
+        |c, p| Box::pin(crate::tools::editing(c, p))
+    ),
+    cmd!(
         "trust.rule_add",
         "Eigene Regel für die Vertrauensprüfung",
         "Konnektoren",
@@ -1019,6 +1029,38 @@ async fn models_check(c: Ctx, p: Value) -> Result<Value> {
     let usable = checks.iter().filter(|m| m.usable).count();
     c.notice(NoticeLevel::Info, format!("{}: {usable} von {} Modellen nutzbar", backend.config().name, checks.len()));
     Ok(json!({"usable": usable, "models": checks}))
+}
+
+/// #130: a chat with AIS.chat gets the new title in AIS.chat's history too. The title here
+/// changes in any case; when AIS.chat cannot be asked (action not found, no session) the result
+/// says so in `hint`. With „Namen schützen“ the title goes out with the chat's placeholders.
+async fn rename_in_ais_chat(c: &Ctx, id: &str, title: &str) -> Result<Value> {
+    let state = c.state();
+    let Some(conv) = state.conversation(id).cloned() else { return Ok(json!({})) };
+    if conv.temporary || state.backend(&conv.backend_id).is_none_or(|b| b.config.kind != BackendKind::AisChat) {
+        return Ok(json!({"ais_chat": false}));
+    }
+    let remote = conv.remote_id.clone().unwrap_or_else(|| conv.id.clone());
+    let title = match crate::privacy::Guard::for_conversation(c, &conv) {
+        Some(mut g) => {
+            let out = g.text(title);
+            g.finish(c);
+            out
+        }
+        None => title.to_string(),
+    };
+    let asked = match c.backend(&conv.backend_id) {
+        Ok(b) => b.rename_conversation(remote, title).await,
+        Err(e) => Err(e),
+    };
+    Ok(match asked {
+        Ok(()) => json!({"ais_chat": true}),
+        Err(e) => {
+            let hint = format!("Nur hier umbenannt, in AIS.chat bleibt der alte Titel: {}", e.message);
+            c.notice(crate::NoticeLevel::Info, hint.clone());
+            json!({"ais_chat": false, "hint": hint})
+        }
+    })
 }
 
 pub(crate) fn edit_conversation(c: &Ctx, id: &str, f: impl FnOnce(&mut Conversation)) -> Result<()> {

@@ -91,6 +91,31 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// This mapping with the entries of `mine` it lacks. A placeholder already standing for
+    /// something else is not taken over (it stays unrevealed rather than revealing the wrong name).
+    pub(crate) fn merged(&self, mine: &Mapping) -> Mapping {
+        let mut out = self.clone();
+        for p in &mine.persons {
+            if !out.persons.contains(p) {
+                out.persons.push(p.clone());
+            }
+        }
+        for e in &mine.entries {
+            let known = out.entries.iter().any(|x| x.key == e.key && x.kind == e.kind);
+            let taken = out.entries.iter().any(|x| x.placeholder == e.placeholder);
+            if !known && !taken {
+                out.entries.push(e.clone());
+            }
+        }
+        for m in &mine.manual {
+            if !out.manual.iter().any(|x| x.eq_ignore_ascii_case(m)) {
+                out.manual.push(m.clone());
+            }
+        }
+        out.noted |= mine.noted;
+        out
+    }
+
     fn known(&self) -> Vec<Known> {
         self.entries.iter().map(|e| Known { kind: e.kind, key: e.key.clone(), display: e.original.clone() }).collect()
     }
@@ -588,10 +613,13 @@ impl Guard {
         )
     }
 
-    /// Keep new placeholders for the chat.
+    /// Keep new placeholders for the chat. Another guard of the same chat may have saved
+    /// placeholders meanwhile (a tool result over the Claude CLI's tool bridge while the answer
+    /// runs, #163): those stay, and this guard's new ones join them.
     pub fn finish(&self, c: &Ctx) {
         if (self.mapping.entries.len(), self.mapping.noted) != self.before {
-            let _ = save_mapping(c, &self.conv, &self.mapping);
+            let merged = mapping(c, &self.conv).merged(&self.mapping);
+            let _ = save_mapping(c, &self.conv, &merged);
         }
     }
 }

@@ -3,6 +3,32 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## Unveröffentlicht
+
+- **AIS.chat bleibt nutzbar:** AIS.chat hat Ende November seine Server-Schnittstelle umgestellt.
+  AIS.ChatCraft versteht die neue Form (und die alte), auch Fehlermeldungen mitten in einer
+  Antwort.
+- **Token-Punkte in Prozent:** AIS.chat zeigt die Token-Punkte jetzt als verbleibenden Anteil;
+  AIS.ChatCraft auch. Sie werden zum Monatsanfang aufgefüllt. Sind sie aufgebraucht, sagt
+  AIS.ChatCraft das deutlich, statt zum erneuten Versuch zu raten, und springt auf ein
+  Ersatzmodell, wenn du eins eingestellt hast.
+- **Chats umbenennen auch in AIS.chat:** Benennst du einen AIS.chat-Chat um, heißt er auch im
+  Verlauf von AIS.chat so.
+- **Modelle mit Anbieter und Denkmodus:** Die Modellwahl zeigt, von wem ein Modell stammt und ob es
+  vor der Antwort nachdenkt.
+- **Präsentationen wie in AIS.chat:** Erzeugt AIS.chat eine PowerPoint-Datei, wird sie mit Folien
+  und Titeln gespeichert.
+- **AIS.chat-API-Schlüssel:** Mit einem API-Schlüssel von AIS.chat zeigt die Startseite das
+  restliche Guthaben in Euro; Werkzeugschritte gehen dort als Text mit.
+- **Kleine Modelle mit vielen Werkzeugen:** Bei sehr kleinem Kontext (z. B. 4096 Tokens) schickt
+  AIS.ChatCraft eine kürzere Werkzeugliste mit den Werkzeugen, die deine Anfrage braucht.
+- **Freigaben warten, solange du änderst:** Die Frage läuft nicht ab, während du in einer
+  Freigabe-Karte Werte anpasst. Auch geänderte Werte müssen deine eigenen Verbote einhalten.
+- **„Namen schützen“ auch über die Claude-Anmeldung:** Ergebnisse von Konnektoren gehen auch beim
+  Claude-Abo mit Platzhaltern statt Namen hinaus.
+- **Portable Windows-Fassung:** Die Aktualisierung lädt wieder die portable ZIP-Datei statt des
+  Installationspakets.
+
 ## 0.5.0 (2026-11-30)
 
 - **Weiterschreiben, während eine Antwort läuft:** Du kannst schon die nächste Nachricht

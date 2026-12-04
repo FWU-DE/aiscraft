@@ -2,10 +2,10 @@
   "ais-chat": {
     "repo": "FWU-DE/ais-chat",
     "license": "AGPL-3.0",
-    "compared": "674c6be3fd5f",
-    "date": "2026-11-25",
-    "notes": "Adopted: assistants, characters, learning scenarios (overview tabs, sorting, filters, favourites), image generation, links on messages, create_plot diagrams, generated documents, deleting chats in the history. Not yet: creating and editing assistants/characters/scenarios, custom chats, image styles and input images, sharing with learners, top-up, new server-side tools.",
-    "issues": []
+    "compared": "29b00a5",
+    "date": "2026-12-04",
+    "notes": "Adopted: assistants, characters, learning scenarios (overview tabs, sorting, filters, favourites), image generation, links on messages, create_plot diagrams, generated documents, deleting chats in the history. 2026-12-04 (57 commits since 674c6be3fd5f): server action results wrapped as {success, value|error} (#1764) and error events in the stream (#1766), new error names (GenerationTimeoutError, ProviderRateLimitExceededError, EmptyResponseError), token points as percent left via getTokenVolumeAction (#1789, renewed at the start of the month), web search depends on the server's key, list_models and mundo_search in the free chat, PPTX from Markdown (#1804), renaming chats (updateConversationTitleAction, #130), vendor and reasoning on models (#99), the AIS.chat API (/v1/usage, plain chat completions, #127). Not yet: creating and editing assistants/characters/scenarios, custom chats, image styles and input images (#129), sharing with learners and the official sharing flow (#131), the default voice setting (updateUserSettingsAction, #130 second half), top-up.",
+    "issues": [99, 127, 128, 129, 130, 131, 136]
   },
   "nod": {
     "repo": "n8n-io/nod",

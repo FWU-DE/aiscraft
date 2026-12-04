@@ -253,11 +253,20 @@ impl AisCraftApp {
                     BackendStatus::Ready { .. } => {
                         for m in &b.models {
                             let active = sel.backend_id == b.config.id && sel.model_id == m.id && sel.kind == aiscraft_core::ConversationKind::Chat;
-                            let r = ui.add(egui::Button::selectable(active, &m.name));
-                            let r = match &m.description {
-                                Some(d) => r.on_hover_text(d),
-                                None => r,
-                            };
+                            let details = m.details();
+                            let text = if details.is_empty() { m.name.clone() } else { format!("{}  ·  {details}", m.name) };
+                            let r = ui.add(egui::Button::selectable(active, text));
+                            let mut hover: Vec<String> = m.description.iter().cloned().collect();
+                            if let Some(v) = m.vendor_label() {
+                                hover.push(format!("Anbieter: {v}"));
+                            }
+                            if m.reasoning {
+                                hover.push("Denkmodus: denkt vor der Antwort nach (dauert länger, kostet mehr)".into());
+                            }
+                            if let Some(f) = m.cost_factor {
+                                hover.push(format!("Kosten: {}-mal so viele Token-Punkte wie das Standardmodell", format!("{f:.1}").replace('.', ",")));
+                            }
+                            let r = if hover.is_empty() { r } else { r.on_hover_text(hover.join("\n")) };
                             if r.clicked() {
                                 app.run("chat.select_model", json!({"backend": b.config.id, "model": m.id}));
                                 ui.close();
@@ -1333,7 +1342,7 @@ impl AisCraftApp {
         let Some(conv) = self.state.current.clone() else { return };
         for a in self.state.approvals.iter().filter(|a| a.conversation_id == conv).cloned().collect::<Vec<_>>() {
             if let Some(answer) = crate::approval::card(ui, &t, &a) {
-                self.run("tool.answer", answer.params(&a.id));
+                self.run(answer.command(), answer.params(&a.id));
             }
             ui.add_space(8.0);
         }

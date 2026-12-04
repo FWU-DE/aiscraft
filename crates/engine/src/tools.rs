@@ -22,6 +22,9 @@ use crate::{Approval, ConnectorTool, ConnectorView, Ctx, NoticeLevel, TrustVerdi
 const SECRET_KEY: &str = "connectors";
 use crate::room::MAX_RESULT_CHARS;
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// However long the owner edits, a question ends after this (#169): a card left open while
+/// editing does not keep the answer waiting forever.
+const APPROVAL_MAX_WAIT: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Default)]
 pub(crate) struct ToolRuntime {
@@ -46,6 +49,8 @@ pub(crate) struct ToolRuntime {
 struct Waiter {
     tx: tokio::sync::oneshot::Sender<Reply>,
     schema: Value,
+    /// The owner has „Werte ändern“ open: the wait rests (#169).
+    editing: tokio::sync::watch::Sender<bool>,
 }
 
 /// The owner's answer: yes or no, with a yes perhaps changed arguments (#145).
@@ -375,25 +380,46 @@ fn wrap_untrusted(tool: &str, text: &str) -> String {
 }
 
 /// A tool result cut to at most `max` characters (#143), for the room left in the model's
-/// context. A marked result stays marked: only its content is cut, with „… (gekürzt)“.
+/// context. A marked result stays marked: only its content is cut, with „… (gekürzt)“. The
+/// marked block may stand anywhere in the text (#165): a note before it (a changed approval,
+/// #145) or after it (connector pictures, #144) is kept whole and the block keeps its end.
 pub(crate) fn fit(text: String, max: usize) -> String {
     if text.chars().count() <= max {
         return text;
     }
-    let marked = text.starts_with("<untrusted_tool_result") && text.ends_with(UNTRUSTED_END);
-    let (Some((head, rest)), true) = (text.split_once('\n'), marked) else {
+    let open = text.find("<untrusted_tool_result");
+    let close = text.rfind(UNTRUSTED_END);
+    let parts = match (open, close) {
+        (Some(o), Some(cl)) if o < cl => {
+            let end = cl.saturating_add(UNTRUSTED_END.len());
+            match (text.get(..o), text.get(o..cl), text.get(end..)) {
+                (Some(before), Some(block), Some(after)) => Some((before, block, after)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some((before, block, after)) = parts else {
+        return clip(&text, max.saturating_sub(CUT_NOTE.chars().count()));
+    };
+    let Some((head, rest)) = block.split_once('\n') else {
         return clip(&text, max.saturating_sub(CUT_NOTE.chars().count()));
     };
     let (pre, body) = match rest.strip_prefix(UNTRUSTED_PREAMBLE) {
         Some(b) => (UNTRUSTED_PREAMBLE, b),
         None => ("", rest),
     };
-    let body = body.strip_suffix(UNTRUSTED_END).unwrap_or(body);
     let body = body.strip_suffix(CUT_NOTE).unwrap_or(body);
-    let frame = head.chars().count() + 1 + pre.chars().count() + UNTRUSTED_END.chars().count() + CUT_NOTE.chars().count();
+    let frame = before.chars().count()
+        + after.chars().count()
+        + head.chars().count()
+        + 1
+        + pre.chars().count()
+        + UNTRUSTED_END.chars().count()
+        + CUT_NOTE.chars().count();
     let mut cut: String = body.chars().take(max.saturating_sub(frame)).collect();
     cut.push_str(CUT_NOTE);
-    format!("{head}\n{pre}{cut}{UNTRUSTED_END}")
+    format!("{before}{head}\n{pre}{cut}{UNTRUSTED_END}{after}")
 }
 
 /// `<tag`, `</tag` and `< / TAG` in any case become `‹…`, so text cannot open or close the tag.
@@ -509,10 +535,13 @@ pub(crate) async fn run_step(c: &Ctx, conv: &str, calls: &[ToolCall], ev: &crate
                     None => execute(c, conv, Ready { why: crate::action_log::Why::Approved, ..*ready }, claim).await,
                     // Changed on the card (#145): exactly the changed arguments run, once.
                     Some(e) => match with_edit(c, conv, *ready, &e) {
-                        Ok(r) => {
-                            let (text, err, label) = execute(c, conv, r, claim).await;
-                            (format!("{}\n{text}", e.note), err, label)
-                        }
+                        Ok(r) => match edit_forbidden(c, conv, &r, ev).await {
+                            Some(why) => logged(c, conv, &call, (why, true, "denied")),
+                            None => {
+                                let (text, err, label) = execute(c, conv, r, claim).await;
+                                (format!("{}\n{text}", e.note), err, label)
+                            }
+                        },
                         Err(why) => logged(c, conv, &call, (format!("Nicht ausgeführt: {why}"), true, "error")),
                     },
                 }
@@ -942,6 +971,24 @@ fn with_edit(c: &Ctx, conv: &str, r: Ready, e: &crate::approval_edit::Edited) ->
     })
 }
 
+/// The values the owner changed on the card face the owner's prohibitions just as the model's
+/// did (#164, rule #22: a prohibition wins also against a request that covers the action).
+/// `Some` is the refusal for the model. When a prohibition applies but the check gives no
+/// verdict, the changed call does not run either: a prohibition must not fall silent.
+async fn edit_forbidden(c: &Ctx, conv: &str, r: &Ready, ev: &crate::trust::Evidence) -> Option<String> {
+    let rules = crate::trust::rules_for(&c.state().settings.trust_rules, &r.conn.id);
+    if !rules.iter().any(|x| x.kind == crate::RuleKind::Forbid) {
+        return None;
+    }
+    let shown = crate::privacy::reveal_value(c, conv, &r.call.arguments);
+    match crate::trust::check(c, &r.conn.name, &r.tool, &shown, ev, &rules, r.window.as_deref()).await {
+        Some(t) => t.forbidden.map(|rule| {
+            format!("Abgelehnt: Die geänderte Fassung verstößt gegen die Regel der Person „{rule}“ und wurde nicht ausgeführt. Nicht erneut versuchen; sag der Person, dass ihre Regel das verbietet.")
+        }),
+        None => Some("Nicht ausgeführt: Die geänderte Fassung ließ sich nicht gegen die Verbote der Person prüfen. Sag der Person, dass sie es noch einmal versuchen kann.".into()),
+    }
+}
+
 /// Ask the owner and wait for the answer (or the timeout, which counts as no).
 /// Returns the approval's id on a yes, with the arguments when the owner changed them (#145).
 /// `window` is the program's content a computer-use step works on (#97), shown on the card.
@@ -958,7 +1005,8 @@ async fn ask(
 ) -> Option<(String, Option<crate::approval_edit::Edited>)> {
     let id = new_id();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Waiter { tx, schema: tool.input_schema.clone() });
+    let (editing, edit_rx) = tokio::sync::watch::channel(false);
+    c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Waiter { tx, schema: tool.input_schema.clone(), editing });
     let approval = Approval {
         id: id.clone(),
         conversation_id: conv.to_string(),
@@ -973,10 +1021,52 @@ async fn ask(
         editable: crate::approval_edit::editable(&conn.id, args, &tool.input_schema),
     };
     c.update(|s| s.approvals.push(approval));
-    let answer = tokio::time::timeout(APPROVAL_TIMEOUT, rx).await.ok().and_then(Result::ok).unwrap_or(Reply { allow: false, edited: None });
+    let answer = wait_for_answer(rx, edit_rx, APPROVAL_TIMEOUT, APPROVAL_MAX_WAIT).await.unwrap_or(Reply { allow: false, edited: None });
     c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     c.update(|s| s.approvals.retain(|a| a.id != id));
     answer.allow.then_some((id, answer.edited))
+}
+
+/// Wait for the owner's answer. `timeout` counts only while the owner is not editing the
+/// values (#169); `max` ends the wait in any case. `None`: no answer in time.
+async fn wait_for_answer(
+    mut rx: tokio::sync::oneshot::Receiver<Reply>,
+    mut editing: tokio::sync::watch::Receiver<bool>,
+    timeout: Duration,
+    max: Duration,
+) -> Option<Reply> {
+    let hard = tokio::time::sleep(max);
+    tokio::pin!(hard);
+    let mut left = timeout;
+    let mut watching = true;
+    loop {
+        let paused = watching && *editing.borrow_and_update();
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            r = &mut rx => return r.ok(),
+            () = &mut hard => return None,
+            () = tokio::time::sleep(left), if !paused => return None,
+            changed = editing.changed(), if watching => {
+                if changed.is_err() {
+                    watching = false;
+                }
+                if !paused {
+                    left = left.saturating_sub(started.elapsed());
+                }
+            }
+        }
+    }
+}
+
+/// `tool.editing`: the owner opened „Werte ändern“ on a card (`open: true`) or discarded the
+/// changes (`false`). While open, the question does not run out (#169).
+pub(crate) async fn editing(c: Ctx, p: Value) -> Result<Value> {
+    let id = req_str(&p, "id")?;
+    let open = p.get("open").and_then(Value::as_bool).ok_or_else(|| Error::invalid("open (ja/nein) fehlt"))?;
+    let waiters = c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner);
+    let w = waiters.get(&id).ok_or_else(|| Error::not_found("Diese Frage ist nicht mehr offen"))?;
+    w.editing.send_replace(open);
+    Ok(json!({"open": open}))
 }
 
 /// After a restart, actions that were still running may have run: they become uncertain, the
@@ -1602,5 +1692,70 @@ mod tests {
         let p = fit("y".repeat(5_000), 1_000);
         assert!(p.chars().count() <= 1_000 && p.ends_with("(gekürzt)"));
         assert!(fit(w, 0).ends_with("</untrusted_tool_result>"), "never loses its end");
+    }
+
+    /// #165: a note before the block (changed approval, #145) and notes after it (connector
+    /// pictures, #144) survive the cut, and the block keeps its closing tag.
+    #[test]
+    fn fitting_keeps_the_mark_with_notes_around_it() {
+        let w = wrap_untrusted("mcp", &"ö".repeat(MAX_RESULT_CHARS + 10));
+        let before = "Die Person hat die Werte geändert: an = x@schule.de";
+        let text = crate::tool_images::with_notes(format!("{before}\n{w}"), &["[Bild vom Konnektor, dieses Modell kann keine Bilder sehen]".to_string()]);
+        assert!(!text.ends_with(UNTRUSTED_END), "the note stands behind the block");
+        let f = fit(text, 2_000);
+        assert!(f.chars().count() <= 2_000, "{}", f.chars().count());
+        assert!(f.starts_with(before), "{f}");
+        assert!(f.contains("\n<untrusted_tool_result tool=\"mcp\">\n"));
+        assert!(f.contains("ö\n… (gekürzt)\n</untrusted_tool_result>"), "the block is closed");
+        assert!(f.ends_with("Bilder sehen]"), "{f}");
+        assert_eq!(f.matches("</untrusted_tool_result>").count(), 1);
+        assert!(f.matches('ö').count() > 1_700, "uses the room it has");
+    }
+
+    /// #169: the question's wait rests while „Werte ändern“ is open and goes on where it
+    /// stopped when the changes are discarded; the hard limit ends it in any case.
+    #[test]
+    fn the_approval_wait_rests_while_the_owner_edits() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+        rt.block_on(async {
+            let min = |m: u64| Duration::from_secs(m * 60);
+            // Not editing: no answer after the timeout.
+            let (_tx, rx) = tokio::sync::oneshot::channel::<Reply>();
+            let (_e, erx) = tokio::sync::watch::channel(false);
+            let start = tokio::time::Instant::now();
+            assert!(wait_for_answer(rx, erx, min(15), min(240)).await.is_none());
+            assert_eq!(start.elapsed().as_secs() / 60, 15);
+
+            // Editing from minute 10 to minute 70: the answer at minute 74 still counts.
+            let (tx, rx) = tokio::sync::oneshot::channel::<Reply>();
+            let (e, erx) = tokio::sync::watch::channel(false);
+            let wait = tokio::spawn(wait_for_answer(rx, erx, min(15), min(240)));
+            tokio::time::sleep(min(10)).await;
+            e.send_replace(true);
+            tokio::time::sleep(min(60)).await;
+            e.send_replace(false);
+            tokio::time::sleep(min(4)).await;
+            let _ = tx.send(Reply { allow: true, edited: None });
+            assert!(wait.await.unwrap().is_some_and(|r| r.allow), "the edit time does not count");
+
+            // After the edit the remaining minutes run out (10 + 5 = 15 without editing).
+            let (_tx, rx) = tokio::sync::oneshot::channel::<Reply>();
+            let (e, erx) = tokio::sync::watch::channel(false);
+            let start = tokio::time::Instant::now();
+            let wait = tokio::spawn(wait_for_answer(rx, erx, min(15), min(240)));
+            tokio::time::sleep(min(10)).await;
+            e.send_replace(true);
+            tokio::time::sleep(min(30)).await;
+            e.send_replace(false);
+            assert!(wait.await.unwrap().is_none());
+            assert_eq!(start.elapsed().as_secs() / 60, 45);
+
+            // A card left open in editing ends at the hard limit.
+            let (_tx, rx) = tokio::sync::oneshot::channel::<Reply>();
+            let (_e, erx) = tokio::sync::watch::channel(true);
+            let start = tokio::time::Instant::now();
+            assert!(wait_for_answer(rx, erx, min(15), min(240)).await.is_none());
+            assert_eq!(start.elapsed().as_secs() / 60, 240);
+        });
     }
 }

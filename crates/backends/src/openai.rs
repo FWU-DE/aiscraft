@@ -17,6 +17,15 @@ pub struct OpenAi {
     http: reqwest::Client,
 }
 
+/// Whether this address is AIS.chat's own API (`apps/api` in FWU-DE/ais-chat, #127). Its
+/// `/v1/chat/completions` takes only `model`, `messages` with the roles system, user,
+/// assistant and developer and string or text/image content, `max_tokens`, `temperature` and
+/// `stream`: tools are dropped and a `tool` message is refused.
+pub fn is_ais_api(base: &str) -> bool {
+    let host = base.split("://").nth(1).unwrap_or(base).split(['/', ':', '?']).next().unwrap_or("").to_ascii_lowercase();
+    host == "ais-chat.schule" || host.ends_with(".ais-chat.schule")
+}
+
 impl OpenAi {
     pub fn new(config: BackendConfig, base: String, key: Option<String>) -> Result<Self> {
         Ok(Self::with_client(config, base, key, client(true)?))
@@ -25,6 +34,10 @@ impl OpenAi {
     /// With an existing HTTP client (Vertex builds one per request with a fresh access token).
     pub fn with_client(config: BackendConfig, base: String, key: Option<String>, http: reqwest::Client) -> Self {
         Self { config, base, key: key.filter(|k| !k.trim().is_empty()), http }
+    }
+
+    fn ais_api(&self) -> bool {
+        is_ais_api(&self.base)
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -157,6 +170,62 @@ pub fn body(req: &ChatRequest) -> Value {
         o.insert("tools".into(), Value::Array(tools));
     }
     b
+}
+
+/// The body for a server without tools (AIS.chat's API, #127): no `tools`, and the steps of
+/// tools earlier in the chat (another service answered then) as text on the answers, so the
+/// roles stay those the server accepts and every content is a string or text/image parts.
+pub fn plain_body(req: &ChatRequest) -> Value {
+    let mut b = body(&ChatRequest { tools: Vec::new(), ..req.clone() });
+    let Some(list) = b.get_mut("messages").and_then(Value::as_array_mut) else { return b };
+    let mut out: Vec<Value> = Vec::with_capacity(list.len());
+    for mut m in std::mem::take(list) {
+        let role = m.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+        match role.as_str() {
+            "assistant" => {
+                let mut text = m.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+                for c in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                    let name = c.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
+                    let args = c.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("");
+                    push_line(&mut text, &format!("[Werkzeug {name} aufgerufen mit {args}]"));
+                }
+                m = json!({"role": "assistant", "content": text});
+            }
+            "tool" => {
+                let result = m.get("content").and_then(Value::as_str).unwrap_or("");
+                let line = format!("[Ergebnis des Werkzeugs]\n{result}");
+                // The result joins the answer that called the tool.
+                if let Some(last) = out.last_mut().filter(|x| x.get("role").and_then(Value::as_str) == Some("assistant"))
+                    && let Some(Value::String(text)) = last.get_mut("content")
+                {
+                    push_line(text, &line);
+                    continue;
+                }
+                m = json!({"role": "user", "content": line});
+            }
+            _ => {}
+        }
+        out.push(m);
+    }
+    // Pictures of tool results came as a user message after the tool step; an answer that is
+    // now empty (it only called tools) carries a short note instead of nothing.
+    for m in out.iter_mut() {
+        if m.get("role").and_then(Value::as_str) == Some("assistant") && m.get("content").and_then(Value::as_str).is_some_and(|t| t.trim().is_empty()) {
+            m["content"] = json!("[ohne Text]");
+        }
+    }
+    if let Some(o) = b.as_object_mut() {
+        o.insert("messages".into(), Value::Array(out));
+        o.remove("tools");
+    }
+    b
+}
+
+fn push_line(text: &mut String, line: &str) {
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    text.push_str(line);
 }
 
 /// Tool calls being streamed, by index: (id, name, arguments so far); and for citations (#39)
@@ -324,7 +393,8 @@ impl Backend for OpenAi {
             uploads: false,
             system_prompt: true,
             vision: true,
-            tools: true,
+            // AIS.chat's API drops tools (#127): connectors, memory and documents are not offered.
+            tools: !self.ais_api(),
             tools_via_mcp: false,
             web: WebAccess::new(WebSearch::Off, WebRead::AppReader),
         }
@@ -356,7 +426,7 @@ impl Backend for OpenAi {
                                 .iter()
                                 .find_map(|k| m.get(*k).and_then(Value::as_u64));
                             let vision = model_vision(m, &id);
-                            Some(ModelInfo { id, name, description: None, vision, context_window })
+                            Some(ModelInfo { id, name, description: None, vision, context_window, ..Default::default() })
                         })
                         .collect()
                 })
@@ -368,7 +438,8 @@ impl Backend for OpenAi {
 
     fn chat(&self, req: ChatRequest) -> BoxFuture<'_, Result<EventStream>> {
         Box::pin(async move {
-            let resp = self.req(reqwest::Method::POST, "/chat/completions").json(&body(&req)).send().await.map_err(net_err)?;
+            let payload = if self.ais_api() { plain_body(&req) } else { body(&req) };
+            let resp = self.req(reqwest::Method::POST, "/chat/completions").json(&payload).send().await.map_err(net_err)?;
             if !resp.status().is_success() {
                 return Err(status_error(resp, "Chat").await);
             }
@@ -376,6 +447,29 @@ impl Backend for OpenAi {
             Ok(event_stream(resp, move |ev| chunk_events_with(&ev.data, &mut acc)))
         })
     }
+
+    /// AIS.chat's API (#127): the key's budget this month from `GET /v1/usage`
+    /// (`{remainingLimitInCent, limitInCent}`). Other servers have none.
+    fn quota(&self) -> BoxFuture<'_, Result<Option<aiscraft_core::Quota>>> {
+        Box::pin(async move {
+            if !self.ais_api() {
+                return Ok(None);
+            }
+            let resp = self.req(reqwest::Method::GET, "/usage").send().await.map_err(net_err)?;
+            if !resp.status().is_success() {
+                return Err(status_error(resp, "Restbudget").await);
+            }
+            let v = read_json(resp, "Restbudget").await?;
+            Ok(usage_quota(&v))
+        })
+    }
+}
+
+/// `{remainingLimitInCent, limitInCent}` as a quota in cents; nonsense values give none.
+pub fn usage_quota(v: &Value) -> Option<aiscraft_core::Quota> {
+    let max = v.get("limitInCent").and_then(Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0)?;
+    let left = v.get("remainingLimitInCent").and_then(Value::as_f64).filter(|x| x.is_finite())?.clamp(0.0, max);
+    Some(aiscraft_core::Quota { used: max - left, max, cents: true, percent: false })
 }
 
 #[cfg(test)]
@@ -668,5 +762,79 @@ mod tests {
                 assert_eq!(head.contains("x-title: ais.chatcraft"), attributed, "{base}: {head}");
             }
         }
+    }
+
+    /// #127: AIS.chat's API gets no tools and no `tool` role, also when the chat used tools
+    /// with another service before; its budget comes from `/v1/usage`.
+    #[test]
+    fn ais_api_gets_no_tools_and_tool_steps_as_text() {
+        assert!(is_ais_api("https://api.ais-chat.schule/v1"));
+        assert!(is_ais_api("https://API.ais-chat.schule:443/v1/"));
+        assert!(!is_ais_api("https://api.openai.com/v1"));
+        assert!(!is_ais_api("https://ais-chat.schule.example.org/v1"));
+        let mut call = msg(Role::Assistant, "");
+        call.tool_calls.push(aiscraft_core::ToolCall {
+            id: "t1".into(),
+            name: "kalender__eintragen".into(),
+            arguments: json!({"termin": "Montag"}),
+            outcome: None,
+        });
+        let mut result = msg(Role::Tool, "eingetragen");
+        result.tool_result =
+            Some(aiscraft_core::ToolResultInfo { call_id: "t1".into(), name: "kalender__eintragen".into(), is_error: false, view: None, from_view: None });
+        let req = ChatRequest {
+            conversation_id: "c".into(),
+            model: "gpt".into(),
+            system: Some("Sei kurz".into()),
+            messages: vec![msg(Role::User, "Trag Montag ein"), call, result, msg(Role::Assistant, "Erledigt."), msg(Role::User, "Danke")],
+            tools: vec![aiscraft_core::ToolSpec { name: "kalender__eintragen".into(), description: "x".into(), input_schema: json!({}) }],
+            tool_bridge: None,
+            persona: None,
+            web: false,
+            effort: None,
+        };
+        assert!(body(&req).get("tools").is_some(), "other servers still get tools");
+        let b = plain_body(&req);
+        assert!(b.get("tools").is_none());
+        let msgs = b["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "assistant", "user"]);
+        assert!(msgs.iter().all(|m| m["content"].is_string() && m.get("tool_calls").is_none() && m.get("tool_call_id").is_none()));
+        let step = msgs[2]["content"].as_str().unwrap();
+        assert!(step.contains("kalender__eintragen") && step.contains("Montag") && step.contains("eingetragen"), "{step}");
+
+        let ais = OpenAi::new(
+            BackendConfig {
+                id: "o".into(),
+                name: "x".into(),
+                kind: aiscraft_core::BackendKind::OpenAi,
+                base_url: String::new(),
+                default_model: None,
+                send_context: true,
+            },
+            "https://api.ais-chat.schule/v1".into(),
+            None,
+        )
+        .unwrap();
+        assert!(!ais.capabilities().tools);
+        let other = OpenAi::new(
+            BackendConfig {
+                id: "o".into(),
+                name: "x".into(),
+                kind: aiscraft_core::BackendKind::OpenAi,
+                base_url: String::new(),
+                default_model: None,
+                send_context: true,
+            },
+            "http://127.0.0.1:11434/v1".into(),
+            None,
+        )
+        .unwrap();
+        assert!(other.capabilities().tools);
+
+        let q = usage_quota(&json!({"remainingLimitInCent": 1234, "limitInCent": 5000})).unwrap();
+        assert!(q.cents && q.max == 5000.0 && q.used == 3766.0);
+        assert_eq!(usage_quota(&json!({"remainingLimitInCent": -5, "limitInCent": 100})).unwrap().used, 100.0);
+        assert!(usage_quota(&json!({"error": "x"})).is_none());
     }
 }

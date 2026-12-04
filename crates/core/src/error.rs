@@ -12,9 +12,13 @@ pub enum ErrorKind {
     Protocol,
     /// The server refused for a reason it named (content filter, not allowed).
     Refused,
-    /// The model cannot answer right now: overloaded, a server error (5xx), a timeout, a rate
-    /// limit or the quota used up. Another model may (#66).
+    /// The model cannot answer right now: overloaded, a server error (5xx), a timeout or a rate
+    /// limit. Another model may (#66).
     Busy,
+    /// The quota or credit is used up (HTTP 402, AIS.chat's `TokenPointsExceededError`).
+    /// Another model may answer (#66), but sending the same again fails until it is refilled
+    /// (#168).
+    QuotaUsed,
     NotFound,
     /// Bad parameters from the UI, CLI, control channel or a file.
     Invalid,
@@ -29,6 +33,12 @@ impl ErrorKind {
     /// refusal or a missing sign-in fails the same way again.
     pub fn may_pass(self) -> bool {
         matches!(self, Self::Network | Self::Busy)
+    }
+
+    /// Whether another model may answer instead (#66): the model was busy or its quota is used
+    /// up, nothing about the request itself.
+    pub fn switches_model(self) -> bool {
+        matches!(self, Self::Busy | Self::QuotaUsed)
     }
 }
 
@@ -63,6 +73,9 @@ impl Error {
     }
     pub fn busy(m: impl Into<String>) -> Self {
         Self::new(ErrorKind::Busy, m)
+    }
+    pub fn quota_used(m: impl Into<String>) -> Self {
+        Self::new(ErrorKind::QuotaUsed, m)
     }
     pub fn not_found(m: impl Into<String>) -> Self {
         Self::new(ErrorKind::NotFound, m)

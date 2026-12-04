@@ -435,8 +435,6 @@ fn the_bridge_carries_look_size_and_display_mode() {
     drop(more);
     assert_eq!(crate::apps::open_count(&ctx), 1);
     // The view closes: it leaves the list.
-    drop(send);
-    drop(recv);
     drop(view_out);
     drop(lines);
     assert!((0..200).any(|_| {

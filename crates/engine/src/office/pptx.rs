@@ -137,6 +137,86 @@ fn table_of(v: &Value) -> Result<Option<Table>> {
     Ok(Some(t))
 }
 
+/// Slides from Markdown as AIS.chat's `generate_document` writes them for `pptx` (its #1804):
+/// each `# ` heading starts a slide and is its title, `---` starts a slide without a title,
+/// `##`/`###` are subheadings on the slide. The first `#` heading with at most one paragraph
+/// after it is the title slide, the paragraph its subtitle. Lists keep their indent, tables
+/// become tables, pictures are left out. Caps are kept by cutting, never by refusing.
+pub fn markdown_slides(md: &str) -> Value {
+    #[derive(Default)]
+    struct Draft {
+        title: String,
+        lines: Vec<String>,
+        table: Vec<Vec<String>>,
+    }
+    let mut slides: Vec<Draft> = Vec::new();
+    let mut in_code = false;
+    for raw in md.lines() {
+        let line = raw.trim_end();
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if !in_code && let Some(h) = t.strip_prefix("# ") {
+            slides.push(Draft { title: h.trim().to_string(), ..Draft::default() });
+            continue;
+        }
+        if !in_code && (t == "---" || t == "***" || t == "___") {
+            slides.push(Draft::default());
+            continue;
+        }
+        if slides.is_empty() {
+            if t.is_empty() {
+                continue;
+            }
+            slides.push(Draft::default());
+        }
+        let Some(cur) = slides.last_mut() else { continue };
+        if t.is_empty() || t.starts_with("![") {
+            continue;
+        }
+        if !in_code && t.starts_with('|') {
+            let cells: Vec<String> = t.trim_matches('|').split('|').map(|c| c.trim().replace("**", "")).collect();
+            // The line under the header (|---|:--:|) is not a row.
+            if !cells.iter().all(|c| !c.is_empty() && c.chars().all(|x| matches!(x, '-' | ':' | ' '))) {
+                cur.table.push(cells);
+            }
+            continue;
+        }
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        let text = t.trim_start_matches('#').trim();
+        let text = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")).or_else(|| text.strip_prefix("+ ")).unwrap_or(text);
+        let text = text.replace("**", "").replace("__", "");
+        cur.lines.push(format!("{}{}", " ".repeat((indent / 2).min(4) * 2), text.trim()));
+    }
+    let mut deck = serde_json::Map::new();
+    let title_slide = slides.first().is_some_and(|d| !d.title.is_empty() && d.lines.len() <= 1 && d.table.is_empty());
+    if title_slide && let Some(first) = slides.first() {
+        deck.insert("title".into(), Value::String(first.title.clone()));
+        if let Some(sub) = first.lines.first() {
+            deck.insert("subtitle".into(), Value::String(sub.trim().to_string()));
+        }
+    }
+    let list: Vec<Value> = slides
+        .iter()
+        .skip(usize::from(title_slide))
+        .filter(|d| !d.title.is_empty() || !d.lines.is_empty() || !d.table.is_empty())
+        .take(MAX_SLIDES.saturating_sub(1))
+        .map(|d| {
+            let mut s = serde_json::json!({"title": d.title, "bullets": d.lines.iter().take(MAX_BULLETS).collect::<Vec<_>>()});
+            if let (Some(head), Some(o)) = (d.table.first(), s.as_object_mut()) {
+                let columns: Vec<&String> = head.iter().take(MAX_TABLE_COLS).collect();
+                let rows: Vec<Vec<&String>> = d.table.iter().skip(1).take(MAX_TABLE_ROWS).map(|r| r.iter().take(MAX_TABLE_COLS).collect()).collect();
+                o.insert("table".into(), serde_json::json!({"columns": columns, "rows": rows}));
+            }
+            s
+        })
+        .collect();
+    deck.insert("slides".into(), Value::Array(list));
+    Value::Object(deck)
+}
+
 /// The deck described by `spec`, as the bytes of a .pptx file.
 pub fn slides_pptx(spec: &Value) -> Result<Vec<u8>> {
     let deck_title = cut(spec.get("title").and_then(Value::as_str).unwrap_or("").trim(), MAX_TITLE_CHARS);
@@ -231,6 +311,29 @@ mod tests {
     fn part(bytes: &[u8], name: &str) -> String {
         let pkg = craft_opc::Package::open(bytes, &craft_pptx::LIMITS).unwrap();
         String::from_utf8(pkg.get(name).unwrap_or_else(|| panic!("no part {name}")).to_vec()).unwrap()
+    }
+
+    /// AIS.chat's slides as Markdown (#1804): `#` starts a slide, `---` one without a title,
+    /// the first heading with one paragraph is the title slide.
+    #[test]
+    fn slides_from_ais_chat_markdown() {
+        let md = "# Photosynthese\nKlasse 7b\n\n# Was passiert?\n- Licht wird **Energie**\n  - Chlorophyll\n## Merke\nCO₂ + Wasser\n\n![Bild](attachment://x)\n\n---\n| Pflanze | Licht |\n|---|:-:|\n| Farn | wenig |\n";
+        let spec = markdown_slides(md);
+        assert_eq!(spec["title"], "Photosynthese");
+        assert_eq!(spec["subtitle"], "Klasse 7b");
+        let slides = spec["slides"].as_array().unwrap();
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0]["title"], "Was passiert?");
+        assert_eq!(slides[0]["bullets"], json!(["Licht wird Energie", "  Chlorophyll", "Merke", "CO₂ + Wasser"]));
+        assert_eq!(slides[1]["title"], "");
+        assert_eq!(slides[1]["table"], json!({"columns": ["Pflanze", "Licht"], "rows": [["Farn", "wenig"]]}));
+        let bytes = crate::office::document_bytes("pptx", "Photosynthese", md).unwrap().unwrap();
+        assert!(part(&bytes, "ppt/slides/slide2.xml").contains("<a:t>Was passiert?</a:t>"));
+        // A first slide with content is no title slide; hostile input stays within the caps.
+        let spec = markdown_slides("# Eins\n- a\n- b\n");
+        assert!(spec.get("title").is_none() && spec["slides"].as_array().unwrap().len() == 1);
+        let many = "# x\n- y\n".repeat(200) + &"- z\n".repeat(100);
+        assert!(slides_pptx(&markdown_slides(&many)).is_ok());
     }
 
     #[test]

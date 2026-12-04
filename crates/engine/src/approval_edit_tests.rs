@@ -53,6 +53,13 @@ fn an_edited_approval_runs_the_changed_values_exactly_once() {
     }
     assert!(engine.call("tool.answer", json!({"id": a.id, "allow": true, "edits": "Betreff: neu"})).is_err());
 
+    // #169: opening and closing the editor reaches the waiting question; an answered or unknown
+    // question is refused.
+    assert_eq!(engine.call("tool.editing", json!({"id": a.id, "open": true})).unwrap()["open"], true);
+    assert_eq!(engine.call("tool.editing", json!({"id": a.id, "open": false})).unwrap()["open"], false);
+    assert!(engine.call("tool.editing", json!({"id": a.id})).is_err(), "open is required");
+    assert!(engine.call("tool.editing", json!({"id": "gibt-es-nicht", "open": true})).is_err());
+
     // The changed values run; the placeholder that was there stays and is filled in.
     let edits = json!({"to": "kollegium@schule.de", "subject": "Ausflug am Freitag", "body": "Liebe Grüße {{vault:schulportal.username}}", "priority": 2, "urgent": true});
     let r = engine.call("tool.answer", json!({"id": a.id, "allow": true, "edits": edits})).unwrap();
@@ -91,4 +98,43 @@ fn an_edited_approval_runs_the_changed_values_exactly_once() {
     let reasons: Vec<String> =
         engine.call("log.list", json!({})).unwrap()["entries"].as_array().unwrap().iter().map(|e| e["reason"].as_str().unwrap_or("").to_string()).collect();
     assert_eq!(reasons.iter().filter(|r| r.starts_with("Freigabe mit Änderung")).count(), 1, "{reasons:?}");
+}
+
+/// #164: values changed on the card face the owner's prohibitions like the model's did. The
+/// card asks about an internal address; the owner changes it to an external one that a rule
+/// forbids: nothing runs. A change the rule allows runs.
+#[test]
+fn an_edit_cannot_get_around_a_prohibition() {
+    let Some((engine, seen, _, _)) = setup(|body| {
+        if !crate::trust_tests::is_trust_check(body) {
+            return text("x");
+        }
+        let args = crate::trust_tests::action_args(body);
+        let forbid = body.contains("art=\\\"verbieten\\\"") && args.contains("extern.example");
+        text(&if forbid {
+            json!({"covered": false, "source": "", "terms": [], "forbidden": ["rule:1"], "reason": "externe Adresse"}).to_string()
+        } else {
+            json!({"covered": false, "source": "", "terms": [], "forbidden": [], "reason": "nicht gebeten"}).to_string()
+        })
+    }) else {
+        return;
+    };
+    engine.call("trust.rule_add", json!({"kind": "forbid", "text": "nie Mails an externe Adressen"})).unwrap();
+    let mail = engine.state().connectors[0].tools.iter().find(|t| t.name == "mail").unwrap().llm_name.clone();
+
+    let (a, rx) = ask(&engine, &mail, json!({"to": "kollegium@schule.de", "subject": "Ausflug"}));
+    engine.call("tool.answer", json!({"id": a.id, "allow": true, "edits": {"to": "jemand@extern.example"}})).unwrap();
+    let (out, err, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(err && outcome == "denied", "{outcome}: {out}");
+    assert!(out.contains("nie Mails an externe Adressen") && !out.contains("sent "), "{out}");
+    let checked =
+        seen.lock().unwrap().iter().filter(|b| crate::trust_tests::is_trust_check(b)).any(|b| crate::trust_tests::action_args(b).contains("extern.example"));
+    assert!(checked, "the changed values went through the check");
+
+    // A change the rule does not forbid runs as changed.
+    let (a, rx) = ask(&engine, &mail, json!({"to": "kollegium@schule.de", "subject": "Ausflug"}));
+    engine.call("tool.answer", json!({"id": a.id, "allow": true, "edits": {"to": "sekretariat@schule.de"}})).unwrap();
+    let (out, err, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(!err && outcome == "ok", "{out}");
+    assert!(out.contains("sekretariat@schule.de"), "{out}");
 }

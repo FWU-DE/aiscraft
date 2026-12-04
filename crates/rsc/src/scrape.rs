@@ -114,6 +114,12 @@ pub struct PageModel {
     pub description: String,
     pub kind: String,
     pub vision: bool,
+    /// `vendor` (openai, anthropic, …), on pages since 2026-11 (#99).
+    pub vendor: Option<String>,
+    /// `reasoning` set: the model thinks before it answers (#99).
+    pub reasoning: bool,
+    /// `priceMetadata.completionTokenPrice` of a text model, for the cost factor (#99).
+    pub completion_price: Option<f64>,
 }
 
 /// Find AIS.chat model rows (objects with `id`, `name`, `displayName` and `priceMetadata`)
@@ -138,7 +144,24 @@ pub fn page_models(payload: &str) -> Vec<PageModel> {
             let kind = price.get("type").and_then(Value::as_str).unwrap_or("text").to_string();
             let formats = o.get("supportedImageFormats").map(|f| resolve_ref(f, &rows));
             let vision = formats.and_then(Value::as_array).is_some_and(|a| !a.is_empty());
-            out.push(PageModel { id, name, display_name, description: s("description").unwrap_or_default(), kind, vision });
+            let vendor = s("vendor").map(|v| v.trim().chars().take(40).collect::<String>()).filter(|v| !v.is_empty());
+            let reasoning = o
+                .get("reasoning")
+                .map(|r| resolve_ref(r, &rows))
+                .and_then(Value::as_object)
+                .is_some_and(|r| r.get("effort").and_then(Value::as_str) != Some("none"));
+            let completion_price = price.get("completionTokenPrice").and_then(Value::as_f64).filter(|p| p.is_finite() && *p > 0.0);
+            out.push(PageModel {
+                id,
+                name,
+                display_name,
+                description: s("description").unwrap_or_default(),
+                kind,
+                vision,
+                vendor,
+                reasoning,
+                completion_price,
+            });
         });
     }
     out
@@ -175,6 +198,30 @@ pub fn initial_model_name(payload: &str) -> Option<String> {
         });
     }
     found
+}
+
+/// The name of the model the school's federal state uses by default (`defaultModelName`, #99).
+pub fn default_model_name(payload: &str) -> Option<String> {
+    let mut found = None;
+    for v in payload_values(payload) {
+        walk(&v, 0, &mut |o| {
+            if found.is_none()
+                && let Some(n) = o.get("defaultModelName").and_then(Value::as_str)
+            {
+                found = Some(n.to_string());
+            }
+        });
+    }
+    found
+}
+
+/// AIS.chat's cost factor (`getCostFactor`, `roundCostFactor`): a text model's completion price
+/// relative to the default model's, to one decimal and at least 0.1; `None` when a price is
+/// missing.
+pub fn cost_factor(price: Option<f64>, default_price: Option<f64>) -> Option<f64> {
+    let (p, d) = (price?, default_price?);
+    let f = p / d;
+    (f.is_finite() && f > 0.0).then(|| ((f * 10.0).round() / 10.0).max(0.1))
 }
 
 /// Chat messages in a conversation page's payload: objects with an `id`, a `role` of `user` or
@@ -242,6 +289,18 @@ mod tests {
         assert_eq!(msgs, vec![("a".into(), "user".into(), "Hallo".into()), ("b".into(), "assistant".into(), "$9 Euro".into())]);
     }
 
+    /// AIS.chat #1753 (`isLegacyAggregatedContent`): each agent-loop step stores only its own
+    /// text, and the page joins them into the final answer (`mergeToolCallTextIntoFinalMessages`)
+    /// and leaves the tool steps out. Both old and new messages come as one answer each (#128).
+    #[test]
+    fn messages_from_the_agent_loop_come_joined_once() {
+        let row = r#"7:["$","$L8",null,{"initialMessages":[{"id":"u","role":"user","content":"Wetter?"},{"id":"f","role":"assistant","content":"Ich suche.\n\nEs ist sonnig.","isLegacyAggregatedContent":false,"toolCalls":null},{"id":"o","role":"assistant","content":"Alte Antwort","isLegacyAggregatedContent":true}]}]"#;
+        let msgs = page_messages(&format!("{row}\n"));
+        let ids: Vec<&str> = msgs.iter().map(|m| m.0.as_str()).collect();
+        assert_eq!(ids, ["u", "f", "o"]);
+        assert_eq!(msgs.get(1).map(|m| m.2.as_str()), Some("Ich suche.\n\nEs ist sonnig."));
+    }
+
     #[test]
     fn budget_from_page_payload() {
         let row = r#"9:["$","$L4",null,{"federalState":{},"usedBudget":370.5,"maxBudget":1000}]"#;
@@ -262,6 +321,27 @@ mod tests {
         assert!(models[0].vision);
         assert_eq!(models[1].kind, "image");
         assert_eq!(initial_model_name(&payload).as_deref(), Some("gpt-5"));
+    }
+
+    /// #99: `vendor` and `reasoning` come along when the page has them; without them the model
+    /// is still read.
+    #[test]
+    fn models_carry_vendor_and_reasoning() {
+        let rows = concat!(
+            r#"1:{"models":[{"id":"a","name":"claude","displayName":"Claude","vendor":"anthropic","reasoning":{"effort":"low"},"priceMetadata":{"type":"text"}},{"id":"b","name":"gpt","displayName":"GPT","vendor":"openai","reasoning":null,"priceMetadata":{"type":"text"}},{"id":"c","name":"old","displayName":"Alt","priceMetadata":{"type":"text"}},{"id":"d","name":"off","displayName":"Aus","reasoning":{"effort":"none"},"priceMetadata":{"type":"text"}}]}"#,
+            "\n"
+        );
+        let models = page_models(rows);
+        let got: Vec<(&str, Option<&str>, bool)> = models.iter().map(|m| (m.id.as_str(), m.vendor.as_deref(), m.reasoning)).collect();
+        assert_eq!(got, [("a", Some("anthropic"), true), ("b", Some("openai"), false), ("c", None, false), ("d", None, false)]);
+        let page = r#"1:{"defaultModelName":"gpt","models":[{"id":"g","name":"gpt","displayName":"GPT","priceMetadata":{"type":"text","completionTokenPrice":200}},{"id":"o","name":"opus","displayName":"Opus","priceMetadata":{"type":"text","completionTokenPrice":1500}},{"id":"m","name":"mini","displayName":"Mini","priceMetadata":{"type":"text","completionTokenPrice":5}}]}"#;
+        let models = page_models(&format!("{page}\n"));
+        assert_eq!(default_model_name(&format!("{page}\n")).as_deref(), Some("gpt"));
+        let base = models.iter().find(|m| m.name == "gpt").and_then(|m| m.completion_price);
+        let factors: Vec<Option<f64>> = models.iter().map(|m| cost_factor(m.completion_price, base)).collect();
+        assert_eq!(factors, [Some(1.0), Some(7.5), Some(0.1)]);
+        assert_eq!(cost_factor(None, base), None);
+        assert_eq!(cost_factor(Some(3.0), Some(0.0)), None);
     }
 
     #[test]

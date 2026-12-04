@@ -229,15 +229,42 @@ impl AisCraftApp {
                         ui.label(small_muted(&t, format!("{:.0} % übrig", q.left() * 100.0)));
                     });
                 });
+                let amount = if q.percent {
+                    format!("{:.0} % der Token-Punkte", q.used.max(0.0))
+                } else {
+                    format!("{} von {} Token-Punkten", thousands(q.used.max(0.0) as u64), thousands(q.max.max(0.0) as u64))
+                };
                 bar(ui, &t, used).on_hover_text(format!(
-                    "{} von {} Token-Punkten verbraucht. Sind sie aufgebraucht, nimmt AIS.chat bis zum nächsten Zeitraum keine Nachrichten mehr an; andere Dienste gehen weiter.",
-                    thousands(q.used.max(0.0) as u64),
-                    thousands(q.max.max(0.0) as u64)
+                    "{amount} verbraucht. Sind sie aufgebraucht, nimmt AIS.chat bis zum Monatsanfang keine Nachrichten mehr an; andere Dienste gehen weiter."
                 ));
-                ui.label(small_muted(&t, format!("{} von {} verbraucht", thousands(q.used.max(0.0) as u64), thousands(q.max.max(0.0) as u64))));
+                ui.label(small_muted(&t, format!("{amount} verbraucht")));
                 if q.left() <= 0.0 {
-                    ui.label(RichText::new("Aufgebraucht: AIS.chat antwortet erst im nächsten Zeitraum wieder.").small().color(t.danger));
+                    ui.label(RichText::new("Aufgebraucht: AIS.chat antwortet erst zum Monatsanfang wieder.").small().color(t.danger));
                 }
+                ui.add_space(6.0);
+            }
+            // The monthly budget of an AIS.chat API key (#127), in euro.
+            let keyed: Vec<_> = app
+                .state
+                .backends
+                .iter()
+                .filter(|b| matches!(b.status, BackendStatus::Ready { .. }))
+                .filter_map(|b| b.quota.filter(|q| q.cents).map(|q| (b.config.name.clone(), q)))
+                .collect();
+            for (name, q) in keyed {
+                shown = true;
+                let used = if q.max > 0.0 { (q.used / q.max) as f32 } else { 1.0 };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{name} · Restbudget")).small());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(small_muted(&t, format!("{} übrig", euro(q.max - q.used))));
+                    });
+                });
+                bar(ui, &t, used).on_hover_text(format!(
+                    "{} von {} in diesem Monat verbraucht (Monatslimit des API-Schlüssels, aus AIS.chat). Ist es aufgebraucht, antwortet dieser Dienst erst im nächsten Monat wieder.",
+                    euro(q.used),
+                    euro(q.max)
+                ));
                 ui.add_space(6.0);
             }
             // The app's own ledger: tokens this month per backend, and the monthly limit.
@@ -717,6 +744,12 @@ fn starter_card(ui: &mut Ui, t: &crate::theme::Tokens, icon: Icon, title: &str, 
     resp
 }
 
+/// Cents as euro with a German decimal comma: 1234.0 → „12,34 €“.
+fn euro(cents: f64) -> String {
+    let cents = cents.max(0.0).round() as u64;
+    format!("{},{:02} €", thousands(cents / 100), cents % 100)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,6 +764,8 @@ mod tests {
         assert_eq!(when(now, now), "gerade eben");
         assert_eq!(when(now - 5 * 60_000, now), "vor 5 min");
         assert_eq!(when(now - 3 * 3_600_000, now), "vor 3 Std.");
+        assert_eq!(euro(123_456.0), "1.234,56 €");
+        assert_eq!(euro(-5.0), "0,00 €");
     }
 
     #[test]
@@ -756,7 +791,7 @@ mod tests {
         let mut missing = Vec::new();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             // Start page, sidebar, message actions and header.
-            for c in ['×', '📄', '▣', '★', '☆', '+', '•', '?', '⚙', '☰', '⌘', '⟳', '🗐', '🔊', '🎤', '📎', '🌐'] {
+            for c in ['×', '📄', '▣', '★', '☆', '+', '•', '?', '⚙', '☰', '⌘', '⟳', '🗐', '🔊', '🎤', '📎', '🌐', '€'] {
                 if !ui.fonts_mut(|f| f.has_glyph(&font, c)) {
                     missing.push(c);
                 }

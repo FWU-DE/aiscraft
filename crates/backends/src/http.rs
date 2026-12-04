@@ -54,9 +54,13 @@ pub async fn status_error(resp: Response, what: &str) -> Error {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::auth(msg),
         StatusCode::NOT_FOUND => Error::not_found(msg),
-        // Overloaded, rate-limited, out of quota or a server error: the model's, not the content's
-        // (another model may answer, #66).
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::PAYMENT_REQUIRED => Error::busy(msg),
+        // Overloaded, rate-limited or a server error: the model's, not the content's (another
+        // model may answer, #66). Out of credit: another model may answer too, but sending the
+        // same again does not help (#168).
+        StatusCode::PAYMENT_REQUIRED => {
+            Error::quota_used(format!("{msg} (Guthaben oder Kontingent aufgebraucht; ein neuer Versuch hilft erst, wenn es wieder aufgefüllt ist)"))
+        }
+        StatusCode::TOO_MANY_REQUESTS => Error::busy(msg),
         s if s.is_server_error() || s.as_u16() == 529 => Error::busy(msg),
         s if s.is_client_error() => Error::invalid(msg),
         _ => Error::protocol(msg),

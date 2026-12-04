@@ -681,7 +681,7 @@ impl Ctx {
                 models = cached_checks
                     .iter()
                     .filter(|m| m.usable)
-                    .map(|m| aiscraft_core::ModelInfo { id: m.id.clone(), name: m.name.clone(), description: None, vision: true, context_window: None })
+                    .map(|m| aiscraft_core::ModelInfo { id: m.id.clone(), name: m.name.clone(), description: None, vision: true, ..Default::default() })
                     .collect();
             }
             let quota = s.backend(&config.id).and_then(|b| b.quota);

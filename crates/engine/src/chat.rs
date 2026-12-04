@@ -960,6 +960,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     if caps.tools && tools_on && conv.sources.web && caps.web.read == aiscraft_core::WebRead::AppReader {
         tools.push(crate::tools::web_fetch_spec());
     }
+    // A small context gets a shorter list (#167), so 4k models keep room for the request.
+    crate::room::fit_tools(&mut tools, crate::room::window(&c, &conv.backend_id, &conv.model_id), &request);
     // Backends that call tools through MCP themselves get a bridge to the same tools.
     let bridge = if caps.tools_via_mcp && tools_on { crate::bridge::open(&c, &conv_id).await.ok() } else { None };
     let system = if tools.is_empty() {

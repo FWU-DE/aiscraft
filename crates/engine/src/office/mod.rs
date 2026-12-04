@@ -36,6 +36,8 @@ pub fn document_bytes(format: &str, title: &str, md: &str) -> Option<Result<Vec<
     match format {
         "docx" | "word" => Some(markdown_docx(title, md)),
         "pdf" => Some(pdf::markdown_pdf(title, &md.chars().take(MAX_MARKDOWN_CHARS).collect::<String>())),
+        // AIS.chat writes slides as Markdown too (its #1804).
+        "pptx" => Some(pptx::slides_pptx(&pptx::markdown_slides(&md.chars().take(MAX_MARKDOWN_CHARS).collect::<String>()))),
         _ => None,
     }
 }

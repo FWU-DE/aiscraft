@@ -119,7 +119,9 @@ fn action_label(name: &str) -> &'static str {
         "generateImageAction" => "Die Bilderzeugung",
         FAVORITE_ACTION => "Das Markieren von Favoriten",
         DELETE_ACTION => "Das Löschen von Chats",
+        RENAME_ACTION => "Das Umbenennen von Chats",
         INGEST_ACTION => "Das Einlesen von Webseiten",
+        TOKEN_VOLUME_ACTION => "Die Anzeige der Token-Punkte",
         _ => "Diese Funktion",
     }
 }
@@ -129,6 +131,12 @@ const FAVORITE_ACTION: &str = "setFavoriteAction";
 /// `deleteConversationAction({conversationId})` in `(chat-bot)/actions.ts`, shipped with the
 /// sidebar's chat history on every page (#77).
 const DELETE_ACTION: &str = "deleteConversationAction";
+/// `updateConversationTitleAction({conversationId, name})`, next to the delete action in the
+/// sidebar's chat history (#130).
+const RENAME_ACTION: &str = "updateConversationTitleAction";
+/// The share of token points left, in percent (AIS.chat #1789; before, the page carried
+/// `usedBudget` and `maxBudget`).
+const TOKEN_VOLUME_ACTION: &str = "getTokenVolumeAction";
 const IMAGE_CAP: usize = 25 * 1024 * 1024;
 
 impl AisChat {
@@ -559,10 +567,22 @@ pub fn action_payload(req: &ChatRequest) -> Value {
     p
 }
 
+/// AIS.chat's token points are used up (#168): when they come back, and what still works.
+pub const QUOTA_USED: &str = "Deine Token-Punkte bei AIS.chat sind für diesen Monat aufgebraucht. Sie werden zum Monatsanfang wieder aufgefüllt; bis dahin hilft ein neuer Versuch nicht. Ein Ersatzmodell (Einstellungen › Modelle) oder ein anderer Dienst kann weiter antworten.";
+
 fn ais_error(name: &str, message: &str) -> Error {
     match name {
-        "TokenPointsExceededError" => Error::busy("Dein Kontingent bei AIS.chat ist für diesen Zeitraum aufgebraucht."),
+        // AIS.chat renews the token points with the calendar month (`getBudgetRenewal`).
+        "TokenPointsExceededError" => Error::quota_used(QUOTA_USED),
         "ResponsibleAIError" => Error::refused("AIS.chat hat die Anfrage wegen unangemessener Inhalte blockiert."),
+        // AIS.chat #1766: the answer took too long; the provider limits requests; no answer came.
+        "GenerationTimeoutError" => Error::busy("AIS.chat hat die Antwort wegen Zeitüberschreitung abgebrochen."),
+        "ProviderRateLimitExceededError" | "RateLimitExceededError" => {
+            Error::busy("Das Modell bei AIS.chat bekommt gerade zu viele Anfragen. Bitte gleich noch einmal versuchen oder ein anderes Modell wählen.")
+        }
+        "EmptyResponseError" => Error::busy("AIS.chat hat eine leere Antwort geliefert."),
+        "InvalidModelError" => Error::invalid("Dieses Modell gibt es bei AIS.chat nicht (mehr). Bitte ein anderes Modell wählen."),
+        "UnexpectedError" => Error::busy(if message.is_empty() { "Unerwarteter Fehler auf dem Server von AIS.chat" } else { message }),
         "SharedChatExpiredError" => Error::refused("Dieser geteilte Chat ist abgelaufen."),
         "NotFoundError" => Error::not_found(if message.is_empty() { "Nicht gefunden" } else { message }),
         _ if message.contains("training") || message.contains("Training") => Error::refused(format!("AIS.chat: {message} (Schulung im Browser abschließen)")),
@@ -578,15 +598,20 @@ pub fn server_tools(toggles: Option<&Value>) -> Vec<aiscraft_core::ServerTool> {
     if toggles.is_none() {
         return Vec::new();
     }
+    // The web search no longer has a switch of the federal state: it depends on a key on the
+    // server we cannot see (`websearch.ts` `isWebSearchAvailable`, #128). An older server's
+    // switch still counts when it is there.
+    let web = toggles.and_then(|t| t.get("isWebSearchEnabled")).and_then(Value::as_bool).unwrap_or(true);
     vec![
-        t("web_search", "Websuche und Webseiten lesen", on("isWebSearchEnabled")),
+        t("web_search", "Websuche und Webseiten lesen (wenn der Server sie anbietet)", web),
         t("documents", "Dokumente erzeugen", true),
         t("files", "Angehängte Dateien durchsuchen", true),
+        t("mundo", "Suche in Mundo (nur im freien Chat)", true),
+        t("list_models", "Modelle auflisten (nur im freien Chat)", true),
         t("plots", "Diagramme (JSXGraph)", on("isJsxGraphEnabled")),
         t("calculator", "Rechner", on("isCalculatorEnabled")),
         t("images", "Bilder erzeugen", on("isImageGenerationEnabled")),
         t("speech", "Sprachausgabe", on("isSpeechModelEnabled")),
-        t("agentic", "Mehrschrittiges Arbeiten (Agent)", on("isAgenticChatEnabled")),
         t("characters", "Dialogpartner", on("isCharacterEnabled")),
         t("custom", "Eigene Assistenten", on("isCustomGptEnabled")),
     ]
@@ -610,9 +635,17 @@ fn tool_label(tool: &str) -> &'static str {
         "Diagramm erstellen"
     } else if t.contains("document") {
         "Dokument erstellen"
+    } else if t.contains("list_models") || t.contains("listmodels") {
+        "Modelle auflisten"
     } else {
         "Werkzeug"
     }
+}
+
+/// `getTokenVolumeAction`'s value, the percent left (0–100), as a quota in percent.
+pub fn token_volume(v: &Value) -> Option<aiscraft_core::Quota> {
+    let left = v.as_f64().filter(|x| x.is_finite())?.clamp(0.0, 100.0);
+    Some(aiscraft_core::Quota { used: 100.0 - left, max: 100.0, cents: false, percent: true })
 }
 
 /// Map AIS.chat's `aiActivityStepSchema` steps.
@@ -664,6 +697,9 @@ pub fn activity_steps(v: &Value) -> Vec<ActivityStep> {
 pub fn map_action_event(ev: ActionEvent) -> Result<Vec<StreamEvent>> {
     Ok(match ev {
         ActionEvent::Result(v) => {
+            // Since AIS.chat #1764 the action's result is `{success, value | error}`
+            // (`runServerAction`); before, the value itself with an optional `error`.
+            let v = server_result(v)?;
             if let Some(err) = v.get("error").filter(|e| e.is_object()) {
                 let name = err.get("name").and_then(Value::as_str).unwrap_or("");
                 let message = err.get("message").and_then(Value::as_str).unwrap_or("");
@@ -675,6 +711,11 @@ pub fn map_action_event(ev: ActionEvent) -> Result<Vec<StreamEvent>> {
             if let Some(rest) = text.strip_prefix('\u{1e}') {
                 match serde_json::from_str::<Value>(rest) {
                     Ok(v) if v.get("type").and_then(Value::as_str) == Some("ai_activity") => vec![StreamEvent::Activity { steps: activity_steps(&v) }],
+                    // An error while the answer streams (AIS.chat #1766): `{"type":"error","error":{name, message}}`.
+                    Ok(v) if v.get("type").and_then(Value::as_str) == Some("error") => {
+                        let s = |k: &str| v.pointer(&format!("/error/{k}")).and_then(Value::as_str).unwrap_or("").to_string();
+                        return Err(ais_error(&s("name"), &s("message")));
+                    }
                     _ => vec![],
                 }
             } else if text.is_empty() {
@@ -787,7 +828,13 @@ impl Backend for AisChat {
         Box::pin(async move {
             let payload = scrape::rsc_payload(&self.page().await?);
             let initial = scrape::initial_model_name(&payload);
-            let mut models: Vec<ModelInfo> = scrape::page_models(&payload)
+            let page_models = scrape::page_models(&payload);
+            // #99: the cost factor relative to the federal state's default model, as AIS.chat
+            // shows it.
+            let default_price = scrape::default_model_name(&payload)
+                .and_then(|name| page_models.iter().find(|m| m.name == name && m.kind == "text"))
+                .and_then(|m| m.completion_price);
+            let mut models: Vec<ModelInfo> = page_models
                 .into_iter()
                 .filter(|m| m.kind == "text")
                 .map(|m| ModelInfo {
@@ -796,6 +843,9 @@ impl Backend for AisChat {
                     description: (!m.description.is_empty()).then_some(m.description),
                     vision: m.vision,
                     context_window: None,
+                    vendor: m.vendor,
+                    reasoning: m.reasoning,
+                    cost_factor: scrape::cost_factor(m.completion_price, default_price),
                 })
                 .collect();
             if models.is_empty() {
@@ -871,7 +921,16 @@ impl Backend for AisChat {
     fn quota(&self) -> BoxFuture<'_, Result<Option<aiscraft_core::Quota>>> {
         Box::pin(async move {
             let payload = scrape::rsc_payload(&self.page().await?);
-            Ok(scrape::page_budget(&payload).map(|(used, max)| aiscraft_core::Quota { used, max }))
+            if let Some((used, max)) = scrape::page_budget(&payload) {
+                return Ok(Some(aiscraft_core::Quota { used, max, cents: false, percent: false }));
+            }
+            // AIS.chat since #1789: only the share left, from an action of the profile menu. A
+            // server without it shows no quota rather than an error.
+            match self.call_action(TOKEN_VOLUME_ACTION, &self.pages_for(TOKEN_VOLUME_ACTION), &[]).await.and_then(server_result) {
+                Ok(v) => Ok(token_volume(&v)),
+                Err(e) if e.kind == aiscraft_core::ErrorKind::Auth => Err(e),
+                Err(_) => Ok(None),
+            }
         })
     }
 
@@ -981,6 +1040,20 @@ impl Backend for AisChat {
         })
     }
 
+    fn rename_conversation(&self, id: String, title: String) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err(Error::invalid("Ungültige Chat-ID"));
+            }
+            let name: String = title.trim().chars().take(200).collect();
+            if name.is_empty() {
+                return Err(Error::invalid("Titel darf nicht leer sein"));
+            }
+            let arg = json!({"conversationId": id, "name": name});
+            server_result(self.call_action(RENAME_ACTION, &self.pages_for(RENAME_ACTION), &[arg]).await?).map(|_| ())
+        })
+    }
+
     fn image_models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>>> {
         Box::pin(async move {
             // The page redirects to "/" when the state has image generation switched off.
@@ -998,6 +1071,9 @@ impl Backend for AisChat {
                     description: (!m.description.is_empty()).then_some(m.description),
                     vision: m.vision,
                     context_window: None,
+                    vendor: m.vendor,
+                    reasoning: m.reasoning,
+                    cost_factor: None,
                 })
                 .collect())
         })
@@ -1058,6 +1134,16 @@ mod tests {
         assert!(get("web_search") && get("plots") && get("documents"));
         assert!(!get("calculator") && !get("speech"));
         assert!(server_tools(None).is_empty());
+        // #128: no agent switch any more; Mundo and list_models are listed; without the old
+        // switch the web search depends on the server.
+        assert!(!tools.iter().any(|x| x.id == "agentic"));
+        assert!(get("mundo") && get("list_models"));
+        let now = server_tools(Some(&json!({"isJsxGraphEnabled": true})));
+        assert!(now.iter().find(|x| x.id == "web_search").unwrap().enabled);
+        let off = server_tools(Some(&json!({"isWebSearchEnabled": false})));
+        assert!(!off.iter().find(|x| x.id == "web_search").unwrap().enabled);
+        assert_eq!(tool_label("list_models"), "Modelle auflisten");
+        assert_eq!(tool_label("mundo_search"), "Suche in Mundo");
     }
 
     #[test]
@@ -1120,6 +1206,37 @@ mod tests {
     }
 
     #[test]
+    fn token_volume_in_percent() {
+        let q = token_volume(&json!(73)).unwrap();
+        assert!(q.percent && q.max == 100.0 && q.used == 27.0 && (q.left() - 0.73).abs() < 1e-9);
+        assert_eq!(token_volume(&json!(140)).unwrap().used, 0.0);
+        assert!(token_volume(&json!("viel")).is_none());
+    }
+
+    /// AIS.chat #1764 and #1766: the result comes as `{success, value | error}`, and errors
+    /// while the answer streams come as `\x1e{"type":"error",…}` events.
+    #[test]
+    fn wrapped_results_and_stream_errors() {
+        let ok = map_action_event(ActionEvent::Result(json!({"success": true, "value": {"stream": "$2", "messageId": "m7"}}))).unwrap();
+        assert!(matches!(ok.as_slice(), [StreamEvent::MessageId { id }] if id == "m7"));
+        let used =
+            map_action_event(ActionEvent::Result(json!({"success": false, "error": {"name": "TokenPointsExceededError", "message": "x", "statusCode": 429}})))
+                .unwrap_err();
+        assert_eq!(used.kind, aiscraft_core::ErrorKind::QuotaUsed);
+        let timeout =
+            map_action_event(ActionEvent::Chunk("\u{1e}{\"type\":\"error\",\"error\":{\"name\":\"GenerationTimeoutError\",\"message\":\"t\"}}".into()))
+                .unwrap_err();
+        assert_eq!(timeout.kind, aiscraft_core::ErrorKind::Busy);
+        assert!(timeout.message.contains("Zeitüberschreitung"));
+        let filtered = map_action_event(ActionEvent::Chunk("\u{1e}{\"type\":\"error\",\"error\":{\"name\":\"ResponsibleAIError\",\"message\":\"r\"}}".into()))
+            .unwrap_err();
+        assert_eq!(filtered.kind, aiscraft_core::ErrorKind::Refused);
+        // Other events stay quiet; text stays text.
+        assert!(map_action_event(ActionEvent::Chunk("\u{1e}{\"type\":\"neu\"}".into())).unwrap().is_empty());
+        assert_eq!(map_action_event(ActionEvent::Chunk("Hallo".into())).unwrap().len(), 1);
+    }
+
+    #[test]
     fn maps_activity_and_errors() {
         let ev = ActionEvent::Chunk("\u{1e}{\"type\":\"ai_activity\",\"steps\":[{\"kind\":\"tool\",\"id\":\"1\",\"tool\":\"webSearch\",\"detail\":\"Wetter\",\"links\":[{\"title\":\"DWD\",\"url\":\"https://dwd.de\"}]},{\"kind\":\"tool\",\"id\":\"2\",\"tool\":\"generateDocument\",\"document\":{\"fileName\":\"a.docx\",\"format\":\"docx\",\"content\":\"x\"}}]}".into());
         let out = map_action_event(ev).unwrap();
@@ -1135,7 +1252,9 @@ mod tests {
         assert!(steps[1].failed && steps[1].links[0].failed && steps[1].links[0].title == "https://a.example");
         let err = map_action_event(ActionEvent::Result(json!({"stream":"$2","messageId":"m","error":{"name":"TokenPointsExceededError","message":"x"}})))
             .unwrap_err();
-        assert_eq!(err.kind, aiscraft_core::ErrorKind::Busy, "the quota used up: another model may answer (#66)");
+        assert_eq!(err.kind, aiscraft_core::ErrorKind::QuotaUsed, "the quota used up: another model may answer (#66), no retry (#168)");
+        assert!(err.kind.switches_model() && !err.kind.may_pass());
+        assert!(err.message.contains("Monatsanfang"), "{}", err.message);
         let err =
             map_action_event(ActionEvent::Result(json!({"stream":"$2","messageId":"m","error":{"name":"ResponsibleAIError","message":"x"}}))).unwrap_err();
         assert_eq!(err.kind, aiscraft_core::ErrorKind::Refused, "the content: no other model");
@@ -1442,7 +1561,12 @@ mod tests {
                     } else if req.starts_with("GET / ") {
                         ("text/html", chunk("app"))
                     } else if req.starts_with("GET /_next/static/chunks/app.js") {
-                        ("application/javascript", reference(0x7f, "sendChatMessageAction") + &reference(0x5d, "deleteConversationAction"))
+                        (
+                            "application/javascript",
+                            reference(0x7f, "sendChatMessageAction")
+                                + &reference(0x5d, "deleteConversationAction")
+                                + &reference(0x5e, "updateConversationTitleAction"),
+                        )
                     } else if req.starts_with("GET /image-generation ") {
                         // Shape of 2026-11-24: `defaultImageModel` repeats the model with
                         // back-references and sorts before `models`.
@@ -1478,6 +1602,8 @@ mod tests {
                             ("text/x-component", flight(r#"{"success":true}"#))
                         } else if action == id(0x5d) {
                             assert!(req.ends_with(r#"[{"conversationId":"conv-9"}]"#), "{req}");
+                            ("text/x-component", flight(r#"{"success":true,"value":null}"#))
+                        } else if action == id(0x5e) {
                             ("text/x-component", flight(r#"{"success":true,"value":null}"#))
                         } else if action == id(0x7f) {
                             (
@@ -1627,6 +1753,13 @@ mod tests {
         assert_eq!(posted.lock().unwrap().len(), 2);
         assert!(backend.delete_conversation("../x".into()).await.is_err());
         assert_eq!(posted.lock().unwrap().len(), 2, "bad ids are refused before asking the server");
+        // #130: renaming there too (the action ships with the start page).
+        backend.rename_conversation("conv-9".into(), "  Elternabend  ".into()).await.unwrap();
+        assert_eq!(posted.lock().unwrap().len(), 3);
+        let last = posted.lock().unwrap().last().cloned().unwrap();
+        assert!(last.ends_with(r#"[{"conversationId":"conv-9","name":"Elternabend"}]"#), "{last}");
+        assert!(backend.rename_conversation("../x".into(), "a".into()).await.is_err());
+        assert_eq!(posted.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

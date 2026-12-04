@@ -230,6 +230,41 @@ fn deleting_in_ais_chat_needs_an_explicit_yes_for_one_chat() {
     assert!(engine.state().conversation(&refused).is_some(), "kept here when AIS.chat refuses");
 }
 
+/// #130: renaming a chat with AIS.chat renames it there too; when AIS.chat refuses, the title
+/// here changes anyway and the result says so. Chats with other services ask nobody.
+#[test]
+fn renaming_an_ais_chat_renames_it_there_too() {
+    let (engine, posted) = crate::tests::ais_engine();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    // updateConversationTitleAction has the id 5e5e… in the scripted AIS.chat.
+    let rename_action = format!("next-action: {}", "5e".repeat(21));
+    let renames = || posted.lock().unwrap().iter().filter(|r| r.contains(&rename_action)).count();
+    let out = engine.call("chat.rename", json!({"id": conv, "title": "Elternabend 7b"})).unwrap();
+    assert_eq!(out["ais_chat"], true, "{out}");
+    assert_eq!(renames(), 1);
+    let req = posted.lock().unwrap().iter().rev().find(|r| r.contains(&rename_action)).cloned().unwrap();
+    assert!(req.ends_with(&format!(r#"[{{"conversationId":"{conv}","name":"Elternabend 7b"}}]"#)), "{req}");
+    assert_eq!(engine.state().conversation(&conv).unwrap().title, "Elternabend 7b");
+    // AIS.chat refuses: renamed here anyway, with a hint.
+    engine.ctx().update(|s| s.conversations.iter_mut().filter(|x| x.id == conv).for_each(|x| x.remote_id = Some("geschuetzt".into())));
+    let out = engine.call("chat.rename", json!({"id": conv, "title": "Nur hier"})).unwrap();
+    assert_eq!(out["ais_chat"], false);
+    assert!(out["hint"].as_str().unwrap().contains("Nur hier umbenannt"), "{out}");
+    assert_eq!(engine.state().conversation(&conv).unwrap().title, "Nur hier");
+}
+
+/// #130: a chat with another service is renamed here only, without asking anybody.
+#[test]
+fn renaming_a_chat_with_another_service_asks_nobody() {
+    let (engine, _) = engine_with(plain);
+    let conv = chat_with(&engine, "Hallo");
+    let out = engine.call("chat.rename", json!({"id": conv, "title": "Neu"})).unwrap();
+    assert_eq!(out["ais_chat"], false);
+    assert!(out.get("hint").is_none());
+    assert_eq!(engine.state().conversation(&conv).unwrap().title, "Neu");
+}
+
 /// #77: the yes for AIS.chat is refused for a chat with another service.
 #[test]
 fn deleting_in_ais_chat_only_for_ais_chats() {

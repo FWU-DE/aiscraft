@@ -260,7 +260,15 @@ impl ActionDecoder {
         let Some(rid) = self.result_id else { return };
         let Some(raw) = self.json.get(&rid).cloned() else { return };
         let resolved = self.resolve(&raw, 0);
-        if let Some(sid) = raw.get(&self.stream_field).and_then(Value::as_str).and_then(parse_ref) {
+        // The stream is a field of the result, or (AIS.chat since #1764, `runServerAction`) of
+        // its `value`: `{"success": true, "value": {"stream": "$@2", …}}`, inline or as a row.
+        let wrapped = match raw.get("value") {
+            Some(Value::String(s)) => parse_ref(s).and_then(|i| self.json.get(&i)).cloned(),
+            Some(v @ Value::Object(_)) => Some(v.clone()),
+            _ => None,
+        };
+        let field = |v: &Value| v.get(&self.stream_field).and_then(Value::as_str).and_then(parse_ref);
+        if let Some(sid) = field(&raw).or_else(|| wrapped.as_ref().and_then(field)) {
             self.stream_id = Some(sid);
         }
         self.result_sent = true;
@@ -352,6 +360,23 @@ mod tests {
                 ],
                 "split {split}"
             );
+        }
+    }
+
+    /// AIS.chat #1764 (`runServerAction`): the stream sits in the result's `value`, inline or
+    /// as a row of its own.
+    #[test]
+    fn finds_the_stream_inside_a_wrapped_result() {
+        for r in [
+            "0:{\"a\":\"$@1\"}\n1:{\"success\":true,\"value\":{\"stream\":\"$2\",\"messageId\":\"m1\"}}\n2:R\n2:T5,Hallo2:C\n",
+            "0:{\"a\":\"$@1\"}\n3:{\"stream\":\"$2\",\"messageId\":\"m1\"}\n1:{\"success\":true,\"value\":\"$3\"}\n2:R\n2:T5,Hallo2:C\n",
+        ] {
+            for split in [1, 5, 1000] {
+                let ev = decode_all(r.as_bytes(), split);
+                assert!(matches!(ev.first(), Some(ActionEvent::Result(v)) if v["value"]["messageId"] == "m1"), "{ev:?}");
+                assert!(ev.contains(&ActionEvent::Chunk("Hallo".into())), "{ev:?}");
+                assert_eq!(ev.last(), Some(&ActionEvent::Closed));
+            }
         }
     }
 
