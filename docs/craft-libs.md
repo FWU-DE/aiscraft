@@ -48,7 +48,7 @@ Fork = needs the storytold egui fork (`[patch.crates-io]`, see below).
 | craft-zip | ZIP from untrusted files: entry-count guard, budgeted reads, duplicate detection, deterministic writer | — | exact: `.h5p` packages are zips (#59) | no | **adopted** (`learn/h5p.rs`: H5P packages read and written; entry names and file types checked by us; `ext/package.rs`: `.mcpb` connector packages and zipped plug-ins unpacked, links refused, #43) |
 | craft-pdf | PDF read/render (hayro), write (Krilla), Standard-14 metrics, object layer (`cos`) | — | `write` needs the vendored Krilla through a `[patch.crates-io]` entry, an embedded font and our own text layout; feature `fonts` alone has the Standard-14 metrics and WinAnsi encoding without dependencies | no | **adopted, features `fonts`, `cos` and `raster`** (see below; `cos` builds the page subset of #47; `raster` draws the worksheet print preview and needs craft-libs' vendored hayro and vello through `[patch.crates-io]` git entries at the same pin); the interpreter behind `raster` also reads the text of PDFs for project knowledge (#32, `attach/pdf_text.rs`: a text device over `craft_pdf::interpret_page`, glyph positions with kurbo) |
 | craft-flow | The flow model behind craft-markdown | pulldown-cmark (HTML export, PDF layout) | comes with craft-markdown | no | indirect |
-| craft-math | Equations as one tree (OMML, MathML, LaTeX math, UnicodeMath), bounded readers | — | `math_latex::parse_latex` reads the formulas in answers and documents (#36); layout and drawing are ours (`ui/src/math.rs`) | no | **adopted** |
+| craft-math | Equations as one tree (OMML, MathML, LaTeX math, UnicodeMath), bounded readers | — | `math_latex::parse_latex` reads the formulas in answers and documents (#36) and printed worksheets (#112); layout and drawing are ours (`ui/src/math.rs`, `engine/src/office/formula.rs`) | no | **adopted** |
 | craft-latex | Whole LaTeX documents to and from the craft-flow model | — | answers hold formulas, not `.tex` documents | no | later (LaTeX export with #38) |
 | craft-ical, craft-vcard | iCalendar content lines and dates, vCard contacts | — | `.ics` → a readable list of events, `.vcf` → contacts as Markdown before an AIS.chat upload (`attach/docs.rs`, #45); `.vcf` class lists for „Namen schützen“ (`privacy/detect.rs`, #55) ; dates from an answer written as `.ics` (content lines, folding, escaping, `write_vtimezone`; the `VEVENT`s are ours, `learn/calendar.rs`, #51) | no | **adopted** (attachments, calendar files, CalDAV events of connected apps, #26) |
 | craft-dav | WebDAV multistatus (CalDAV/CardDAV) from hostile bytes, no I/O | — | CalDAV calendars of „Apps verbinden“ (#26): `PROPFIND` and `calendar-query` answers read with `parse_multistatus`; requests, basic auth and discovery are ours (`accounts/providers.rs`), the events go through the craft-ical reader of `attach/docs.rs` | no | **adopted** (#26) |
@@ -77,6 +77,22 @@ pages with Helvetica and Courier, which every viewer has, so no font is embedded
 a bundled font file and still leaves pagination and line breaking to the app. Limit: characters
 outside WinAnsi (emoji, Greek, CJK) print as a stand-in or `?`. Switch to `write` with an
 embedded Unicode font when that matters.
+
+### Printed worksheets (#112)
+
+Worksheets have their own renderer that draws the page directly (`learn/sheet_pdf.rs` on
+`office/canvas.rs`): rows of drawing operations (text, lines, boxes, circles, paths), a pager
+that keeps each task on one page, A4 with header, footer and page numbers. Text is **embedded**:
+Barlow (Regular, SemiBold, Bold from `crates/ui/assets/fonts`, OFL) with subsets of Noto Sans,
+Noto Sans Math and Noto Sans Symbols 2 (OFL, `crates/engine/assets/fonts`, sources and checksums
+in `QUELLEN.txt`) for Greek, Cyrillic, arrows and ✓. `office/font.rs` reads the faces (cmap,
+advances), empties the unused glyphs (glyph ids unchanged) and writes Type0/CIDFontType2 fonts
+with `/W` and a ToUnicode CMap, so text copies and the print preview (craft-pdf `raster`, hayro)
+draws it. No craft-libs crate does this yet: craft-font-catalog reads names and embedding
+rights only, craft-fonts-build subsets at build time with skera (not in our tree), and Krilla
+(`write`) would still need the vendored patch. Formulas: `craft_math::math_latex::parse_latex`,
+laid out for paper in `office/formula.rs` (the same rules as `ui/src/math.rs`). Word export
+stays on Markdown (`print::worksheet_markdown` → craft-docx).
 
 ## Update check
 

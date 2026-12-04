@@ -46,6 +46,9 @@ directories.workspace = true
 log.workspace = true
 regex.workspace = true
 base64 = "0.22"
+# Compressed streams (fonts, pages) in the worksheet PDFs (#112); already in the tree.
+flate2 = "1.1"
+craft-math.workspace = true
 # Glyph positions from craft-pdf's interpreter (PDF text for project knowledge, #32); already in the tree.
 kurbo = "0.13"
 yrs = "0.28"

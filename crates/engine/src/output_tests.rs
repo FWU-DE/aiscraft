@@ -101,6 +101,10 @@ fn exports_are_labelled_as_ai_generated() {
     let out = engine.call("worksheet.export", json!({"id": ws, "format": "markdown"})).unwrap();
     let ws_md = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(out["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert!(ws_md.contains("Erstellt mit KI (AIS.chat"), "{ws_md}");
+    // The printed sheet carries it in the footer of every page (#112).
+    let out = engine.call("worksheet.export", json!({"id": ws, "format": "pdf"})).unwrap();
+    let ws_pdf = crate::attach::pdf_text::text(&base64::engine::general_purpose::STANDARD.decode(out["base64"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(ws_pdf.contains("Erstellt mit KI (AIS.chat") && ws_pdf.contains("Seite 1 von 1"), "{ws_pdf}");
     let json_out = engine.call("worksheet.export", json!({"id": ws, "format": "json"})).unwrap();
     let ws_json = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(json_out["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert!(!ws_json.contains("Erstellt mit KI"), "the editable JSON stays clean");

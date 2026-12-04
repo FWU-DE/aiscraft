@@ -1,0 +1,23 @@
+Schriften für die PDF-Arbeitsblätter (#112)
+
+Barlow (Regular, SemiBold, Bold) liegt in crates/ui/assets/fonts (OFL-1.1, Lizenz dort in OFL.txt)
+und ist die Hauptschrift. Die Dateien hier ergänzen Zeichen, die Barlow fehlen. Alle drei stehen
+unter der SIL Open Font License 1.1 (OFL-Noto.txt) und sind Teilmengen der Originale von Google
+Fonts (npm-Pakete @expo-google-fonts/noto-sans 0.4.2, noto-sans-math 0.4.2, noto-sans-symbols-2
+0.4.1), geschnitten mit fontTools 4.69.1 (pyftsubset --no-hinting --layout-features=
+--drop-tables+=MATH,GSUB,GPOS,GDEF,STAT,vhea,vmtx,gasp):
+
+NotoSans-Regular-Teil.ttf          aus NotoSans_400Regular.ttf (Version 2.015,
+                                   SHA-256 fe8c022f48d8dd29f17b744d16f9346f4357e16f7d4f7be58b000ae7c291b614)
+                                   Zeichen: U+0100-024F, U+0370-03FF, U+0400-045F, U+2000-206F,
+                                   U+2070-209F, U+20A0-20CF, U+2100-218F (Latein erweitert,
+                                   Griechisch, Kyrillisch, Satzzeichen, Hoch-/Tiefzahlen, Währungen)
+NotoSansMath-Regular-Teil.ttf      aus NotoSansMath_400Regular.ttf
+                                   (SHA-256 b4a1dfdbfa13b4755e5eac20cb25c1d17ed5a745ceb89639595e8cf45a2b1e07)
+                                   Zeichen: U+2190-23FF, U+25A0-25FF, U+27C0-27FF (Pfeile,
+                                   mathematische Operatoren, technische Zeichen, geometrische Formen)
+NotoSansSymbols2-Regular-Teil.ttf  aus NotoSansSymbols2_400Regular.ttf
+                                   (SHA-256 f67f40c65f929f029827ab37cfdc4897dfd9ae3c28d9e98ba46e0d52e39eb97e)
+                                   Zeichen: U+2600-27BF (Symbole, Dingbats wie ✓ ✗)
+
+Die OFL erlaubt veränderte Fassungen; Noto hat keinen reservierten Schriftnamen.

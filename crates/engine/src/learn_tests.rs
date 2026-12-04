@@ -528,12 +528,14 @@ fn worksheet_flow_end_to_end() {
     let dir = tmp_dir("ws");
     let pdf = dir.join("a.pdf");
     engine.call("worksheet.export", json!({"id": id, "format": "pdf", "path": pdf.display().to_string()})).unwrap();
-    let a = String::from_utf8_lossy(&std::fs::read(&pdf).unwrap()).into_owned();
-    assert!(a.starts_with("%PDF") && a.contains("Sortiere"));
+    let bytes = std::fs::read(&pdf).unwrap();
+    // The PDF embeds its font; its text is read the way a PDF reader copies it.
+    let a = crate::attach::pdf_text::text(&bytes).unwrap();
+    assert!(bytes.starts_with(b"%PDF") && a.contains("Sortiere"), "{a}");
     assert!(!a.contains("Kuerzen mit 2"), "no solutions on the sheet");
     let sol = engine.call("worksheet.export", json!({"id": id, "format": "pdf", "variant": "loesung"})).unwrap();
     use base64::Engine as _;
-    let sol = String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(sol["base64"].as_str().unwrap()).unwrap()).into_owned();
+    let sol = crate::attach::pdf_text::text(&base64::engine::general_purpose::STANDARD.decode(sol["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert!(sol.contains("Kuerzen mit 2"), "solutions on the solution sheet");
     let docx = dir.join("a.docx");
     engine.call("worksheet.export", json!({"id": id, "format": "docx", "path": docx.display().to_string()})).unwrap();
@@ -610,7 +612,7 @@ fn worksheet_groups_hints_feedback_and_word_bank() {
     use base64::Engine as _;
     let pdf = |variant: &str| {
         let out = engine.call("worksheet.export", json!({"id": id, "format": "pdf", "variant": variant})).unwrap();
-        String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(out["base64"].as_str().unwrap()).unwrap()).into_owned()
+        crate::attach::pdf_text::text(&base64::engine::general_purpose::STANDARD.decode(out["base64"].as_str().unwrap()).unwrap()).unwrap()
     };
     let (a, l) = (pdf("arbeitsblatt"), pdf("loesung"));
     assert!(a.contains("Saeugetiere") && a.contains("Fisch") && a.contains("Wie atmet er?") && !a.contains("Er hat Lungen"));

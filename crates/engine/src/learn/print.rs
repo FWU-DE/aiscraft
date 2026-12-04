@@ -1,6 +1,6 @@
 //! Worksheets on paper: the sheet (answer lines and boxes, gaps as lines) and the solution
-//! sheet, as Markdown that the PDF writer (`office/pdf.rs`) and craft-docx turn into files.
-//! Only WinAnsi characters, so the PDF prints them: `( )` and `[ ]` instead of ballot boxes.
+//! sheet. The PDF is drawn directly by `sheet_pdf.rs` (#112: check boxes, writing lines, page
+//! layout, embedded Unicode font); the Markdown here feeds the Word and Markdown exports.
 
 use aiscraft_core::Result;
 use aiscraft_core::worksheet::{ClozePart, TaskBody, Worksheet, category_items, cloze_parts, cloze_word_bank, display_order, points_text as points};
@@ -218,8 +218,14 @@ pub fn worksheet_markdown(ws: &Worksheet, v: Variant) -> String {
     o
 }
 
+/// The printed sheet as PDF, without the AI note.
 pub fn worksheet_pdf(ws: &Worksheet, v: Variant) -> Result<Vec<u8>> {
-    crate::office::pdf::markdown_pdf(&format!("{} ({})", ws.title, v.label()), &worksheet_markdown(ws, v))
+    super::sheet_pdf::render(ws, v, None)
+}
+
+/// The printed sheet as PDF with the AI note (#57) in the footer.
+pub fn worksheet_pdf_noted(ws: &Worksheet, v: Variant, note: Option<&crate::ai_label::Note>) -> Result<Vec<u8>> {
+    super::sheet_pdf::render(ws, v, note)
 }
 
 /// One page of the print preview: `width` × `height` RGBA8 pixels, opaque.
@@ -262,130 +268,5 @@ pub fn worksheet_docx(ws: &Worksheet, v: Variant) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-    use super::*;
-    use aiscraft_core::worksheet::from_value;
-    use serde_json::json;
-
-    fn sheet(extra: usize) -> Worksheet {
-        let mut tasks = vec![
-            json!({"type": "choice", "prompt": "Welcher Bruch ist groesser?", "options": [{"text": "Einhalb", "correct": true}, {"text": "Eindrittel"}]}),
-            json!({"type": "cloze", "prompt": "Ergaenze", "text": "Ein Halb ist [[Zweiviertel]]."}),
-            json!({"type": "matching", "prompt": "Ordne zu", "pairs": [["Haelfte", "Einhalb"], ["Viertel", "Einviertel"], ["Drittel", "Eindrittel"]]}),
-            json!({"type": "ordering", "prompt": "Sortiere", "items": ["klein", "mittel", "gross"]}),
-            json!({"type": "numeric", "prompt": "Dezimal", "answer": 0.75, "unit": "m"}),
-            json!({"type": "free_text", "prompt": "Erklaere", "sample": "Musterantwort", "lines": 3}),
-        ];
-        for i in 0..extra {
-            tasks.push(json!({"type": "free_text", "prompt": format!("Zusatzaufgabe {i}"), "lines": 8}));
-        }
-        from_value(&json!({"title": "Brueche", "subject": "Mathe", "grade": "6", "tasks": tasks})).unwrap().0
-    }
-
-    #[test]
-    fn sheet_and_solution_differ() {
-        let ws = sheet(0);
-        let a = worksheet_markdown(&ws, Variant::Sheet);
-        let l = worksheet_markdown(&ws, Variant::Solution);
-        assert!(a.contains("( ) Einhalb") && !a.contains("Zweiviertel") && !a.contains("Musterantwort"));
-        assert!(l.contains("(x) **Einhalb**") && l.contains("**Zweiviertel**") && l.contains("Musterantwort"));
-        assert!(a.contains("Name:"));
-        let pdf = String::from_utf8_lossy(&worksheet_pdf(&ws, Variant::Sheet).unwrap()).into_owned();
-        assert!(pdf.contains("Welcher Bruch ist groesser?") || pdf.contains("groesser"), "task text in the PDF");
-        assert!(pdf.contains("/Count 1"));
-        let docx = worksheet_docx(&ws, Variant::Solution).unwrap();
-        assert!(docx.starts_with(b"PK"));
-    }
-
-    #[test]
-    fn preview_renders_every_printed_page() {
-        let ws = sheet(12);
-        let pdf = String::from_utf8_lossy(&worksheet_pdf(&ws, Variant::Sheet).unwrap()).into_owned();
-        let count: usize = pdf.split("/Count ").nth(1).and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).unwrap();
-        let pages = worksheet_preview(&ws, Variant::Sheet, 600).unwrap();
-        assert_eq!(pages.len(), count, "one picture per printed page");
-        let ink = |p: &PreviewPage| p.rgba.as_chunks::<4>().0.iter().filter(|px| px[0] < 128).count();
-        for p in &pages {
-            assert_eq!(p.width, 600);
-            assert!(p.height > p.width, "portrait paper");
-            assert_eq!(p.rgba.len(), (p.width * p.height * 4) as usize);
-            assert!(p.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "opaque paper");
-        }
-        assert!(ink(&pages[0]) > 500, "text drawn on the first page");
-        // The solution sheet looks different from the worksheet.
-        let sol = worksheet_preview(&ws, Variant::Solution, 600).unwrap();
-        assert!(sol.first().map(|p| &p.rgba) != pages.first().map(|p| &p.rgba));
-        // Absurd widths are clamped, never a huge allocation.
-        assert_eq!(worksheet_preview(&ws, Variant::Sheet, u32::MAX).unwrap()[0].width, 3000);
-    }
-
-    #[test]
-    fn new_task_parts_print_on_sheet_and_solution() {
-        let ws = from_value(&json!({"title": "Tiere", "tasks": [
-            {"type": "categorize", "prompt": "Sortiere", "categories": [{"name": "Saeugetiere", "items": ["Wal", "Fledermaus", "Igel"]}, {"name": "Fische", "items": ["Hai"]}]},
-            {"type": "cloze", "prompt": "Ergaenze", "text": "Der Wal ist ein [[Saeugetier]].", "word_bank": true, "distractors": ["Fisch"]},
-            {"type": "choice", "prompt": "Welches?", "hints": ["Erster Tipp", "Zweiter Tipp"],
-             "options": [{"text": "Wal", "correct": true}, {"text": "Hai", "feedback": "Der Hai atmet mit Kiemen"}]}
-        ]})).unwrap().0;
-        let a = worksheet_markdown(&ws, Variant::Sheet);
-        let l = worksheet_markdown(&ws, Variant::Solution);
-        // Categorize: word box and one column per group, filled only on the solution sheet.
-        assert!(a.contains("| Saeugetiere | Fische |") && l.contains("| Saeugetiere | Fische |"));
-        assert!(a.contains("Wörter:") && a.contains("Fledermaus") && a.contains("Hai"));
-        assert!(l.contains("| Igel |  |") && !l.contains("Wörter:"));
-        assert_eq!(a.lines().filter(|r| r.starts_with("| \\_")).count(), 3, "three empty rows for the largest group");
-        // Word bank with the distractor on the sheet only.
-        assert!(a.contains("Fisch") && a.contains("Saeugetier"));
-        // Hints: the first on the sheet, all on the solution sheet; option feedback only there.
-        assert!(a.contains("Tipp: Erster Tipp") && !a.contains("Zweiter Tipp"));
-        assert!(l.contains("1. Erster Tipp") && l.contains("2. Zweiter Tipp"));
-        assert!(l.contains("Kiemen") && !a.contains("Kiemen"));
-        for v in [Variant::Sheet, Variant::Solution] {
-            let pdf = String::from_utf8_lossy(&worksheet_pdf(&ws, v).unwrap()).into_owned();
-            assert!(pdf.contains("Saeugetiere"), "group names in the PDF");
-            assert!(worksheet_docx(&ws, v).unwrap().starts_with(b"PK"));
-        }
-    }
-
-    #[test]
-    fn sheets_without_points_print_no_points() {
-        let mut ws = sheet(0);
-        for v in [Variant::Sheet, Variant::Solution] {
-            let md = worksheet_markdown(&ws, v);
-            assert!(md.contains("(1 Punkt)") && md.contains("Gesamt:"), "with points: {md}");
-        }
-        ws.points = false;
-        for v in [Variant::Sheet, Variant::Solution] {
-            let md = worksheet_markdown(&ws, v);
-            assert!(!md.contains("Punkt") && !md.contains("Gesamt"), "{v:?}: {md}");
-            assert!(md.contains("**1. Welcher Bruch ist groesser?**"), "the task line stays");
-            // The PDF (which the print preview renders) and Word say no points either.
-            let pdf = String::from_utf8_lossy(&worksheet_pdf(&ws, v).unwrap()).into_owned();
-            assert!(pdf.contains("groesser") && !pdf.contains("Punkt") && !pdf.contains("Gesamt"));
-            let docx = worksheet_docx(&ws, v).unwrap();
-            assert!(docx.starts_with(b"PK"));
-            let mut zip = craft_zip::Archive::open(&docx, craft_zip::Limits { max_entries: 1000, max_total_bytes: 50 << 20 }).unwrap();
-            let xml = String::from_utf8(zip.read("word/document.xml", 8 << 20).unwrap().unwrap()).unwrap();
-            assert!(xml.contains("groesser") && !xml.contains("Punkt"), "{v:?}");
-        }
-        // The preview pages differ from the sheet with points (the lines are gone).
-        let mut with = ws.clone();
-        with.points = true;
-        let a = worksheet_preview(&ws, Variant::Sheet, 600).unwrap();
-        let b = worksheet_preview(&with, Variant::Sheet, 600).unwrap();
-        assert!(a.first().map(|p| &p.rgba) != b.first().map(|p| &p.rgba));
-    }
-
-    #[test]
-    fn long_sheets_get_more_pages() {
-        let pdf = String::from_utf8_lossy(&worksheet_pdf(&sheet(12), Variant::Sheet).unwrap()).into_owned();
-        let count: usize = pdf.split("/Count ").nth(1).and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).unwrap();
-        assert!(count >= 3, "{count} pages");
-        assert_eq!(pdf.matches("/Type /Page ").count(), count);
-        // The solution sheet has no answer lines, so it is shorter.
-        let sol = String::from_utf8_lossy(&worksheet_pdf(&sheet(12), Variant::Solution).unwrap()).into_owned();
-        let sol_count: usize = sol.split("/Count ").nth(1).and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).unwrap();
-        assert!(sol_count < count);
-    }
-}
+#[path = "print_tests.rs"]
+mod tests;
