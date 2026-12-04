@@ -371,8 +371,7 @@ pub(crate) fn active(c: &Ctx, sources: &Sources, project: Option<&str>) -> bool 
 }
 
 fn year() -> i32 {
-    use chrono::Datelike;
-    chrono::Local::now().year()
+    i32::from(jiff::ZonedDateTime::now().year())
 }
 
 fn detector(c: &Ctx, project: Option<&str>, m: &Mapping, extra: &[String]) -> Detector {

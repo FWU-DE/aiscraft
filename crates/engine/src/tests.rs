@@ -1353,7 +1353,7 @@ fn upstreams_file_names_repo_compared_and_date() {
         assert!(repo.split('/').count() == 2 && !repo.starts_with('/') && !repo.ends_with('/'), "{key}: repo owner/name");
         assert!(!u["compared"].as_str().unwrap_or("").trim().is_empty(), "{key}: compared");
         let date = u["date"].as_str().unwrap_or("");
-        assert!(chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok(), "{key}: date {date:?}");
+        assert!(jiff::civil::Date::strptime("%Y-%m-%d", date).is_ok(), "{key}: date {date:?}");
         assert!(u.get("issues").is_none_or(|i| i.as_array().is_some_and(|a| a.iter().all(Value::is_u64))), "{key}: issues are numbers");
     }
     let sha = v["ais-chat"]["compared"].as_str().unwrap_or("");

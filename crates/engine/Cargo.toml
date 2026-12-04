@@ -53,7 +53,8 @@ hmac = "0.12"
 sha1 = "0.10"
 # Checksums of the optional downloads: H5P player (#62), name recognition (#73).
 sha2 = "0.10"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+# Dates and time zones (#109, replaces chrono): system zone and tz database.
+jiff = { version = "1", features = ["serde"] }
 notify-rust = { version = "4", default-features = false, features = ["z"] }
 webbrowser = "1"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

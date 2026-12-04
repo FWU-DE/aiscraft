@@ -23,8 +23,10 @@ yanked = "warn"
 # Each ignore names the advisory, why it does not apply or why no fix exists, and the issue that
 # tracks it. Never ignore a vulnerability that has a fixed version: update instead.
 ignore = [
-  # chrono is unmaintained, no safe upgrade exists; not a vulnerability. Moving to jiff: #109.
-  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix; migration tracked in #109" },
+  # chrono is unmaintained, no safe upgrade exists; not a vulnerability. The engine no longer uses
+  # it directly (jiff since #109); the remaining users are craft-libs crates (craft-ical,
+  # craft-dav, craft-docx, craft-pdf, ...), whose move away from chrono is up to craft-libs.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix; the engine uses jiff (#109), only craft-libs crates still pull chrono in" },
 ]
 
 [licenses]

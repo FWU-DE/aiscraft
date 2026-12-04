@@ -152,19 +152,18 @@ const MONTHS: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Jul
 
 /// `2026-12-12T19:00:00+01:00` → „Sa, 12. Dez. 2026, 19:00“; anything else stays as it is.
 fn readable_date(s: &str) -> Option<String> {
-    use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
+    use jiff::civil::{Date, DateTime};
     let t = s.trim();
-    let (date, time): (NaiveDate, Option<(u32, u32)>) = if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(t) {
-        (dt.date_naive(), Some((dt.hour(), dt.minute())))
-    } else if let Some(dt) =
-        ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"].iter().find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
-    {
+    let (date, time): (Date, Option<(i8, i8)>) = if let Some(p) = t.parse::<jiff::Timestamp>().ok().and_then(|_| jiff::fmt::temporal::Pieces::parse(t).ok()) {
+        // RFC 3339 with an offset: the date and time as written, in that offset.
+        (p.date(), p.time().map(|tm| (tm.hour(), tm.minute())))
+    } else if let Some(dt) = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"].iter().find_map(|f| DateTime::strptime(f, t).ok()) {
         (dt.date(), Some((dt.hour(), dt.minute())))
     } else {
-        (NaiveDate::parse_from_str(t, "%Y-%m-%d").ok()?, None)
+        (Date::strptime("%Y-%m-%d", t).ok()?, None)
     };
-    let wd = WEEKDAYS.get(date.weekday().num_days_from_monday() as usize)?;
-    let mon = MONTHS.get(date.month0() as usize)?;
+    let wd = WEEKDAYS.get(usize::from(date.weekday().to_monday_zero_offset().unsigned_abs()))?;
+    let mon = MONTHS.get(usize::from(date.month().unsigned_abs()).checked_sub(1)?)?;
     let mut out = format!("{wd}, {}. {mon} {}", date.day(), date.year());
     if let Some((h, m)) = time {
         out.push_str(&format!(", {h:02}:{m:02}"));

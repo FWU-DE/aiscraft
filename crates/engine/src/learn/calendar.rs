@@ -7,9 +7,11 @@
 //! So a model's broken folding, missing `UID`/`DTSTAMP` or wrong escaping never reaches the
 //! calendar program.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
-use craft_ical::values::{escape_text, format_date, format_local, format_utc, unescape_text};
+use craft_ical::values::{escape_text, format_local, format_utc, unescape_text};
 use craft_ical::{ContentLine, Lines, Transition, When, ZoneRules, fold, write_vtimezone};
+use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -31,8 +33,8 @@ const MAX_TEXT: usize = 2000;
 pub struct Event {
     pub title: String,
     /// Wall-clock time in Europe/Berlin; midnight for a whole day.
-    pub start: NaiveDateTime,
-    pub end: Option<NaiveDateTime>,
+    pub start: DateTime,
+    pub end: Option<DateTime>,
     pub all_day: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub location: String,
@@ -43,27 +45,51 @@ pub struct Event {
 impl Event {
     /// „Do., 03.12.2026, 19:00–20:30“ for cards and notices.
     pub fn when_label(&self) -> String {
-        let day = format!("{}, {}", weekday_de(self.start.weekday()), self.start.format("%d.%m.%Y"));
+        let day = format!("{}, {}", weekday_de(self.start.weekday()), civil_fmt("%d.%m.%Y", self.start));
         if self.all_day {
             return day;
         }
         match self.end {
-            Some(e) if e.date() == self.start.date() => format!("{day}, {}–{}", self.start.format("%H:%M"), e.format("%H:%M")),
-            _ => format!("{day}, {}", self.start.format("%H:%M")),
+            Some(e) if e.date() == self.start.date() => format!("{day}, {}–{}", civil_fmt("%H:%M", self.start), civil_fmt("%H:%M", e)),
+            _ => format!("{day}, {}", civil_fmt("%H:%M", self.start)),
         }
     }
 }
 
 fn weekday_de(d: Weekday) -> &'static str {
     match d {
-        Weekday::Mon => "Mo.",
-        Weekday::Tue => "Di.",
-        Weekday::Wed => "Mi.",
-        Weekday::Thu => "Do.",
-        Weekday::Fri => "Fr.",
-        Weekday::Sat => "Sa.",
-        Weekday::Sun => "So.",
+        Weekday::Monday => "Mo.",
+        Weekday::Tuesday => "Di.",
+        Weekday::Wednesday => "Mi.",
+        Weekday::Thursday => "Do.",
+        Weekday::Friday => "Fr.",
+        Weekday::Saturday => "Sa.",
+        Weekday::Sunday => "So.",
     }
+}
+
+/// `fmt` (strftime) of a wall-clock time; empty when it cannot be formatted.
+fn civil_fmt(fmt: &str, t: DateTime) -> String {
+    jiff::fmt::strtime::format(fmt, t).unwrap_or_default()
+}
+
+/// craft-ical's wall-clock value (its own chrono type) as ours, through its own writer.
+fn from_ical(w: When) -> Option<DateTime> {
+    DateTime::strptime("%Y%m%dT%H%M%S", format_local(w.local(&|ts| Berlin.offset_at(ts) / 60))).ok()
+}
+
+/// `20261012T090000` (floating) and `20261012`, as craft-ical writes them: years 1 to 9999.
+fn ical_local(t: DateTime) -> String {
+    civil_fmt("%Y%m%dT%H%M%S", t.max(DateTime::constant(1, 1, 1, 0, 0, 0, 0)))
+}
+
+fn ical_date(d: Date) -> String {
+    civil_fmt("%Y%m%d", d.to_datetime(Time::midnight()).max(DateTime::constant(1, 1, 1, 0, 0, 0, 0)))
+}
+
+/// The year of an instant (seconds since 1970) in UTC.
+fn utc_year(instant: i64) -> Option<i32> {
+    Timestamp::from_second(instant).ok().map(|t| i32::from(t.to_zoned_datetime(TimeZone::UTC).year()))
 }
 
 fn cap(s: &str) -> String {
@@ -77,20 +103,19 @@ fn cap(s: &str) -> String {
 /// October, 01:00 UTC). Enough for school dates; years before 1996 are written with today's rule.
 struct Berlin;
 
-fn last_sunday(year: i32, month: u32) -> Option<NaiveDate> {
-    let first_next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) }?;
-    let last = first_next.pred_opt()?;
-    Some(last - Duration::days(i64::from(last.weekday().num_days_from_sunday())))
+fn last_sunday(year: i32, month: i8) -> Option<Date> {
+    let last = Date::new(i16::try_from(year).ok()?, month, 1).ok()?.last_of_month();
+    last.checked_sub(i64::from(last.weekday().to_sunday_zero_offset()).days()).ok()
 }
 
 fn summer_bounds(year: i32) -> Option<(i64, i64)> {
-    let at = |d: NaiveDate| d.and_hms_opt(1, 0, 0).map(|t| t.and_utc().timestamp());
+    let at = |d: Date| d.to_datetime(Time::constant(1, 0, 0, 0)).to_zoned_datetime(TimeZone::UTC).ok().map(|t| t.timestamp().as_second());
     Some((at(last_sunday(year, 3)?)?, at(last_sunday(year, 10)?)?))
 }
 
 impl ZoneRules for Berlin {
     fn offset_at(&self, instant: i64) -> i32 {
-        let year = chrono::DateTime::from_timestamp(instant, 0).map(|d| d.year()).unwrap_or(2000);
+        let year = utc_year(instant).unwrap_or(2000);
         match summer_bounds(year) {
             Some((a, b)) if instant >= a && instant < b => 7200,
             _ => 3600,
@@ -98,7 +123,7 @@ impl ZoneRules for Berlin {
     }
 
     fn transitions(&self, from: i64, to: i64) -> Vec<Transition> {
-        let year = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.year()).unwrap_or(2000);
+        let year = |t: i64| utc_year(t).unwrap_or(2000);
         let mut out = Vec::new();
         for y in year(from)..=year(to).min(year(from).saturating_add(200)) {
             let Some((a, b)) = summer_bounds(y) else { continue };
@@ -190,12 +215,8 @@ fn event_of(props: &[ContentLine]) -> std::result::Result<Event, String> {
     let when = |name: &str| {
         get(name).and_then(|p| {
             let w = When::parse(&p.value)?;
-            Some(match w {
-                // UTC times are shown in Berlin.
-                When::Utc(_) => (w.local(&|ts| Berlin.offset_at(ts) / 60), false),
-                When::Date(_) => (w.wall(), true),
-                When::Local(t) => (t, false),
-            })
+            // UTC times are shown in Berlin; dates and local times as written.
+            Some((from_ical(w)?, matches!(w, When::Date(_))))
         })
     };
     let title = text("SUMMARY");
@@ -203,21 +224,21 @@ fn event_of(props: &[ContentLine]) -> std::result::Result<Event, String> {
         return Err("ohne Titel (SUMMARY)".into());
     }
     let (start, all_day) = when("DTSTART").ok_or("ohne gültiges Datum (DTSTART)")?;
-    let end = when("DTEND")
-        .map(|(e, _)| e)
-        .or_else(|| get("DURATION").and_then(|d| craft_ical::values::parse_duration(&d.value)).map(|s| start + Duration::seconds(s.clamp(0, 366 * 86_400))));
+    let end = when("DTEND").map(|(e, _)| e).or_else(|| {
+        get("DURATION").and_then(|d| craft_ical::values::parse_duration(&d.value)).and_then(|s| start.checked_add(s.clamp(0, 366 * 86_400).seconds()).ok())
+    });
     let end = end.filter(|e| *e > start);
     Ok(Event { title, start, end, all_day, location: text("LOCATION"), description: text("DESCRIPTION") })
 }
 
 /// A date as Germans write it: `3.12.2026`, `03.12.26`, `2026-12-03`, `3. Dezember 2026`,
 /// optionally after a weekday (`Do., 3.12.2026`).
-pub fn parse_date(s: &str) -> Option<NaiveDate> {
+pub fn parse_date(s: &str) -> Option<Date> {
     let s = s.trim().trim_matches(|c: char| c == '*' || c == '_');
     // Weekday in front.
     let s = s.get(s.find(|c: char| c.is_ascii_digit())?..)?;
     let s = s.trim();
-    if let Ok(d) = NaiveDate::parse_from_str(s.get(..s.len().min(10))?, "%Y-%m-%d") {
+    if let Ok(d) = Date::strptime("%Y-%m-%d", s.get(..s.len().min(10))?) {
         return Some(d);
     }
     let parts: Vec<&str> = s.split(|c: char| c == '.' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
@@ -231,7 +252,7 @@ pub fn parse_date(s: &str) -> Option<NaiveDate> {
         Some(y) => y,
         None => return None,
     };
-    NaiveDate::from_ymd_opt(year, month, day)
+    Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()
 }
 
 fn month_de(s: &str) -> Option<u32> {
@@ -242,14 +263,14 @@ fn month_de(s: &str) -> Option<u32> {
 }
 
 /// `19:00`, `19 Uhr`, `19.30 Uhr`, `8:15–9:00` (start and end).
-pub fn parse_times(s: &str) -> (Option<NaiveTime>, Option<NaiveTime>) {
+pub fn parse_times(s: &str) -> (Option<Time>, Option<Time>) {
     let one = |t: &str| {
         let t = t.trim().trim_end_matches("Uhr").trim();
         let (h, m) = match t.split_once([':', '.']) {
             Some((h, m)) => (h.trim().parse::<u32>().ok()?, m.trim().get(..2).unwrap_or(m.trim()).parse::<u32>().ok()?),
             None => (t.parse::<u32>().ok()?, 0),
         };
-        NaiveTime::from_hms_opt(h, m, 0)
+        Time::new(i8::try_from(h).ok()?, i8::try_from(m).ok()?, 0, 0).ok()
     };
     let mut parts = s.splitn(2, ['–', '-', '—']).map(str::to_string).collect::<Vec<_>>();
     if parts.len() < 2 {
@@ -298,11 +319,11 @@ pub fn table_events(answer: &str) -> Vec<Event> {
             // A time may stand in the date cell too („3.12.2026, 19 Uhr“).
             let tcell = time.and_then(|t| row.get(t)).cloned().or_else(|| row.get(dc).and_then(|c| c.split_once(',').map(|(_, t)| t.to_string())));
             let (from, to) = tcell.as_deref().map(parse_times).unwrap_or((None, None));
-            let start = d.and_time(from.unwrap_or(NaiveTime::MIN));
+            let start = d.to_datetime(from.unwrap_or(Time::midnight()));
             out.push(Event {
                 title,
                 start,
-                end: to.map(|t| d.and_time(t)).filter(|e| *e > start),
+                end: to.map(|t| d.to_datetime(t)).filter(|e| *e > start),
                 all_day: from.is_none(),
                 location: place.and_then(|p| row.get(p)).map(|p| cap(p)).unwrap_or_default(),
                 description: String::new(),
@@ -359,24 +380,25 @@ pub fn write_ics(events: &[Event], title: &str, stamp: i64, note: Option<&str>) 
     }
     fold(&mut out, &format!("X-WR-TIMEZONE:{TZID}"));
     let timed: Vec<&Event> = events.iter().filter(|e| !e.all_day).collect();
-    if let (Some(a), Some(b)) = (timed.iter().map(|e| e.start.year()).min(), timed.iter().map(|e| e.end.unwrap_or(e.start).year()).max()) {
+    if let (Some(a), Some(b)) = (timed.iter().map(|e| i32::from(e.start.year())).min(), timed.iter().map(|e| i32::from(e.end.unwrap_or(e.start).year())).max())
+    {
         write_vtimezone(&mut out, TZID, &Berlin, a, b);
     }
     let dtstamp = format_utc(stamp / 1000);
     for (i, e) in events.iter().take(MAX_EVENTS).enumerate() {
         fold(&mut out, "BEGIN:VEVENT");
         // Stable for the same event, so importing twice doesn't double it.
-        let uid = format!("{:x}-{i}@aiscraft", fnv(&format!("{}|{}", e.title, e.start)));
+        let uid = format!("{:x}-{i}@aiscraft", fnv(&format!("{}|{}", e.title, civil_fmt("%Y-%m-%d %H:%M:%S", e.start))));
         fold(&mut out, &format!("UID:{uid}"));
         fold(&mut out, &format!("DTSTAMP:{dtstamp}"));
         if e.all_day {
-            let end = e.end.map(|x| x.date()).filter(|d| *d > e.start.date()).unwrap_or_else(|| e.start.date() + Duration::days(1));
-            fold(&mut out, &format!("DTSTART;VALUE=DATE:{}", format_date(e.start.date())));
-            fold(&mut out, &format!("DTEND;VALUE=DATE:{}", format_date(end)));
+            let end = e.end.map(|x| x.date()).filter(|d| *d > e.start.date()).unwrap_or_else(|| e.start.date().tomorrow().unwrap_or(e.start.date()));
+            fold(&mut out, &format!("DTSTART;VALUE=DATE:{}", ical_date(e.start.date())));
+            fold(&mut out, &format!("DTEND;VALUE=DATE:{}", ical_date(end)));
         } else {
-            let end = e.end.unwrap_or(e.start + Duration::hours(1));
-            fold(&mut out, &format!("DTSTART;TZID={TZID}:{}", format_local(e.start)));
-            fold(&mut out, &format!("DTEND;TZID={TZID}:{}", format_local(end)));
+            let end = e.end.unwrap_or_else(|| e.start.checked_add(1.hour()).unwrap_or(e.start));
+            fold(&mut out, &format!("DTSTART;TZID={TZID}:{}", ical_local(e.start)));
+            fold(&mut out, &format!("DTEND;TZID={TZID}:{}", ical_local(end)));
         }
         fold(&mut out, &format!("SUMMARY:{}", escape_text(&e.title)));
         if !e.location.is_empty() {
@@ -407,12 +429,10 @@ fn events_of_value(v: &Value) -> std::result::Result<(Vec<Event>, Vec<String>), 
     for (i, e) in list.iter().take(MAX_EVENTS).enumerate() {
         let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let title = cap(&s("title"));
-        let start = When::parse(&s("start"));
+        let start = When::parse(&s("start")).and_then(|w| Some((from_ical(w)?, matches!(w, When::Date(_)))));
         match (title.is_empty(), start) {
-            (false, Some(w)) => {
-                let all_day = matches!(w, When::Date(_));
-                let start = w.local(&|ts| Berlin.offset_at(ts) / 60);
-                let end = When::parse(&s("end")).map(|x| x.local(&|ts| Berlin.offset_at(ts) / 60)).filter(|x| *x > start);
+            (false, Some((start, all_day))) => {
+                let end = When::parse(&s("end")).and_then(from_ical).filter(|x| *x > start);
                 events.push(Event { title, start, end, all_day, location: cap(&s("location")), description: cap(&s("description")) });
             }
             _ => problems.push(format!("Termin {}: Titel oder Datum fehlt", i + 1)),
@@ -555,7 +575,7 @@ mod tests {
         assert_eq!(events[0].title, "Elternabend 7b, mit Wahl");
         assert_eq!(events[0].when_label(), "Do., 03.12.2026, 19:00–20:30");
         assert!(events[1].all_day);
-        assert_eq!(events[2].start.format("%H:%M").to_string(), "10:00", "UTC in summer is 10:00 in Berlin");
+        assert_eq!(events[2].start.strftime("%H:%M").to_string(), "10:00", "UTC in summer is 10:00 in Berlin");
         let out = write_ics(&events, "Termine 7b", 1_700_000_000_000, Some("Erstellt mit KI"));
         assert!(out.contains("BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin") && out.contains("DAYLIGHT") && out.contains("STANDARD"), "{out}");
         assert!(out.contains("DTSTART;TZID=Europe/Berlin:20261203T190000") && out.contains("DTEND;VALUE=DATE:20270616"));
@@ -566,7 +586,7 @@ mod tests {
         let back = parse_ics(&out).unwrap().0;
         let key = |e: &Event| (e.title.clone(), e.start, e.all_day, e.location.clone());
         assert_eq!(back.iter().map(key).collect::<Vec<_>>(), events.iter().map(key).collect::<Vec<_>>());
-        assert_eq!((back[0].end, back[1].end), (events[0].end, Some(events[1].start + Duration::days(1))));
+        assert_eq!((back[0].end, back[1].end), (events[0].end, Some(events[1].start.checked_add(1.day()).unwrap())));
     }
 
     #[test]
@@ -576,10 +596,10 @@ mod tests {
         assert_eq!(ev.len(), 2);
         assert_eq!((ev[0].title.as_str(), ev[0].location.as_str()), ("Elternabend", "Aula"));
         assert_eq!(ev[0].when_label(), "Do., 03.12.2026, 19:00–20:30");
-        assert!(ev[1].all_day && ev[1].start.date() == NaiveDate::from_ymd_opt(2027, 6, 15).unwrap());
+        assert!(ev[1].all_day && ev[1].start.date() == jiff::civil::date(2027, 6, 15));
         assert!(table_events("| Name | Note |\n|---|---|\n| Ada | 1 |").is_empty());
-        assert_eq!(parse_date("2026-12-03"), NaiveDate::from_ymd_opt(2026, 12, 3));
-        assert_eq!(parse_date("03.12.26"), NaiveDate::from_ymd_opt(2026, 12, 3));
+        assert_eq!(parse_date("2026-12-03"), Some(jiff::civil::date(2026, 12, 3)));
+        assert_eq!(parse_date("03.12.26"), Some(jiff::civil::date(2026, 12, 3)));
         assert_eq!(parse_date("31.02.2026"), None);
         assert_eq!(events_in(&format!("```ics\n{ICS}\n```\n{md}")).0.len(), 3, "an ics block wins over a table");
     }

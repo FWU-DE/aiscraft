@@ -289,11 +289,11 @@ fn briefing_templates_say_what_is_missing() {
 
 /// 8:10 on the Monday `weeks` weeks before last week's Monday, local time.
 fn monday_at_8(weeks: i64) -> i64 {
-    use chrono::{Datelike, Local, TimeZone};
-    let today = Local::now().date_naive();
-    let last_monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()) + 7);
-    let day = last_monday - chrono::Duration::weeks(weeks);
-    Local.from_local_datetime(&day.and_hms_opt(8, 10, 0).unwrap()).earliest().unwrap().timestamp_millis()
+    use jiff::ToSpan;
+    let today = jiff::ZonedDateTime::now().date();
+    let last_monday = today.checked_sub((i64::from(today.weekday().to_monday_zero_offset()) + 7).days()).unwrap();
+    let day = last_monday.checked_sub(weeks.weeks()).unwrap();
+    day.at(8, 10, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().as_millisecond()
 }
 
 /// Sends `text` in a new chat and moves it to `at`.

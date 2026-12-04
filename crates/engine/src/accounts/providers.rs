@@ -9,7 +9,9 @@ use aiscraft_backends::http;
 use aiscraft_backends::oauth::encode;
 use aiscraft_core::{Error, Result};
 use base64::Engine as _;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use jiff::civil::{Date, DateTime};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use super::{Account, AccountSecret, access_token, endpoint, load_secret};
@@ -188,48 +190,68 @@ fn s(v: &Value, ptr: &str) -> String {
 }
 
 /// A time the person or the model wrote, in local time unless it carries a zone.
-pub(crate) fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_time(s: &str) -> Option<Timestamp> {
     let s = s.trim();
-    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-        return Some(t.with_timezone(&Utc));
+    if let Ok(t) = s.parse::<Timestamp>() {
+        return Some(t);
     }
     for f in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
-        if let Ok(n) = NaiveDateTime::parse_from_str(s, f) {
-            return Local.from_local_datetime(&n).earliest().map(|t| t.with_timezone(&Utc));
+        if let Ok(n) = DateTime::strptime(f, s) {
+            return local_instant(n);
         }
     }
-    let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().or_else(|| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok())?;
-    Local.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest().map(|t| t.with_timezone(&Utc))
+    let d = Date::strptime("%Y-%m-%d", s).ok().or_else(|| Date::strptime("%d.%m.%Y", s).ok())?;
+    local_instant(d.to_datetime(jiff::civil::Time::midnight()))
+}
+
+/// The instant of a local wall-clock time: the earlier one when it happens twice, `None` when
+/// the clock skips it.
+fn local_instant(t: DateTime) -> Option<Timestamp> {
+    let amb = TimeZone::system().to_ambiguous_timestamp(t);
+    if matches!(amb.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    amb.earlier().ok()
 }
 
 /// The span `from`..`to` of a calendar request.
-pub(crate) fn span(a: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+pub(crate) fn span(a: &Value) -> Result<(Timestamp, Timestamp)> {
     let from = match arg(a, "from") {
         f if f.is_empty() => {
-            let today = Local::now().date_naive().and_hms_opt(0, 0, 0).ok_or_else(|| Error::invalid("Datum"))?;
-            Local.from_local_datetime(&today).earliest().map(|t| t.with_timezone(&Utc)).ok_or_else(|| Error::invalid("Datum"))?
+            let today = jiff::ZonedDateTime::now().date().to_datetime(jiff::civil::Time::midnight());
+            local_instant(today).ok_or_else(|| Error::invalid("Datum"))?
         }
         f => parse_time(&f).ok_or_else(|| Error::invalid(format!("Unbekanntes Datum „{f}“ (z. B. 2026-12-01 oder 2026-12-01T08:00)")))?,
     };
     let to = match arg(a, "to") {
-        t if t.is_empty() => from + chrono::Duration::days(7),
+        t if t.is_empty() => from.checked_add(SignedDuration::from_hours(7 * 24)).map_err(|_| Error::invalid("Datum"))?,
         t => parse_time(&t).ok_or_else(|| Error::invalid(format!("Unbekanntes Datum „{t}“")))?,
     };
     if to <= from {
         return Err(Error::invalid("Das Ende liegt vor dem Beginn"));
     }
-    if to - from > chrono::Duration::days(MAX_DAYS) {
+    if from.duration_until(to) > SignedDuration::from_hours(MAX_DAYS * 24) {
         return Err(Error::invalid("Höchstens ein Jahr auf einmal"));
     }
     Ok((from, to))
 }
 
-fn local(t: DateTime<Utc>) -> String {
-    t.with_timezone(&Local).format("%d.%m.%Y %H:%M").to_string()
+fn local(t: Timestamp) -> String {
+    crate::clock::format("%d.%m.%Y %H:%M", &t.to_zoned_datetime(TimeZone::system()))
 }
 
-fn zulu(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+/// `fmt` (strftime) of an instant in UTC.
+fn utc_fmt(fmt: &str, t: Timestamp) -> String {
+    crate::clock::format(fmt, &t.to_zoned_datetime(TimeZone::UTC))
+}
+
+fn zulu(t: Timestamp) -> String {
+    utc_fmt("%Y-%m-%dT%H:%M:%SZ", t)
+}
+
+/// An RFC 3339 time from a service, in local time; empty when it is none.
+fn local_rfc3339(s: &str) -> String {
+    s.parse::<Timestamp>().map(local).unwrap_or_default()
 }
 
 /// An authorized request; one retry with a fresh token after a 401.
@@ -311,9 +333,9 @@ fn graph_who(v: &Value) -> String {
 fn graph_time(v: &Value) -> String {
     let raw = s(v, "/dateTime");
     let zone = s(v, "/timeZone");
-    match NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S%.f") {
-        Ok(n) if zone.eq_ignore_ascii_case("UTC") || zone.is_empty() => local(Utc.from_utc_datetime(&n)),
-        Ok(n) => format!("{} ({zone})", n.format("%d.%m.%Y %H:%M")),
+    match DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", &raw) {
+        Ok(n) if zone.eq_ignore_ascii_case("UTC") || zone.is_empty() => n.to_zoned_datetime(TimeZone::UTC).map(|z| local(z.timestamp())).unwrap_or(raw),
+        Ok(n) => format!("{} ({zone})", jiff::fmt::strtime::format("%d.%m.%Y %H:%M", n).unwrap_or_default()),
         Err(_) => raw,
     }
 }
@@ -335,7 +357,7 @@ async fn graph_mail_list(c: &Ctx, acc: &Account, a: &Value) -> Result<String> {
     Ok(list
         .iter()
         .map(|m| {
-            let when = DateTime::parse_from_rfc3339(&s(m, "/receivedDateTime")).map(|t| local(t.with_timezone(&Utc))).unwrap_or_default();
+            let when = local_rfc3339(&s(m, "/receivedDateTime"));
             format!(
                 "- {when} · {} · {} (ID {})\n  {}",
                 graph_who(m.get("from").unwrap_or(&Value::Null)),
@@ -353,7 +375,7 @@ async fn graph_mail_read(c: &Ctx, acc: &Account, a: &Value) -> Result<String> {
     let url = graph(c, &format!("/me/messages/{}?$select=subject,from,toRecipients,ccRecipients,receivedDateTime,body", encode(&id)));
     let m = get(c, acc, &url, &[PREFER_TEXT]).await?;
     let list = |key: &str| items(&m, key).iter().map(graph_who).collect::<Vec<_>>().join(", ");
-    let when = DateTime::parse_from_rfc3339(&s(&m, "/receivedDateTime")).map(|t| local(t.with_timezone(&Utc))).unwrap_or_default();
+    let when = local_rfc3339(&s(&m, "/receivedDateTime"));
     let body = m.pointer("/body/content").and_then(Value::as_str).unwrap_or("");
     let body = if s(&m, "/body/contentType").eq_ignore_ascii_case("html") { strip_html(body) } else { body.to_string() };
     Ok(format!(
@@ -419,7 +441,7 @@ async fn graph_events(c: &Ctx, acc: &Account, a: &Value) -> Result<String> {
         .join("\n"))
 }
 
-fn event_times(a: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+fn event_times(a: &Value) -> Result<(Timestamp, Timestamp)> {
     let start = parse_time(&req(a, "start")?).ok_or_else(|| Error::invalid("Unbekannter Beginn (z. B. 2026-12-01T10:00)"))?;
     let end = parse_time(&req(a, "end")?).ok_or_else(|| Error::invalid("Unbekanntes Ende"))?;
     if end <= start {
@@ -432,8 +454,8 @@ async fn graph_event_create(c: &Ctx, acc: &Account, a: &Value) -> Result<String>
     let (start, end) = event_times(a)?;
     let body = json!({
         "subject": one_line(&req(a, "title")?),
-        "start": {"dateTime": start.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC"},
-        "end": {"dateTime": end.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC"},
+        "start": {"dateTime": utc_fmt("%Y-%m-%dT%H:%M:%S", start), "timeZone": "UTC"},
+        "end": {"dateTime": utc_fmt("%Y-%m-%dT%H:%M:%S", end), "timeZone": "UTC"},
         "location": {"displayName": one_line(&arg(a, "location"))},
     });
     let v = post(c, acc, &graph(c, "/me/events"), &body).await?;
@@ -442,7 +464,7 @@ async fn graph_event_create(c: &Ctx, acc: &Account, a: &Value) -> Result<String>
 
 fn drive_item(i: &Value) -> String {
     let kind = if i.get("folder").is_some() { "Ordner".to_string() } else { s(i, "/file/mimeType") };
-    let when = DateTime::parse_from_rfc3339(&s(i, "/lastModifiedDateTime")).map(|t| local(t.with_timezone(&Utc))).unwrap_or_default();
+    let when = local_rfc3339(&s(i, "/lastModifiedDateTime"));
     format!("- {} ({kind}, geändert {when}) ID {}", s(i, "/name"), s(i, "/id"))
 }
 
@@ -594,10 +616,14 @@ async fn gcal_calendars(c: &Ctx, acc: &Account) -> Result<String> {
 }
 
 fn gcal_time(v: &Value) -> String {
-    if let Ok(t) = DateTime::parse_from_rfc3339(&s(v, "/dateTime")) {
-        return local(t.with_timezone(&Utc));
+    if let Ok(t) = s(v, "/dateTime").parse::<Timestamp>() {
+        return local(t);
     }
-    NaiveDate::parse_from_str(&s(v, "/date"), "%Y-%m-%d").map(|d| format!("{} (ganztägig)", d.format("%d.%m.%Y"))).unwrap_or_default()
+    Date::strptime("%Y-%m-%d", s(v, "/date"))
+        .ok()
+        .and_then(|d| jiff::fmt::strtime::format("%d.%m.%Y", d).ok())
+        .map(|d| format!("{d} (ganztägig)"))
+        .unwrap_or_default()
 }
 
 async fn gcal_events(c: &Ctx, acc: &Account, a: &Value) -> Result<String> {
@@ -661,7 +687,7 @@ async fn drive_search(c: &Ctx, acc: &Account, a: &Value) -> Result<String> {
     Ok(list
         .iter()
         .map(|f| {
-            let when = DateTime::parse_from_rfc3339(&s(f, "/modifiedTime")).map(|t| local(t.with_timezone(&Utc))).unwrap_or_default();
+            let when = local_rfc3339(&s(f, "/modifiedTime"));
             format!("- {} ({}, geändert {when}) ID {}", s(f, "/name"), s(f, "/mimeType"), s(f, "/id"))
         })
         .collect::<Vec<_>>()
@@ -817,7 +843,7 @@ async fn caldav_events(c: &Ctx, acc: &Account, a: &Value) -> Result<String> {
     if cals.is_empty() {
         return Err(Error::not_found(if want.is_empty() { "Keine Kalender gefunden".to_string() } else { format!("Kalender „{want}“ nicht gefunden") }));
     }
-    let range = format!(r#"start="{}" end="{}""#, from.format("%Y%m%dT%H%M%SZ"), to.format("%Y%m%dT%H%M%SZ"));
+    let range = format!(r#"start="{}" end="{}""#, utc_fmt("%Y%m%dT%H%M%SZ", from), utc_fmt("%Y%m%dT%H%M%SZ", to));
     let query = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data><c:expand {range}/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range {range}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
     );
@@ -845,6 +871,9 @@ mod tests {
         assert!(parse_time("2026-12-01").is_some() && parse_time("01.12.2026").is_some() && parse_time("2026-12-01T08:00").is_some());
         assert_eq!(parse_time("2026-12-01T08:00:00Z").map(zulu).as_deref(), Some("2026-12-01T08:00:00Z"));
         assert!(parse_time("morgen").is_none());
+        assert_eq!(graph_time(&json!({"dateTime": "2026-12-01T08:00:00.0000000", "timeZone": "Europe/Berlin"})), "01.12.2026 08:00 (Europe/Berlin)");
+        assert_eq!(graph_time(&json!({"dateTime": "2026-12-01T08:00:00", "timeZone": "Europe/Berlin"})), "01.12.2026 08:00 (Europe/Berlin)");
+        assert_eq!(gcal_time(&json!({"date": "2026-12-01"})), "01.12.2026 (ganztägig)");
         assert!(span(&json!({"from": "2026-12-02", "to": "2026-12-01"})).is_err());
         assert!(span(&json!({"from": "2026-01-01", "to": "2028-01-01"})).is_err());
         assert!(span(&json!({})).is_ok());

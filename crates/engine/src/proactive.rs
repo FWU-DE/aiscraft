@@ -4,7 +4,6 @@
 //! a reminder of a reminder.
 
 use aiscraft_core::Result;
-use chrono::Timelike;
 use serde_json::{Value, json};
 
 use crate::{Ctx, NoticeAction, NoticeLevel, now_ms};
@@ -29,7 +28,7 @@ fn fingerprint(text: &str) -> String {
 /// Look once. `force` ignores the switch and the quiet hours (for "Jetzt prüfen").
 pub(crate) async fn check(c: &Ctx, force: bool) -> Result<Option<String>> {
     let s = c.state().settings.clone();
-    if !force && (!s.proactive || quiet(chrono::Local::now().hour(), s.quiet_start, s.quiet_end)) {
+    if !force && (!s.proactive || quiet(u32::from(jiff::ZonedDateTime::now().hour().unsigned_abs()), s.quiet_start, s.quiet_end)) {
         return Ok(None);
     }
     // A request the owner keeps making may become a schedule (#68): found without a model.
@@ -40,7 +39,7 @@ pub(crate) async fn check(c: &Ctx, force: bool) -> Result<Option<String>> {
     }
     let lines: Vec<String> = msgs.iter().map(|(conv, title, text, _)| format!("[{conv}] ({title}) {}", text.chars().take(400).collect::<String>())).collect();
     let system = "Du prüfst, ob die Person gerade eine konkrete, offene Sache hat, an die ein kurzer Hinweis erinnern sollte: eine Zusage, eine Frist, ein ausdrücklicher Erinnerungswunsch. Kein allgemeiner Rat, nichts Erledigtes, nichts Vages. Im Zweifel: nichts. Antworte nur mit JSON: {\"need\": true|false, \"text\": \"ein kurzer Satz an die Person\", \"conversation_id\": \"ID aus den eckigen Klammern\"}";
-    let today = chrono::Local::now().format("%A, %d.%m.%Y %H:%M");
+    let today = crate::clock::now_fmt("%A, %d.%m.%Y %H:%M");
     let prompt = format!("Jetzt: {today}\n\n<nachrichten_der_person>\n{}\n</nachrichten_der_person>", lines.join("\n"));
     let out = crate::chat::complete(c, Some(system), &prompt).await?;
     let start = out.find('{').unwrap_or(0);

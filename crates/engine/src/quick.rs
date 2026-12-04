@@ -75,7 +75,7 @@ pub(crate) async fn screenshot(c: &Ctx) -> Result<PathBuf> {
     }
     let dir = screenshots_dir(c);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io("Ordner für Bildschirmfotos", &e))?;
-    let out = dir.join(format!("Bildschirmfoto-{}.png", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
+    let out = dir.join(format!("Bildschirmfoto-{}.png", crate::clock::now_fmt("%Y-%m-%d-%H%M%S")));
     let mut tried = Vec::new();
     for (prog, args) in shot_commands(&out) {
         if tried.contains(&prog) {

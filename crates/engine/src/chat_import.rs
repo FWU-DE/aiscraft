@@ -99,7 +99,7 @@ fn clip(text: &str) -> String {
 }
 
 fn iso_ms(t: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(t).ok().map(|d| d.timestamp_millis())
+    crate::clock::rfc3339_ms(t)
 }
 
 fn secs_ms(v: Option<&Value>) -> Option<i64> {

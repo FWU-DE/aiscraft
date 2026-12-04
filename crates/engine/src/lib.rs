@@ -17,6 +17,7 @@ pub mod cards;
 mod chat;
 mod chat_import;
 pub mod citations;
+mod clock;
 #[cfg(feature = "collab")]
 mod collab;
 mod commands;
@@ -134,27 +135,25 @@ pub fn local_user_name() -> String {
 
 /// "04.12. 07:30" in local time.
 pub fn format_local(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map(|t| t.format("%d.%m. %H:%M").to_string()).unwrap_or_default()
+    clock::format_ms("%d.%m. %H:%M", ms)
 }
 
 /// Local weekday (0 = Monday), day of month, month (1–12) and hour of a moment.
 pub fn local_date_parts(ms: i64) -> Option<(u32, u32, u32, u32)> {
-    use chrono::{Datelike, TimeZone, Timelike};
-    let t = chrono::Local.timestamp_millis_opt(ms).single()?;
-    Some((t.weekday().num_days_from_monday(), t.day(), t.month(), t.hour()))
+    let t = clock::local(ms)?;
+    let n = |v: i8| u32::from(v.unsigned_abs());
+    Some((n(t.weekday().to_monday_zero_offset()), n(t.day()), n(t.month()), n(t.hour())))
 }
 
 /// When something happened, as people say it: "heute, 10:42", "gestern" or "03.11.".
 pub fn friendly_time(ms: i64, now: i64) -> String {
-    use chrono::TimeZone;
-    let (Some(t), Some(n)) = (chrono::Local.timestamp_millis_opt(ms).single(), chrono::Local.timestamp_millis_opt(now).single()) else {
+    let (Some(t), Some(n)) = (clock::local(ms), clock::local(now)) else {
         return String::new();
     };
-    match (n.date_naive() - t.date_naive()).num_days() {
-        0 => format!("heute, {}", t.format("%H:%M")),
-        1 => "gestern".to_string(),
-        _ => t.format("%d.%m.").to_string(),
+    match t.date().until(n.date()).map(|d| d.get_days()) {
+        Ok(0) => format!("heute, {}", clock::format("%H:%M", &t)),
+        Ok(1) => "gestern".to_string(),
+        _ => clock::format("%d.%m.", &t),
     }
 }
 

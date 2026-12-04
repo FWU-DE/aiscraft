@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use aiscraft_core::{Conversation, Error, Result};
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -114,27 +116,27 @@ impl Cron {
 
     /// Does the rule fire in this minute? Day of month and weekday combine with OR when both are
     /// restricted, as in classic cron.
-    pub fn matches<T: Datelike + Timelike>(&self, t: &T) -> bool {
-        self.minutes.contains(&t.minute()) && self.hours.contains(&t.hour()) && self.on_day(t)
+    pub fn matches(&self, t: &DateTime) -> bool {
+        self.minutes.contains(&small(t.minute())) && self.hours.contains(&small(t.hour())) && self.on_day(t.date())
     }
 
     /// Does the rule fire on this day (month, day of month, weekday)?
-    fn on_day<T: Datelike>(&self, t: &T) -> bool {
-        let dom = self.days.contains(&t.day());
-        let dow = self.weekdays.contains(&t.weekday().num_days_from_sunday());
+    fn on_day(&self, t: Date) -> bool {
+        let dom = self.days.contains(&small(t.day()));
+        let dow = self.weekdays.contains(&small(t.weekday().to_sunday_zero_offset()));
         let day = match (self.any_day, self.any_weekday) {
             (true, true) => true,
             (false, true) => dom,
             (true, false) => dow,
             (false, false) => dom || dow,
         };
-        self.months.contains(&t.month()) && day
+        self.months.contains(&small(t.month())) && day
     }
 
     /// The next time after `after` (ms) the rule fires, in local time; `None` when it never does
     /// within [`HORIZON_DAYS`] (a 30 February).
     pub fn next_after(&self, after_ms: i64) -> Option<i64> {
-        self.next_after_in(&Local, after_ms)
+        self.next_after_in(&TimeZone::system(), after_ms)
     }
 
     /// [`Cron::next_after`] in a given time zone. Walks day by day, not minute by minute, so a
@@ -144,10 +146,10 @@ impl Cron {
     /// Clock changes: a time the clock skips (02:30 on the spring-forward night) runs at the
     /// first minute after the gap, once; a time that happens twice (autumn) runs the first time
     /// only. So a daily schedule runs exactly once on both nights.
-    pub fn next_after_in<Tz: TimeZone>(&self, tz: &Tz, after_ms: i64) -> Option<i64> {
-        let mut day = tz.timestamp_millis_opt(after_ms).single()?.date_naive();
+    pub fn next_after_in(&self, tz: &TimeZone, after_ms: i64) -> Option<i64> {
+        let mut day = Timestamp::from_millisecond(after_ms).ok()?.to_zoned_datetime(tz.clone()).date();
         for _ in 0..=HORIZON_DAYS {
-            if self.on_day(&day) {
+            if self.on_day(day) {
                 let first = self
                     .hours
                     .iter()
@@ -159,10 +161,15 @@ impl Cron {
                     return first;
                 }
             }
-            day = day.succ_opt()?;
+            day = day.tomorrow().ok()?;
         }
         None
     }
+}
+
+/// A civil field (never negative in jiff's civil types) as the cron field's number.
+fn small(v: i8) -> u32 {
+    u32::from(v.unsigned_abs())
 }
 
 /// How far ahead a rule is looked at: eight years, so 29 February always comes round.
@@ -170,13 +177,24 @@ pub const HORIZON_DAYS: u32 = 8 * 366;
 
 /// The instant of `h:m` local time on `day`: the earlier one when the clock goes back, the first
 /// minute after the gap when the clock skips it.
-fn local_run<Tz: TimeZone>(tz: &Tz, day: chrono::NaiveDate, h: u32, m: u32) -> Option<i64> {
-    let naive = day.and_hms_opt(h, m, 0)?;
-    if let Some(t) = tz.from_local_datetime(&naive).earliest() {
-        return Some(t.timestamp_millis());
+fn local_run(tz: &TimeZone, day: Date, h: u32, m: u32) -> Option<i64> {
+    let time = Time::new(i8::try_from(h).ok()?, i8::try_from(m).ok()?, 0, 0).ok()?;
+    let civil = day.to_datetime(time);
+    if let Some(t) = earliest(tz, civil) {
+        return Some(t.as_millisecond());
     }
     // In the gap: the first local minute that exists (gaps are at most a few hours).
-    (1..=24 * 60).find_map(|k| tz.from_local_datetime(&(naive + chrono::Duration::minutes(k))).earliest()).map(|t| t.timestamp_millis())
+    (1..=24 * 60).find_map(|k: i64| earliest(tz, civil.checked_add(k.minutes()).ok()?)).map(|t| t.as_millisecond())
+}
+
+/// The instant of a local time: the earlier one when it happens twice, `None` when the clock
+/// skips it.
+fn earliest(tz: &TimeZone, civil: DateTime) -> Option<Timestamp> {
+    let amb = tz.to_ambiguous_timestamp(civil);
+    if matches!(amb.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    amb.earlier().ok()
 }
 
 // ---- storage --------------------------------------------------------------------------------
@@ -244,10 +262,10 @@ pub(crate) fn start(c: &Ctx) {
 /// Due now? A cron rule fires once per run time (within the last minute, so a time the clock
 /// skips or repeats runs once too); a one-off once at or after its time.
 pub fn due(s: &Schedule, now: i64) -> bool {
-    due_in(&Local, s, now)
+    due_in(&TimeZone::system(), s, now)
 }
 
-fn due_in<Tz: TimeZone>(tz: &Tz, s: &Schedule, now: i64) -> bool {
+fn due_in(tz: &TimeZone, s: &Schedule, now: i64) -> bool {
     if let Some(at) = s.run_at {
         return s.last_run.is_none() && now >= at;
     }
@@ -393,17 +411,18 @@ pub fn parse_when(s: &str, now: i64) -> Option<i64> {
         };
         return now.checked_add(mins.checked_mul(60_000)?);
     }
-    let base = Local.timestamp_millis_opt(now).single()?;
+    let tz = TimeZone::system();
+    let base = Timestamp::from_millisecond(now).ok()?.to_zoned_datetime(tz.clone()).date();
     let (day, time) = if let Some(rest) = t.strip_prefix("morgen") {
-        (base.date_naive().succ_opt()?, rest.trim())
+        (base.tomorrow().ok()?, rest.trim())
     } else if let Some(rest) = t.strip_prefix("heute") {
-        (base.date_naive(), rest.trim())
-    } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s.trim()) {
-        return Some(dt.timestamp_millis());
-    } else if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M") {
-        return Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp_millis());
-    } else if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%dT%H:%M") {
-        return Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp_millis());
+        (base, rest.trim())
+    } else if let Some(ms) = crate::clock::rfc3339_ms(s.trim()) {
+        return Some(ms);
+    } else if let Ok(dt) = DateTime::strptime("%Y-%m-%d %H:%M", s.trim()) {
+        return earliest(&tz, dt).map(|d| d.as_millisecond());
+    } else if let Ok(dt) = DateTime::strptime("%Y-%m-%dT%H:%M", s.trim()) {
+        return earliest(&tz, dt).map(|d| d.as_millisecond());
     } else {
         return None;
     };
@@ -416,8 +435,8 @@ pub fn parse_when(s: &str, now: i64) -> Option<i64> {
             .map(|(a, b)| (a.unwrap_or(99), b.unwrap_or(99)))
             .unwrap_or((time.parse().unwrap_or(99), 0))
     };
-    let dt = day.and_hms_opt(h, m, 0)?;
-    Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp_millis())
+    let dt = day.to_datetime(Time::new(i8::try_from(h).ok()?, i8::try_from(m).ok()?, 0, 0).ok()?);
+    earliest(&tz, dt).map(|d| d.as_millisecond())
 }
 
 // ---- commands -------------------------------------------------------------------------------
@@ -531,50 +550,18 @@ pub(crate) async fn run_now(c: Ctx, p: Value) -> Result<Value> {
 mod tests {
     use super::*;
 
-    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> chrono::DateTime<Local> {
-        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).single().unwrap()
+    fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> jiff::ZonedDateTime {
+        jiff::civil::date(y, mo, d).at(h, mi, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap()
     }
 
-    /// Berlin in 2026, independent of the machine's zone: summer time from 29 March 01:00 UTC
-    /// to 25 October 01:00 UTC.
-    #[derive(Debug, Clone, Copy)]
-    struct Berlin;
-
-    fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> chrono::NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(y, mo, d).unwrap().and_hms_opt(h, mi, 0).unwrap()
+    /// Berlin, independent of the machine's zone and its tz database: summer time from the last
+    /// Sunday of March 01:00 UTC to the last Sunday of October 01:00 UTC (2026: 29 March, 25 October).
+    fn berlin() -> TimeZone {
+        TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap()
     }
 
-    fn ms(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
-        utc(y, mo, d, h, mi).and_utc().timestamp_millis()
-    }
-
-    impl TimeZone for Berlin {
-        type Offset = chrono::FixedOffset;
-        fn from_offset(_: &chrono::FixedOffset) -> Self {
-            Berlin
-        }
-        fn offset_from_local_date(&self, d: &chrono::NaiveDate) -> chrono::LocalResult<chrono::FixedOffset> {
-            self.offset_from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap())
-        }
-        fn offset_from_local_datetime(&self, local: &chrono::NaiveDateTime) -> chrono::LocalResult<chrono::FixedOffset> {
-            let fits: Vec<chrono::FixedOffset> = [2, 1]
-                .into_iter()
-                .map(|h| chrono::FixedOffset::east_opt(h * 3600).unwrap())
-                .filter(|o| self.offset_from_utc_datetime(&(*local - chrono::Duration::seconds(o.local_minus_utc().into()))) == *o)
-                .collect();
-            match fits.as_slice() {
-                [one] => chrono::LocalResult::Single(*one),
-                [a, b] => chrono::LocalResult::Ambiguous(*a, *b),
-                _ => chrono::LocalResult::None,
-            }
-        }
-        fn offset_from_utc_date(&self, d: &chrono::NaiveDate) -> chrono::FixedOffset {
-            self.offset_from_utc_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
-        }
-        fn offset_from_utc_datetime(&self, t: &chrono::NaiveDateTime) -> chrono::FixedOffset {
-            let summer = *t >= utc(2026, 3, 29, 1, 0) && *t < utc(2026, 10, 25, 1, 0);
-            chrono::FixedOffset::east_opt(if summer { 7200 } else { 3600 }).unwrap()
-        }
+    fn ms(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> i64 {
+        jiff::civil::date(y, mo, d).at(h, mi, 0, 0).to_zoned_datetime(TimeZone::UTC).unwrap().timestamp().as_millisecond()
     }
 
     /// Nod #1315: monthly and rare rules. The 31st skips short months, 29 February comes round
@@ -583,20 +570,21 @@ mod tests {
     fn monthly_and_rare_rules() {
         let on_31 = Cron::parse("0 8 31 * *").unwrap();
         // 31 Jan 09:00 Berlin (08:00 UTC): next is 31 March 08:00 Berlin, summer time (06:00 UTC).
-        assert_eq!(on_31.next_after_in(&Berlin, ms(2026, 1, 31, 8, 0)), Some(ms(2026, 3, 31, 6, 0)));
-        assert_eq!(on_31.next_after_in(&Berlin, ms(2026, 4, 1, 0, 0)), Some(ms(2026, 5, 31, 6, 0)), "not in April");
+        assert_eq!(on_31.next_after_in(&berlin(), ms(2026, 1, 31, 8, 0)), Some(ms(2026, 3, 31, 6, 0)));
+        assert_eq!(on_31.next_after_in(&berlin(), ms(2026, 4, 1, 0, 0)), Some(ms(2026, 5, 31, 6, 0)), "not in April");
         let leap = Cron::parse("0 0 29 2 *").unwrap();
-        assert_eq!(leap.next_after_in(&Berlin, ms(2026, 3, 1, 0, 0)), Some(ms(2028, 2, 28, 23, 0)));
-        assert_eq!(leap.next_after(at(2026, 3, 1, 0, 0).timestamp_millis()), Some(at(2028, 2, 29, 0, 0).timestamp_millis()));
+        assert_eq!(leap.next_after_in(&berlin(), ms(2026, 3, 1, 0, 0)), Some(ms(2028, 2, 28, 23, 0)));
+        assert_eq!(leap.next_after(at(2026, 3, 1, 0, 0).timestamp().as_millisecond()), Some(at(2028, 2, 29, 0, 0).timestamp().as_millisecond()));
         let yearly = Cron::parse("0 7 1 9 *").unwrap();
-        assert_eq!(yearly.next_after_in(&Berlin, ms(2026, 9, 1, 6, 0)), Some(ms(2027, 9, 1, 6, 0)));
+        // 1 September 2026 08:00 Berlin: next is 1 September 2027 07:00 Berlin, summer time (05:00 UTC).
+        assert_eq!(yearly.next_after_in(&berlin(), ms(2026, 9, 1, 6, 0)), Some(ms(2027, 9, 1, 5, 0)));
         let never = Cron::parse("0 9 30 2 *").unwrap();
         assert_eq!(never.next_after(now_ms()), None);
         assert!(check_rule("0 9 30 2 *").is_err() && check_rule("0 0 29 2 *").is_ok() && check_rule("0 8 31 * *").is_ok());
         // Every first Monday-or-1st (cron's OR) and the last days of the month by list.
         let ends = Cron::parse("0 18 28-31 * *").unwrap();
-        assert_eq!(ends.next_after_in(&Berlin, ms(2026, 2, 27, 0, 0)), Some(ms(2026, 2, 28, 17, 0)));
-        assert_eq!(ends.next_after_in(&Berlin, ms(2026, 2, 28, 18, 0)), Some(ms(2026, 3, 28, 17, 0)));
+        assert_eq!(ends.next_after_in(&berlin(), ms(2026, 2, 27, 0, 0)), Some(ms(2026, 2, 28, 17, 0)));
+        assert_eq!(ends.next_after_in(&berlin(), ms(2026, 2, 28, 18, 0)), Some(ms(2026, 3, 28, 17, 0)));
     }
 
     /// Clock changes: 02:30 on the spring night (skipped) runs once at 03:00; on the autumn night
@@ -605,11 +593,11 @@ mod tests {
     fn clock_changes_run_once() {
         let rule = Cron::parse("30 2 * * *").unwrap();
         // Spring: 29 March, 02:00–03:00 does not exist; 03:00 local is 01:00 UTC.
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 3, 28, 12, 0)), Some(ms(2026, 3, 29, 1, 0)));
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 3, 29, 1, 0)), Some(ms(2026, 3, 30, 0, 30)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 3, 28, 12, 0)), Some(ms(2026, 3, 29, 1, 0)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 3, 29, 1, 0)), Some(ms(2026, 3, 30, 0, 30)));
         // Autumn: 25 October, 02:30 happens at 00:30 and 01:30 UTC; only the first counts.
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 10, 24, 12, 0)), Some(ms(2026, 10, 25, 0, 30)));
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 10, 25, 0, 30)), Some(ms(2026, 10, 26, 1, 30)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 10, 24, 12, 0)), Some(ms(2026, 10, 25, 0, 30)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 10, 25, 0, 30)), Some(ms(2026, 10, 26, 1, 30)));
         // The daily run in the skipped hour is due once after the gap, and not again in the repeated hour.
         let s = Schedule {
             id: "s".into(),
@@ -626,27 +614,27 @@ mod tests {
             last_result: None,
             created_at: 0,
         };
-        assert!(due_in(&Berlin, &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
+        assert!(due_in(&berlin(), &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
         let ran = Schedule { last_run: Some(ms(2026, 10, 25, 0, 30) + 5_000), ..s };
-        assert!(due_in(&Berlin, &Schedule { last_run: Some(ms(2026, 10, 24, 0, 30)), ..ran.clone() }, ms(2026, 10, 25, 0, 30) + 5_000));
-        assert!(!due_in(&Berlin, &ran, ms(2026, 10, 25, 1, 30) + 5_000), "02:30 again an hour later does not run again");
+        assert!(due_in(&berlin(), &Schedule { last_run: Some(ms(2026, 10, 24, 0, 30)), ..ran.clone() }, ms(2026, 10, 25, 0, 30) + 5_000));
+        assert!(!due_in(&berlin(), &ran, ms(2026, 10, 25, 1, 30) + 5_000), "02:30 again an hour later does not run again");
     }
 
     #[test]
     fn cron_rules() {
         let weekdays_7 = Cron::parse("0 7 * * 1-5").unwrap();
-        assert!(weekdays_7.matches(&at(2026, 11, 23, 7, 0))); // Monday
-        assert!(!weekdays_7.matches(&at(2026, 11, 22, 7, 0))); // Sunday
-        assert!(!weekdays_7.matches(&at(2026, 11, 23, 7, 1)));
+        assert!(weekdays_7.matches(&at(2026, 11, 23, 7, 0).datetime())); // Monday
+        assert!(!weekdays_7.matches(&at(2026, 11, 22, 7, 0).datetime())); // Sunday
+        assert!(!weekdays_7.matches(&at(2026, 11, 23, 7, 1).datetime()));
         let every_15 = Cron::parse("*/15 * * * *").unwrap();
-        assert!(every_15.matches(&at(2026, 1, 1, 3, 45)) && !every_15.matches(&at(2026, 1, 1, 3, 46)));
+        assert!(every_15.matches(&at(2026, 1, 1, 3, 45).datetime()) && !every_15.matches(&at(2026, 1, 1, 3, 46).datetime()));
         let sunday = Cron::parse("30 18 * * 7").unwrap();
-        assert!(sunday.matches(&at(2026, 11, 22, 18, 30)));
+        assert!(sunday.matches(&at(2026, 11, 22, 18, 30).datetime()));
         // Day of month OR weekday when both are given.
         let either = Cron::parse("0 9 1 * 1").unwrap();
-        assert!(either.matches(&at(2026, 12, 1, 9, 0)) && either.matches(&at(2026, 11, 23, 9, 0)));
-        let next = weekdays_7.next_after(at(2026, 11, 21, 12, 0).timestamp_millis()).unwrap();
-        assert_eq!(next, at(2026, 11, 23, 7, 0).timestamp_millis());
+        assert!(either.matches(&at(2026, 12, 1, 9, 0).datetime()) && either.matches(&at(2026, 11, 23, 9, 0).datetime()));
+        let next = weekdays_7.next_after(at(2026, 11, 21, 12, 0).timestamp().as_millisecond()).unwrap();
+        assert_eq!(next, at(2026, 11, 23, 7, 0).timestamp().as_millisecond());
         for bad in ["", "* * * *", "61 * * * *", "* * * * 8", "*/0 * * * *", "a b c d e", "5-1 * * * *"] {
             assert!(Cron::parse(bad).is_err(), "{bad}");
         }
@@ -669,7 +657,7 @@ mod tests {
             last_result: None,
             created_at: 0,
         };
-        let seven = at(2026, 11, 23, 7, 0).timestamp_millis() + 5_000;
+        let seven = at(2026, 11, 23, 7, 0).timestamp().as_millisecond() + 5_000;
         assert!(due(&s, seven));
         let ran = Schedule { last_run: Some(seven), ..s.clone() };
         assert!(!due(&ran, seven + 20_000), "not twice in the same minute");
@@ -680,12 +668,12 @@ mod tests {
 
     #[test]
     fn when_phrases() {
-        let now = at(2026, 11, 23, 12, 0).timestamp_millis();
+        let now = at(2026, 11, 23, 12, 0).timestamp().as_millisecond();
         assert_eq!(parse_when("in 30 min", now), Some(now + 30 * 60_000));
         assert_eq!(parse_when("in 2 Tagen", now), Some(now + 2 * 86_400_000));
-        assert_eq!(parse_when("morgen 7:30", now), Some(at(2026, 11, 24, 7, 30).timestamp_millis()));
-        assert_eq!(parse_when("morgen", now), Some(at(2026, 11, 24, 8, 0).timestamp_millis()));
-        assert_eq!(parse_when("2026-12-04 08:00", now), Some(at(2026, 12, 4, 8, 0).timestamp_millis()));
+        assert_eq!(parse_when("morgen 7:30", now), Some(at(2026, 11, 24, 7, 30).timestamp().as_millisecond()));
+        assert_eq!(parse_when("morgen", now), Some(at(2026, 11, 24, 8, 0).timestamp().as_millisecond()));
+        assert_eq!(parse_when("2026-12-04 08:00", now), Some(at(2026, 12, 4, 8, 0).timestamp().as_millisecond()));
         assert_eq!(parse_when("heute um 25:00", now), None);
         assert_eq!(parse_when("irgendwann", now), None);
         assert_eq!(parse_when("in 99999999999999 Wochen", now), None);

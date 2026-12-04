@@ -224,7 +224,7 @@ async fn run_builtin(c: &Ctx, conv: &str, call: &ToolCall) -> Option<Result<Stri
                 o.insert("conversation".into(), json!(conv));
             }
             crate::schedules::create(c.clone(), p).await.map(|v| {
-                let when = v.get("next_run").and_then(Value::as_i64).map(chrono_fmt).unwrap_or_else(|| "–".into());
+                let when = v.get("next_run").and_then(Value::as_i64).map(local_fmt).unwrap_or_else(|| "–".into());
                 c.notice_with(
                     NoticeLevel::Info,
                     format!("Geplant: {} ({when})", a.get("title").and_then(Value::as_str).unwrap_or("")),
@@ -298,9 +298,8 @@ pub(crate) fn take_files(c: &Ctx, conv: &str) -> Vec<aiscraft_core::Attachment> 
     c.0.tools.files.lock().unwrap_or_else(PoisonError::into_inner).remove(conv).unwrap_or_default()
 }
 
-fn chrono_fmt(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map(|t| t.format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default()
+fn local_fmt(ms: i64) -> String {
+    crate::clock::format_ms("%d.%m.%Y %H:%M", ms)
 }
 
 /// Every tool on offer right now.

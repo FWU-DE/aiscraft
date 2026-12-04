@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aiscraft_core::{Error, Result};
 use aiscraft_store::OwnMessage;
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -91,13 +91,12 @@ pub fn find(msgs: &[OwnMessage], now: i64) -> Vec<ScheduleIdea> {
     }
     let mut out = Vec::new();
     for (w, group) in groups {
-        let local: Vec<(chrono::DateTime<Local>, &OwnMessage)> =
-            group.iter().filter_map(|m| Local.timestamp_millis_opt(m.created_at).single().map(|t| (t, *m))).collect();
-        let days = |set: &[&(chrono::DateTime<Local>, &OwnMessage)]| set.iter().map(|(t, _)| t.date_naive()).collect::<BTreeSet<_>>().len();
+        let local: Vec<(ZonedDateTime, &OwnMessage)> = group.iter().filter_map(|m| crate::clock::local(m.created_at).map(|t| (t, *m))).collect();
+        let days = |set: &[&(ZonedDateTime, &OwnMessage)]| set.iter().map(|(t, _)| t.date()).collect::<BTreeSet<_>>().len();
         // Same weekday on three different days: weekly.
-        let mut by_weekday: BTreeMap<u32, Vec<&(chrono::DateTime<Local>, &OwnMessage)>> = BTreeMap::new();
+        let mut by_weekday: BTreeMap<u32, Vec<&(ZonedDateTime, &OwnMessage)>> = BTreeMap::new();
         for x in &local {
-            by_weekday.entry(x.0.weekday().num_days_from_sunday()).or_default().push(x);
+            by_weekday.entry(num(x.0.weekday().to_sunday_zero_offset())).or_default().push(x);
         }
         let weekly = by_weekday.iter().filter(|(_, v)| days(v) >= MIN_DAYS).max_by_key(|(_, v)| days(v));
         let (cron, rhythm, picked) = if let Some((wd, v)) = weekly {
@@ -105,21 +104,21 @@ pub fn find(msgs: &[OwnMessage], now: i64) -> Vec<ScheduleIdea> {
             (format!("0 {hour} * * {wd}"), format!("{} um {hour} Uhr", WEEKDAYS.get(*wd as usize).copied().unwrap_or("wöchentlich")), v.clone())
         } else {
             // Same hour (give or take one) on three different days: daily, or on workdays.
-            let mut by_hour: BTreeMap<u32, Vec<&(chrono::DateTime<Local>, &OwnMessage)>> = BTreeMap::new();
+            let mut by_hour: BTreeMap<u32, Vec<&(ZonedDateTime, &OwnMessage)>> = BTreeMap::new();
             for x in &local {
-                by_hour.entry(x.0.hour()).or_default().push(x);
+                by_hour.entry(num(x.0.hour())).or_default().push(x);
             }
-            let around = |h: u32| local.iter().filter(|(t, _)| t.hour().abs_diff(h) <= 1).collect::<Vec<_>>();
+            let around = |h: u32| local.iter().filter(|(t, _)| num(t.hour()).abs_diff(h) <= 1).collect::<Vec<_>>();
             let Some(v) = by_hour.keys().map(|h| around(*h)).filter(|v| days(v) >= MIN_DAYS).max_by_key(|v| days(v)) else { continue };
             let hour = typical_hour(&v);
-            let workdays = v.iter().all(|(t, _)| t.weekday().num_days_from_monday() < 5);
+            let workdays = v.iter().all(|(t, _)| t.weekday().to_monday_zero_offset() < 5);
             if workdays {
                 (format!("0 {hour} * * 1-5"), format!("werktags um {hour} Uhr"), v)
             } else {
                 (format!("0 {hour} * * *"), format!("täglich um {hour} Uhr"), v)
             }
         };
-        let Some((_, latest)) = picked.iter().max_by_key(|(t, _)| *t) else { continue };
+        let Some((_, latest)) = picked.iter().max_by_key(|(t, _)| t.timestamp()) else { continue };
         let prompt: String = latest.content.trim().chars().take(2000).collect();
         let title_words: Vec<&str> = prompt.split_whitespace().take(6).collect();
         let mut title = title_words.join(" ");
@@ -142,13 +141,18 @@ pub fn find(msgs: &[OwnMessage], now: i64) -> Vec<ScheduleIdea> {
 }
 
 /// The hour most of these requests came in (the earliest on a tie), so the schedule is ready by then.
-fn typical_hour(v: &[&(chrono::DateTime<Local>, &OwnMessage)]) -> u32 {
+fn typical_hour(v: &[&(ZonedDateTime, &OwnMessage)]) -> u32 {
     let mut count: BTreeMap<u32, usize> = BTreeMap::new();
     for (t, _) in v {
-        *count.entry(t.hour()).or_default() += 1;
+        *count.entry(num(t.hour())).or_default() += 1;
     }
     let best = count.values().copied().max().unwrap_or(0);
     count.into_iter().find(|(_, n)| *n == best).map(|(h, _)| h).unwrap_or(8)
+}
+
+/// A civil field (never negative) as a number.
+fn num(v: i8) -> u32 {
+    u32::from(v.unsigned_abs())
 }
 
 fn load_ids(c: &Ctx, key: &str) -> Vec<String> {
@@ -241,19 +245,19 @@ pub(crate) async fn dismiss(c: Ctx, p: Value) -> Result<Value> {
 mod tests {
     use super::*;
 
-    fn msg(text: &str, t: chrono::DateTime<Local>) -> OwnMessage {
+    fn msg(text: &str, t: ZonedDateTime) -> OwnMessage {
         OwnMessage {
             conversation_id: "c".into(),
             backend_id: "b".into(),
             model_id: "m".into(),
             content: text.into(),
-            created_at: t.timestamp_millis(),
+            created_at: t.timestamp().as_millisecond(),
             automatic: false,
         }
     }
 
-    fn at(d: u32, h: u32) -> chrono::DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 11, d, h, 10, 0).single().unwrap()
+    fn at(d: i8, h: i8) -> ZonedDateTime {
+        jiff::civil::date(2026, 11, d).at(h, 10, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap()
     }
 
     #[test]
@@ -264,7 +268,7 @@ mod tests {
             msg("Bitte fass die Mails der Schulleitung zusammen", at(9, 8)),
             msg("Fass mir die Mails der Schulleitung zusammen", at(2, 9)),
         ];
-        let now = at(20, 12).timestamp_millis();
+        let now = at(20, 12).timestamp().as_millisecond();
         let ideas = find(&mondays, now);
         assert_eq!(ideas.len(), 1);
         assert_eq!(ideas[0].cron, "0 8 * * 1");

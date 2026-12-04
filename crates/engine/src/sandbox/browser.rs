@@ -837,7 +837,7 @@ pub(crate) async fn execute(c: &Ctx, conv: &str, name: &str, args: &Value, secre
         }
         SCREENSHOT => {
             let bytes = picture(c, &m, &thread).await?.ok_or_else(|| Error::not_found("Im Browser ist keine Seite offen."))?;
-            let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+            let stamp = crate::clock::now_fmt("%Y-%m-%d-%H%M%S");
             let a = super::attachment(c, &format!("browser-{stamp}.png"), &bytes)?;
             Ok((format!("Das Bildschirmfoto liegt als Anhang „{}“ im Chat (für die Person; lies die Seite selbst mit browser_snapshot).", a.name), vec![a]))
         }
