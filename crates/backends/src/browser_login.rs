@@ -48,12 +48,85 @@ pub fn candidates() -> Vec<PathBuf> {
                 out.push(p);
             }
         }
+        // Snaps (Ubuntu's only Chromium) also when /snap/bin is not in PATH (started from a
+        // launcher with a short PATH).
+        for name in ["chromium", "brave"] {
+            out.push(Path::new("/snap/bin").join(name));
+        }
     }
-    out.into_iter().filter(|p| p.is_file()).collect()
+    let mut seen = std::collections::HashSet::new();
+    out.into_iter().filter(|p| p.is_file() && seen.insert(p.clone())).collect()
 }
 
 fn which(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
+}
+
+/// The snap a browser belongs to, if it is one: `/snap/bin/<name>`, a path inside `/snap/<name>/`
+/// (`canonical`), or a small launcher script that starts `/snap/bin/<name>` or `snap run <name>`
+/// (Ubuntu's `/usr/bin/chromium-browser`).
+fn snap_name_of(browser: &Path, canonical: Option<&Path>, script: Option<&str>) -> Option<String> {
+    let valid = |n: &str| -> Option<String> {
+        let n = n.split('.').next().unwrap_or("");
+        (!n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).then(|| n.to_string())
+    };
+    if let Ok(rest) = browser.strip_prefix("/snap/bin") {
+        return rest.to_str().and_then(valid);
+    }
+    if let Some(rest) = canonical.and_then(|c| c.strip_prefix("/snap").ok())
+        && let Some(first) = rest.components().next()
+        && let Some(n) = first.as_os_str().to_str().and_then(valid)
+        && n != "bin"
+    {
+        return Some(n);
+    }
+    let script = script.filter(|s| s.starts_with("#!"))?;
+    for marker in ["/snap/bin/", "snap run "] {
+        if let Some(i) = script.find(marker) {
+            let tail = script.get(i + marker.len()..).unwrap_or("");
+            let word: String = tail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.').collect();
+            if let Some(n) = valid(&word) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// The snap of an installed browser (reads at most a small launcher script).
+fn snap_name(browser: &Path) -> Option<String> {
+    let canonical = std::fs::canonicalize(browser).ok();
+    let script = std::fs::metadata(browser)
+        .ok()
+        .filter(|m| m.len() <= 16 * 1024)
+        .and_then(|_| std::fs::read(browser).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    snap_name_of(browser, canonical.as_deref(), script.as_deref())
+}
+
+/// Where the sign-in profile lives for this browser. A snap may not write hidden folders at the
+/// top of the home folder (`~/.local/share/…`, where the app keeps its data): Chromium then cannot
+/// lock its profile and ends at once without a window (#172). For a snap the profile goes to the
+/// snap's own `~/snap/<name>/common` (`$SNAP_USER_COMMON`), named after the app's profile so two
+/// app profiles keep two browser profiles.
+fn profile_in(home: Option<&Path>, snap: Option<&str>, profile: &Path) -> PathBuf {
+    match (home, snap) {
+        (Some(home), Some(snap)) => {
+            // FNV-1a: stable across runs and Rust versions, unlike the std hasher.
+            let hash = profile.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            home.join("snap").join(snap).join("common").join(format!("aiscraft-browser-{:08x}", hash as u32))
+        }
+        _ => profile.to_path_buf(),
+    }
+}
+
+/// The profile folder the sign-in uses with `browser` (None: the first browser found) for the
+/// app's profile folder `profile`.
+pub fn profile_for(browser: Option<&Path>, profile: &Path) -> PathBuf {
+    let browser = browser.map(Path::to_path_buf).or_else(|| candidates().into_iter().next());
+    let snap = browser.as_deref().and_then(snap_name);
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    profile_in(home.as_deref(), snap.as_deref(), profile)
 }
 
 /// The session cookie as a `Cookie` header, from a `Storage.getCookies` result.
@@ -191,21 +264,31 @@ fn uses_profile(cmd: &[std::ffi::OsString], profile: &Path) -> bool {
 /// after the app ended) that still hold the app's own profile, so a new sign-in can start.
 /// Returns how many were ended.
 fn end_profile_processes(profile: &Path) -> usize {
+    profile_processes(profile, true)
+}
+
+/// Browser processes that use the app's profile; with `kill`, ends them and counts the ended ones.
+fn profile_processes(profile: &Path, kill: bool) -> usize {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
-    let mut ended = 0;
-    for p in sys.processes().values() {
-        if uses_profile(p.cmd(), profile) && p.kill() {
-            ended += 1;
-        }
-    }
-    ended
+    sys.processes().values().filter(|p| uses_profile(p.cmd(), profile) && (!kill || p.kill())).count()
+}
+
+/// The started browser ended without a port file and no other process holds the profile: it
+/// could not start at all (a snap without access to the profile, a broken installation).
+fn ended_at_once(browser: &Path, profile: &Path) -> String {
+    format!(
+        "Der Browser {} hat sich gleich nach dem Start beendet, ohne ein Fenster zu öffnen. Bitte einen anderen Chromium-Browser installieren (z. B. Google Chrome) oder mit AISCRAFT_BROWSER einen Browser angeben. Zum Nachsehen im Terminal starten: {} --user-data-dir={}",
+        browser.display(),
+        browser.display(),
+        profile.display()
+    )
 }
 
 /// How long a browser that relaunched itself (Edge on Windows starts a second process and the
 /// first one ends at once) gets to write its port file after the started process ended.
-const RELAUNCH_GRACE: Duration = Duration::from_secs(10);
+const RELAUNCH_GRACE: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(10) };
 
 /// Waits for the port file of the browser just started. `alive` says whether that process still
 /// runs; when it ended and no port file came within [`RELAUNCH_GRACE`], another browser has the
@@ -249,27 +332,31 @@ pub async fn login(opts: LoginOptions) -> Result<String> {
     })?;
     let host =
         reqwest::Url::parse(&opts.base_url).ok().and_then(|u| u.host_str().map(str::to_string)).ok_or_else(|| Error::invalid("Ungültige AIS.chat-Adresse"))?;
-    std::fs::create_dir_all(&opts.profile_dir).map_err(|e| Error::storage(format!("Browser-Profil: {e}")))?;
+    let profile = profile_for(Some(&browser), &opts.profile_dir);
+    std::fs::create_dir_all(&profile).map_err(|e| Error::storage(format!("Browser-Profil: {e}")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&opts.profile_dir, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700));
     }
-    free_profile(&opts.profile_dir).await;
+    free_profile(&profile).await;
     // Already signed in (the profile still holds a valid AIS.chat session): a short hidden look
-    // finds the cookie, and no window opens at all.
+    // finds the cookie, and no window opens at all. A browser that cannot start at all says so
+    // here already, without a second try.
     if !opts.headless {
-        let quick = run(&browser, &opts.profile_dir, &opts.base_url, &host, true, SIGNED_IN_LOOK).await;
-        free_profile(&opts.profile_dir).await;
-        if let Ok(cookie) = quick {
-            return Ok(cookie);
+        let quick = run(&browser, &profile, &opts.base_url, &host, true, SIGNED_IN_LOOK).await;
+        free_profile(&profile).await;
+        match quick {
+            Ok(cookie) => return Ok(cookie),
+            Err(e) if e.kind == aiscraft_core::ErrorKind::NotFound => return Err(e),
+            Err(_) => {}
         }
     }
-    match run(&browser, &opts.profile_dir, &opts.base_url, &host, opts.headless, opts.timeout).await {
+    match run(&browser, &profile, &opts.base_url, &host, opts.headless, opts.timeout).await {
         // A browser without a window still held the profile: end it and try once more.
         Err(e) if e.message == LEFTOVER => {
-            free_profile(&opts.profile_dir).await;
-            run(&browser, &opts.profile_dir, &opts.base_url, &host, opts.headless, opts.timeout).await
+            free_profile(&profile).await;
+            run(&browser, &profile, &opts.base_url, &host, opts.headless, opts.timeout).await
         }
         other => other,
     }
@@ -324,6 +411,8 @@ async fn run(browser: &Path, profile: &Path, base_url: &str, host: &str, headles
     let _ = child.wait().await;
     match result {
         Err(e) if e.kind == aiscraft_core::ErrorKind::Cancelled => Err(Error::auth("Das Anmeldefenster wurde geschlossen, bevor die Anmeldung fertig war.")),
+        // Nobody else holds the profile: the browser itself could not start.
+        Err(e) if e.message == LEFTOVER && profile_processes(profile, false) == 0 => Err(Error::not_found(ended_at_once(browser, profile))),
         other => other,
     }
 }
@@ -394,6 +483,54 @@ mod tests {
         assert!(!uses_profile(&os(&["chrome", r"--user-data-dir=C:\Users\x\AppData\Roaming\uds\aiscraft\data\browser-profile-2"]), profile));
         assert!(!uses_profile(&os(&["chrome", r"--profile-directory=browser-profile"]), profile));
         assert!(!uses_profile(&os(&["chrome", "--user-data-dir="]), Path::new("")));
+    }
+
+    /// Ubuntu's Chromium is a snap, which may not write `~/.local/share/…` (#172): the profile
+    /// moves into the snap's own common folder, one per app profile; other browsers keep it.
+    #[test]
+    fn a_snap_browser_gets_a_profile_it_may_write() {
+        let wrapper = "#!/bin/sh\n# transitional package\nexec /snap/bin/chromium \"$@\"\n";
+        assert_eq!(snap_name_of(Path::new("/snap/bin/chromium"), Some(Path::new("/usr/bin/snap")), None).as_deref(), Some("chromium"));
+        assert_eq!(snap_name_of(Path::new("/snap/bin/brave.browser"), None, None).as_deref(), Some("brave"));
+        assert_eq!(snap_name_of(Path::new("/usr/bin/chromium-browser"), None, Some(wrapper)).as_deref(), Some("chromium"));
+        assert_eq!(snap_name_of(Path::new("/usr/bin/x"), None, Some("#!/bin/sh\nsnap run chromium.chromedriver \"$@\"")).as_deref(), Some("chromium"));
+        assert_eq!(
+            snap_name_of(Path::new("/usr/local/bin/c"), Some(Path::new("/snap/chromium/3369/usr/lib/chromium-browser/chrome")), None).as_deref(),
+            Some("chromium")
+        );
+        // Not snaps: a deb browser, a binary that mentions the path, hostile names.
+        assert_eq!(snap_name_of(Path::new("/usr/bin/google-chrome-stable"), Some(Path::new("/opt/google/chrome/google-chrome")), None), None);
+        assert_eq!(snap_name_of(Path::new("/usr/bin/x"), None, Some("\x7fELF … /snap/bin/chromium")), None);
+        assert_eq!(snap_name_of(Path::new("/snap/bin/../../etc"), None, None), None);
+        assert_eq!(snap_name_of(Path::new("/usr/bin/x"), None, Some("#!/bin/sh\nexec /snap/bin/../x")), None);
+
+        let app = Path::new("/home/lehrer/.local/share/aiscraft/browser-profile");
+        let home = Path::new("/home/lehrer");
+        let snap = profile_in(Some(home), Some("chromium"), app);
+        assert!(snap.starts_with("/home/lehrer/snap/chromium/common"), "{}", snap.display());
+        assert!(!snap.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')), "no hidden folder: {}", snap.display());
+        assert_eq!(snap, profile_in(Some(home), Some("chromium"), app), "stable across runs");
+        assert_ne!(snap, profile_in(Some(home), Some("chromium"), Path::new("/home/lehrer/.local/share/aiscraft-2/browser-profile")));
+        assert_eq!(profile_in(Some(home), None, app), app, "deb/rpm browsers keep the app's folder");
+        assert_eq!(profile_in(None, Some("chromium"), app), app, "without HOME nothing moves");
+        // A browser given by path that is no snap keeps the app's folder.
+        assert_eq!(profile_for(Some(Path::new("/nonexistent/chrome")), app), app);
+    }
+
+    /// A browser that ends at once while nobody else holds the profile is named as such, with
+    /// the next step, instead of the leftover text that sends people to the task manager.
+    #[tokio::test]
+    async fn a_browser_that_cannot_start_is_named() {
+        let dir = std::env::temp_dir().join(format!("aiscraft-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // `true` starts and ends at once, like Chromium without access to its profile.
+        let Some(t) = which("true") else { return };
+        let err = run(&t, &dir, "http://127.0.0.1:9", "127.0.0.1", true, Duration::from_secs(1)).await.unwrap_err();
+        assert_eq!(err.kind, aiscraft_core::ErrorKind::NotFound);
+        assert!(err.message.contains("gleich nach dem Start beendet") && err.message.contains("AISCRAFT_BROWSER"), "{}", err.message);
+        assert_ne!(err.message, LEFTOVER);
+        assert_eq!(profile_processes(&dir, false), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A fake DevTools endpoint: the cookie appears on the third ask.

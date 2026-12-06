@@ -3,6 +3,14 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.6.0 (2026-12-06)
+
+- **Anmelden mit AIS.chat unter Ubuntu:** Mit Chromium aus dem Snap-Paket (auf Ubuntu die
+  übliche Installation) öffnet sich das Anmeldefenster jetzt. Bisher beendete sich der Browser
+  sofort, ohne ein Fenster zu zeigen.
+- **Klarere Meldung, wenn der Browser nicht startet:** Statt des Hinweises auf den Task-Manager
+  sagt AIS.ChatCraft jetzt, welcher Browser sich sofort beendet hat und was du tun kannst.
+
 ## 0.5.0 (2026-11-30)
 
 - **Weiterschreiben, während eine Antwort läuft:** Du kannst schon die nächste Nachricht

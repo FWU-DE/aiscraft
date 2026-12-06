@@ -316,7 +316,8 @@ fn whats_new_opens_once_after_an_update_and_on_request() {
     assert!(!w.after_update && w.opened == 1);
     assert_eq!(w.sections.first().map(|s| s.version.as_str()), Some(base.as_str()));
     assert!(w.sections.iter().any(|s| s.version == "0.2.0"));
-    assert!(base == "0.5.0" || !w.sections.iter().any(|s| s.version == "0.5.0"), "nothing newer than the running version");
+    let triple = |v: &str| craft_update::parse_version(v).map(|v| (v.major, v.minor, v.patch));
+    assert!(w.sections.iter().all(|s| triple(&s.version) <= triple(&base)), "nothing newer than the running version");
     assert_eq!(engine.call("app.whats_new_seen", json!({})).unwrap()["closed"], true);
     assert!(engine.state().whats_new.is_none());
     assert_eq!(engine.call("app.whats_new_seen", json!({})).unwrap()["closed"], false, "closing twice is no error");
