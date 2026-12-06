@@ -8,6 +8,9 @@ der neuen Version in der App („Was ist neu“, auch ohne Internet).
 - **Anmelden mit AIS.chat unter Ubuntu:** Mit Chromium aus dem Snap-Paket (auf Ubuntu die
   übliche Installation) öffnet sich das Anmeldefenster jetzt. Bisher beendete sich der Browser
   sofort, ohne ein Fenster zu zeigen.
+- **Anmelden mit Firefox:** Ist kein Chrome, Chromium, Edge, Brave oder Vivaldi installiert,
+  öffnet AIS.ChatCraft die Anmeldung jetzt in Firefox. Das ist zum Beispiel auf einem frischen
+  Ubuntu der Fall.
 - **Klarere Meldung, wenn der Browser nicht startet:** Statt des Hinweises auf den Task-Manager
   sagt AIS.ChatCraft jetzt, welcher Browser sich sofort beendet hat und was du tun kannst.
 

@@ -818,7 +818,7 @@ impl Ctx {
                 // profile still has the identity provider's session. Never opens a window.
                 if kind == BackendKind::AisChat
                     && r.as_ref().is_err_and(|e| e.kind == aiscraft_core::ErrorKind::Auth)
-                    && aiscraft_backends::browser_login::profile_for(None, &ctx.0.browser_profile).join("Default").is_dir()
+                    && aiscraft_backends::browser_login::profile_was_used(&aiscraft_backends::browser_login::profile_for(None, &ctx.0.browser_profile))
                     && commands::browser_login(ctx.clone(), serde_json::json!({"id": id, "silent": true, "window": false})).await.is_ok()
                 {
                     ctx.notice(NoticeLevel::Info, "AIS.chat-Sitzung automatisch erneuert");
