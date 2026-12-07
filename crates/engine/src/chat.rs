@@ -1257,14 +1257,19 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         Err(e) => {
             answer.error = Some(failure_text(e));
             answer.retry = e.kind.may_pass();
+            crate::error_report::record(&c, &active_id, &model_id, "Antwort", e);
         }
         Ok(()) => {}
     }
     // Files a tool created through the Claude CLI's tool bridge.
     answer.attachments.extend(crate::tools::take_files(&c, &conv_id));
     if result.is_ok() && answer.content.trim().is_empty() && answer.tool_calls.is_empty() && answer.activity.iter().all(|s| s.document.is_none()) {
-        answer.error = Some("Keine Antwort erhalten".into());
+        answer.error = Some(
+            "Keine Antwort erhalten: Der Dienst hat die Anfrage angenommen, aber nichts zurückgeschickt. Bitte noch einmal senden; hilft das nicht, ein anderes Modell wählen oder unter Einstellungen › Nutzung das Fehlerprotokoll ansehen."
+                .into(),
+        );
         answer.retry = true;
+        crate::error_report::record(&c, &active_id, &model_id, "Antwort", &Error::protocol("Der Dienst schickte keinen Text zurück"));
     }
     // „Erneut versuchen“ only when nothing ran yet (#147): no tool step of ours, none over the
     // tool bridge, and no step the server ran itself (AIS.chat's tools, Claude's web search).
@@ -1447,6 +1452,7 @@ async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> 
     if let Err(e) = &outcome {
         answer.error = Some(failure_text(e));
         answer.retry = e.kind.may_pass();
+        crate::error_report::record(&c, &conv.backend_id, "", "Bild", e);
     }
     put_message(&c, &conv_id, &answer);
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conv_id);

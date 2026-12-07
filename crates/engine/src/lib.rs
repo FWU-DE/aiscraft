@@ -22,6 +22,7 @@ mod collab;
 mod commands;
 pub(crate) mod computer;
 mod disk;
+mod error_report;
 pub mod explore;
 mod ext;
 mod fallback;
@@ -869,6 +870,8 @@ mod project_tests;
 
 #[cfg(test)]
 mod nod_tests;
+#[cfg(test)]
+mod error_report_tests;
 #[cfg(test)]
 mod queue_tests;
 #[cfg(test)]

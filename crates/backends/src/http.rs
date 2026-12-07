@@ -35,11 +35,60 @@ pub fn net_err(e: reqwest::Error) -> Error {
     {
         return Error::local_service_gone(host.trim_start_matches('[').trim_end_matches(']'), url.port_or_known_default());
     }
-    if e.is_connect() {
-        Error::network(format!("Server nicht erreichbar: {}", e.url().map(|u| u.host_str().unwrap_or("").to_string()).unwrap_or_default()))
-    } else {
-        Error::network(e.to_string())
+    let host = e.url().and_then(|u| u.host_str()).unwrap_or("").to_string();
+    let lost = aiscraft_core::is_connection_lost(&e);
+    let body = e.is_body() || e.is_decode();
+    let connect = e.is_connect();
+    // The chain of causes (without the address, which says nothing a person needs): the top
+    // message of reqwest alone is only „error sending request“.
+    let causes = cause_chain(&e.without_url());
+    Error::network(explain_network(&host, &causes, connect, lost, body))
+}
+
+/// The messages of an error and of everything below it, each once.
+fn cause_chain(e: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = cur {
+        let m = err.to_string();
+        if !m.is_empty() && !out.contains(&m) && out.len() < 8 {
+            out.push(m);
+        }
+        cur = err.source();
     }
+    out
+}
+
+/// What a failed connection means for the person, in German, with the technical cause behind it
+/// (the same text goes into the error log, anonymised, and into issues). The cause is guessed from
+/// the error texts of the TLS and DNS libraries; the technical part always stays visible.
+pub fn explain_network(host: &str, causes: &[String], connect: bool, lost: bool, body: bool) -> String {
+    let all = causes.join(" | ").to_lowercase();
+    let at = if host.is_empty() { "dem Server".to_string() } else { host.to_string() };
+    let has = |words: &[&str]| words.iter().any(|w| all.contains(w));
+    let what = if has(&["certificate", "unknownissuer", "unknown issuer", "invalid peer", "badcertificate", "not valid for name", "notvalidyet", "expired"]) {
+        format!(
+            "Die gesicherte Verbindung zu {at} wurde abgelehnt, weil dessen Zertifikat nicht geprüft werden kann. Mögliche Ursachen: fehlende Systemzertifikate (unter Ubuntu: „sudo apt install ca-certificates“ und „sudo update-ca-certificates“), eine Schul- oder Firmen-Firewall, die Verbindungen mitliest und ein eigenes Zertifikat nutzt, oder eine falsche Uhrzeit am Rechner."
+        )
+    } else if has(&["dns error", "failed to lookup", "name or service not known", "no such host", "temporary failure in name resolution", "nodename nor servname", "no address associated"]) {
+        format!("Der Servername {at} lässt sich nicht auflösen. Bitte die Internetverbindung, einen VPN oder die DNS-Einstellungen prüfen.")
+    } else if has(&["proxy", "tunnel"]) {
+        format!("Die Verbindung zu {at} scheitert am Proxy. Bitte die Proxy-Einstellungen des Rechners prüfen (Umgebungsvariablen HTTPS_PROXY und HTTP_PROXY).")
+    } else if has(&["handshake", "tls", "ssl", "peer closed connection without sending tls close_notify", "alert"]) {
+        format!("Die gesicherte Verbindung zu {at} brach beim Aufbau ab. Eine Firewall oder ein Proxy kann sie stören; auch eine falsche Uhrzeit am Rechner führt dazu.")
+    } else if has(&["refused"]) {
+        format!("{at} hat die Verbindung abgelehnt. Der Dienst läuft dort vielleicht nicht, oder eine Firewall blockt ihn.")
+    } else if lost || has(&["reset", "broken pipe", "connection closed", "unexpected eof", "incomplete message"]) {
+        format!("Die Verbindung zu {at} wurde unterbrochen. Meist hilft es, es gleich noch einmal zu versuchen; sonst bitte das Netzwerk (WLAN, VPN, Firewall) prüfen.")
+    } else if body {
+        format!("Die Antwort von {at} kam nicht vollständig an. Bitte noch einmal versuchen.")
+    } else if connect {
+        format!("{at} ist nicht erreichbar. Bitte die Internetverbindung, einen VPN oder eine Firewall prüfen.")
+    } else {
+        format!("Die Verbindung zu {at} ist fehlgeschlagen.")
+    };
+    let tech: String = causes.join(" → ").chars().filter(|c| !c.is_control()).take(300).collect();
+    if tech.is_empty() { what } else { format!("{what} (Technische Angabe: {tech})") }
 }
 
 /// Turn a non-success response into an error a person can act on, using the body's message.
@@ -98,4 +147,21 @@ pub const PAGE_CAP: usize = 16 * 1024 * 1024;
 pub async fn json(resp: Response, what: &str) -> Result<serde_json::Value> {
     let text = read_capped(resp, PAGE_CAP).await?;
     serde_json::from_str(&text).map_err(|e| Error::protocol(format!("{what}: keine gültige JSON-Antwort ({e})")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_failures_name_a_cause_and_keep_the_technical_part() {
+        let c = |s: &str| vec!["error sending request".to_string(), s.to_string()];
+        let m = explain_network("api.example.org", &c("invalid peer certificate: UnknownIssuer"), true, false, false);
+        assert!(m.contains("Zertifikat") && m.contains("ca-certificates") && m.contains("UnknownIssuer"), "{m}");
+        let m = explain_network("api.example.org", &c("dns error: failed to lookup address information"), true, false, false);
+        assert!(m.contains("nicht auflösen") && m.contains("Technische Angabe"), "{m}");
+        let m = explain_network("api.example.org", &c("connection reset by peer"), false, true, false);
+        assert!(m.contains("unterbrochen"), "{m}");
+        assert!(explain_network("", &[], false, false, false).starts_with("Die Verbindung zu dem Server"));
+    }
 }

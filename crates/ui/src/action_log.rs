@@ -10,6 +10,42 @@ use crate::widgets::small_muted;
 /// How many entries the settings show (the export has all).
 const SHOWN: u64 = 60;
 
+/// The error log: what went wrong when an answer failed, without anything personal, to look at,
+/// copy into an issue or save. Nothing is sent anywhere.
+pub(crate) fn error_section(app: &mut AisCraftApp, ui: &mut Ui) {
+    let t = app.tokens.clone();
+    ui.label(RichText::new("Fehlerprotokoll").strong());
+    ui.label(small_muted(
+        &t,
+        "Wenn eine Antwort scheitert, merkt sich AIS.ChatCraft, was schiefging: Zeit, Version, System, Art des Dienstes und die Fehlermeldung. Adressen, Namen, Pfade, Schlüssel und Texte aus Chats werden dabei entfernt. Es wird nichts automatisch gesendet; du kannst den Text lesen, kopieren und etwa in ein Issue oder eine Support-Mail einfügen.",
+    ));
+    let (text, n) = match app.engine.call("errors.show", json!({})) {
+        Ok(v) => (v.get("text").and_then(Value::as_str).unwrap_or("").to_string(), v.get("entries").and_then(Value::as_u64).unwrap_or(0)),
+        Err(e) => {
+            ui.label(RichText::new(e.message).color(t.danger));
+            return;
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Kopieren").on_hover_text("Den anonymisierten Bericht in die Zwischenablage legen").clicked() {
+            ui.ctx().copy_text(text.clone());
+        }
+        if ui.button("Als Datei speichern …").clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter("Text", &["txt"]).set_file_name("fehlerbericht.txt").save_file()
+        {
+            app.run("errors.export", json!({"path": path.display().to_string()}));
+        }
+        if n > 0 && ui.button("Löschen").clicked() {
+            app.run("errors.clear", json!({}));
+        }
+    });
+    egui::CollapsingHeader::new(if n == 0 { "Bericht ansehen (noch kein Fehler)".to_string() } else { format!("Bericht ansehen ({n})") }).id_salt("error_report").show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(&text).monospace().small()).wrap());
+        });
+    });
+}
+
 pub(crate) fn section(app: &mut AisCraftApp, ui: &mut Ui) {
     let t = app.tokens.clone();
     ui.horizontal(|ui| {

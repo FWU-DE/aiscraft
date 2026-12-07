@@ -783,6 +783,15 @@ impl AisCraftApp {
                         {
                             self.run("chat.retry", json!({}));
                         }
+                        if ui
+                            .button("Fehlerbericht kopieren")
+                            .on_hover_text("Legt einen anonymisierten Bericht (ohne Namen, Adressen und Chat-Texte) in die Zwischenablage, zum Einfügen in ein Issue oder eine Mail")
+                            .clicked()
+                            && let Ok(v) = self.engine.call("errors.show", json!({}))
+                            && let Some(text) = v.get("text").and_then(|t| t.as_str())
+                        {
+                            ui.ctx().copy_text(text.to_string());
+                        }
                         let backend = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.backend_id.clone());
                         if let Some(b) = backend
                             && self.state.backend(&b).is_some_and(|v| !matches!(v.status, BackendStatus::Ready { .. }))

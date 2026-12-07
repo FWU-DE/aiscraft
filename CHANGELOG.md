@@ -3,6 +3,20 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.6.1 (2026-12-07)
+
+- **Verständlichere Fehlermeldungen:** Scheitert eine Antwort an der Verbindung, nennt
+  AIS.ChatCraft jetzt die wahrscheinliche Ursache und was du tun kannst, zum Beispiel
+  fehlende Zertifikate (unter Ubuntu: `ca-certificates`), eine Firewall oder ein Proxy, ein
+  Servername, der sich nicht auflösen lässt, oder eine abgebrochene Verbindung. Die technische
+  Angabe steht dahinter. Auch „Keine Antwort erhalten“ sagt jetzt, was zu tun ist.
+- **Fehlerprotokoll zum Weitergeben:** Unter Einstellungen › Nutzung siehst du, was bei
+  fehlgeschlagenen Antworten schiefging: Zeit, Version, System, Art des Dienstes und die
+  Meldung. Adressen, E-Mail-Adressen, Pfade, Schlüssel, Namen und Chat-Texte werden entfernt.
+  Du kannst den Bericht lesen, kopieren, als Datei speichern oder löschen und ihn in ein Issue
+  oder eine Mail einfügen. Es wird nichts automatisch gesendet. Am Fehler selbst gibt es
+  dafür den Knopf „Fehlerbericht kopieren“.
+
 ## 0.6.0 (2026-12-06)
 
 - **Anmelden mit AIS.chat unter Ubuntu:** Mit Chromium aus dem Snap-Paket (auf Ubuntu die

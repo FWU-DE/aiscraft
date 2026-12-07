@@ -788,6 +788,9 @@ static COMMANDS: &[CommandSpec] = &[
         c, p
     ))),
     cmd!("log.export", "Aktionsprotokoll als CSV exportieren", "App", None, "path: string", false, |c, p| Box::pin(crate::action_log::export(c, p))),
+    cmd!("errors.show", "Fehlerprotokoll anzeigen (anonymisiert)", "App", None, "", false, |c, p| Box::pin(crate::error_report::show(c, p))),
+    cmd!("errors.export", "Fehlerprotokoll als Textdatei speichern (anonymisiert)", "App", None, "path: string", false, |c, p| Box::pin(crate::error_report::export(c, p))),
+    cmd!("errors.clear", "Fehlerprotokoll löschen", "App", None, "", false, |c, p| Box::pin(crate::error_report::clear(c, p))),
     cmd!("usage.report", "Nutzung", "App", None, "months?: number (default 6)", true, |c, p| Box::pin(crate::usage::report(c, p))),
     cmd!(
         "task.start",
