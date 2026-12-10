@@ -64,7 +64,9 @@ pub(crate) fn model(engine: &Engine, answer: impl Fn(&str) -> Vec<Value> + Send 
                 tokio::spawn(async move {
                     let req = read_request(&mut sock).await;
                     if req.starts_with("GET") {
-                        let body = r#"{"data":[{"id":"m"}]}"#;
+                        // Every model a test selects is listed: a model list refreshed in the
+                        // background resets a selection it does not know (#186).
+                        let body = r#"{"data":[{"id":"m"},{"id":"gpt-4o"}]}"#;
                         let _ = sock
                             .write_all(
                                 format!(
