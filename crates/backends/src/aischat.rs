@@ -559,9 +559,13 @@ pub fn action_payload(req: &ChatRequest) -> Value {
     p
 }
 
+/// AIS.chat's token points are counted per calendar month (#168).
+const QUOTA_USED_UP: &str = "Dein Kontingent (Token-Punkte) bei AIS.chat ist für diesen Monat aufgebraucht. Es wird zum Monatsanfang wieder aufgefüllt; bis dahin hilft noch einmal senden nicht, ein anderes Modell kann aber antworten.";
+
 fn ais_error(name: &str, message: &str) -> Error {
     match name {
-        "TokenPointsExceededError" => Error::busy("Dein Kontingent bei AIS.chat ist für diesen Zeitraum aufgebraucht."),
+        // Its own kind (#168): another model may answer, sending it again does not help.
+        "TokenPointsExceededError" => Error::quota(QUOTA_USED_UP),
         "ResponsibleAIError" => Error::refused("AIS.chat hat die Anfrage wegen unangemessener Inhalte blockiert."),
         "SharedChatExpiredError" => Error::refused("Dieser geteilte Chat ist abgelaufen."),
         "NotFoundError" => Error::not_found(if message.is_empty() { "Nicht gefunden" } else { message }),
@@ -1135,7 +1139,8 @@ mod tests {
         assert!(steps[1].failed && steps[1].links[0].failed && steps[1].links[0].title == "https://a.example");
         let err = map_action_event(ActionEvent::Result(json!({"stream":"$2","messageId":"m","error":{"name":"TokenPointsExceededError","message":"x"}})))
             .unwrap_err();
-        assert_eq!(err.kind, aiscraft_core::ErrorKind::Busy, "the quota used up: another model may answer (#66)");
+        assert_eq!(err.kind, aiscraft_core::ErrorKind::Quota, "the quota used up: its own kind (#168), another model may answer (#66)");
+        assert!(err.message.contains("Monatsanfang"), "{}", err.message);
         let err =
             map_action_event(ActionEvent::Result(json!({"stream":"$2","messageId":"m","error":{"name":"ResponsibleAIError","message":"x"}}))).unwrap_err();
         assert_eq!(err.kind, aiscraft_core::ErrorKind::Refused, "the content: no other model");

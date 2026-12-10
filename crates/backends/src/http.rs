@@ -103,6 +103,10 @@ pub fn explain_network(host: &str, causes: &[String], connect: bool, lost: bool,
     if tech.is_empty() { what } else { format!("{what} (Technische Angabe: {tech})") }
 }
 
+/// Added to a used-up quota (#168): sending again does not help until it is refilled.
+pub const QUOTA_HINT: &str =
+    "Das Kontingent beim Dienst ist aufgebraucht. Noch einmal senden hilft erst, wenn es wieder aufgefüllt ist; bis dahin kann ein anderes Modell antworten.";
+
 /// Turn a non-success response into an error a person can act on, using the body's message.
 pub async fn status_error(resp: Response, what: &str) -> Error {
     let status = resp.status();
@@ -112,12 +116,23 @@ pub async fn status_error(resp: Response, what: &str) -> Error {
         .and_then(|v| v.pointer("/error/message").or_else(|| v.get("error")).or_else(|| v.get("message")).and_then(|m| m.as_str().map(str::to_string)))
         .unwrap_or_else(|| body.chars().take(300).collect());
     let msg = if detail.trim().is_empty() { format!("{what}: HTTP {status}") } else { format!("{what}: {detail}") };
+    status_kind(status, &body, msg)
+}
+
+/// The error for a status and its body. A used-up quota or credit (402, OpenAI's 429 with
+/// `insufficient_quota`) is its own kind (#168): another model may answer, sending it again not.
+fn status_kind(status: StatusCode, body: &str, msg: String) -> Error {
+    let no_credit = status == StatusCode::PAYMENT_REQUIRED
+        || (status == StatusCode::TOO_MANY_REQUESTS && (body.contains("insufficient_quota") || body.contains("TokenPointsExceededError")));
+    if no_credit {
+        return Error::quota(format!("{msg} {QUOTA_HINT}"));
+    }
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::auth(msg),
         StatusCode::NOT_FOUND => Error::not_found(msg),
-        // Overloaded, rate-limited, out of quota or a server error: the model's, not the content's
-        // (another model may answer, #66).
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::PAYMENT_REQUIRED => Error::busy(msg),
+        // Overloaded, rate-limited or a server error: the model's, not the content's (another
+        // model may answer, #66).
+        StatusCode::TOO_MANY_REQUESTS => Error::busy(msg),
         s if s.is_server_error() || s.as_u16() == 529 => Error::busy(msg),
         s if s.is_client_error() => Error::invalid(msg),
         _ => Error::protocol(msg),
@@ -164,6 +179,19 @@ pub async fn json(resp: Response, what: &str) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #168: 402 and OpenAI's `insufficient_quota` are a used-up quota; a plain 429 stays busy.
+    #[test]
+    fn a_used_up_quota_is_its_own_kind() {
+        let q = status_kind(StatusCode::PAYMENT_REQUIRED, "{}", "Modell: kein Guthaben".into());
+        assert_eq!(q.kind, aiscraft_core::ErrorKind::Quota);
+        assert!(q.message.contains("kein Guthaben") && q.message.contains(QUOTA_HINT), "{}", q.message);
+        let openai = r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota"}}"#;
+        assert_eq!(status_kind(StatusCode::TOO_MANY_REQUESTS, openai, "x".into()).kind, aiscraft_core::ErrorKind::Quota);
+        assert_eq!(status_kind(StatusCode::TOO_MANY_REQUESTS, "{}", "x".into()).kind, aiscraft_core::ErrorKind::Busy);
+        assert_eq!(status_kind(StatusCode::SERVICE_UNAVAILABLE, "{}", "x".into()).kind, aiscraft_core::ErrorKind::Busy);
+        assert_eq!(status_kind(StatusCode::BAD_REQUEST, "{}", "x".into()).kind, aiscraft_core::ErrorKind::Invalid);
+    }
 
     #[test]
     fn network_failures_name_a_cause_and_keep_the_technical_part() {

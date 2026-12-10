@@ -1244,7 +1244,10 @@ fn ais_chat_image_generation() {
 
     // A refusal from the server is shown on the answer.
     assert!(engine.call("chat.send", json!({"text": "Fehler bitte"})).is_err());
-    assert!(engine.state().messages.last().unwrap().error.as_deref().unwrap_or("").contains("Kontingent"));
+    let used_up = engine.state().messages.last().cloned().unwrap();
+    assert!(used_up.error.as_deref().unwrap_or("").contains("Kontingent"));
+    assert!(used_up.error.as_deref().unwrap_or("").contains("Monatsanfang"), "says when it is refilled (#168)");
+    assert!(!used_up.retry, "a used-up quota offers no „Erneut versuchen“ (#168)");
 
     // Text models stay out of image chats and the other way round.
     assert!(engine.call("chat.select_model", json!({"backend": "ais-chat", "model": "m-uuid"})).is_err());
