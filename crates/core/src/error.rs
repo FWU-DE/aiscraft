@@ -12,9 +12,13 @@ pub enum ErrorKind {
     Protocol,
     /// The server refused for a reason it named (content filter, not allowed).
     Refused,
-    /// The model cannot answer right now: overloaded, a server error (5xx), a timeout, a rate
-    /// limit or the quota used up. Another model may (#66).
+    /// The model cannot answer right now: overloaded, a server error (5xx), a timeout or a rate
+    /// limit. Another model may (#66).
     Busy,
+    /// The quota or credit at the service is used up (HTTP 402, AIS.chat's token points, #168).
+    /// Another model may answer (#66); sending the same request again fails until it is
+    /// refilled.
+    Quota,
     NotFound,
     /// Bad parameters from the UI, CLI, control channel or a file.
     Invalid,
@@ -26,7 +30,7 @@ pub enum ErrorKind {
 impl ErrorKind {
     /// Whether the same request may work when sent again (#147): the connection broke or the
     /// server could not answer right now (5xx, rate limit, timeout). An invalid request, a
-    /// refusal or a missing sign-in fails the same way again.
+    /// refusal, a missing sign-in or a used-up quota (#168) fails the same way again.
     pub fn may_pass(self) -> bool {
         matches!(self, Self::Network | Self::Busy)
     }
@@ -63,6 +67,9 @@ impl Error {
     }
     pub fn busy(m: impl Into<String>) -> Self {
         Self::new(ErrorKind::Busy, m)
+    }
+    pub fn quota(m: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Quota, m)
     }
     pub fn not_found(m: impl Into<String>) -> Self {
         Self::new(ErrorKind::NotFound, m)
@@ -181,6 +188,14 @@ impl From<serde_json::Error> for Error {
 mod tests {
     use super::*;
     use std::io;
+
+    /// #168: a used-up quota is not sent again; a busy model may be.
+    #[test]
+    fn a_used_up_quota_may_not_pass() {
+        assert!(!ErrorKind::Quota.may_pass());
+        assert!(ErrorKind::Busy.may_pass() && ErrorKind::Network.may_pass());
+        assert_eq!(Error::quota("x").kind, ErrorKind::Quota);
+    }
 
     #[test]
     fn full_disk_from_kind_errno_and_wrapped_errors() {
