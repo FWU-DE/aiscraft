@@ -22,6 +22,28 @@ use serde_json::{Value, json};
 pub const HIDDEN_ARG: &str = "--hidden";
 /// Longest line the wake channel of the running copy reads.
 const MAX_WAKE_LINE: usize = 64 * 1024;
+/// At most this many connections of the wake channel at once (#166): a local process cannot use
+/// up threads and memory with many of them. A second start needs one.
+const MAX_WAKE_CONNECTIONS: usize = 4;
+/// A connection that sends nothing for this long is closed (#166).
+const WAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// One open connection of the wake channel; it frees its place when it ends.
+struct WakeSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl WakeSlot {
+    /// A place for one more connection, or `None` when all are taken.
+    fn take(open: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_WAKE_CONNECTIONS).then_some(n + 1)).ok().map(|_| Self(open.clone()))
+    }
+}
+
+impl Drop for WakeSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// Wakes the UI thread when the window is hidden (tray menu, a second start); set once the
 /// window exists.
@@ -191,10 +213,17 @@ impl Instance {
         let private = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
         private.atomic_write(&self.dir.join("instance"), format!("{port} {token}").as_bytes())?;
         std::thread::Builder::new().name("aiscraft-instanz".into()).spawn(move || {
+            let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             for stream in listener.incoming().flatten() {
+                // All places taken: the connection is closed right away (#166).
+                let Some(slot) = WakeSlot::take(&open) else { continue };
+                if stream.set_read_timeout(Some(WAKE_READ_TIMEOUT)).is_err() || stream.set_write_timeout(Some(WAKE_READ_TIMEOUT)).is_err() {
+                    continue;
+                }
                 let Ok(read) = stream.try_clone() else { continue };
                 let (engine, ui, waker, token) = (engine.clone(), ui.clone(), waker.clone(), token.clone());
                 let _ = std::thread::Builder::new().name("aiscraft-instanz-conn".into()).spawn(move || {
+                    let _slot = slot;
                     craft_control_protocol::serve_lines(read, stream, &token, MAX_WAKE_LINE, |method, params| {
                         Some(match method.as_str() {
                             "app.open" => {
@@ -367,6 +396,44 @@ mod tests {
         drop(first);
         assert!(claim(Some(&dir), None).unwrap().is_some(), "after the first copy ended, a start takes over");
         assert!(claim(None, None).unwrap().is_none(), "no data folder: no lock");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #166: at most a few connections at once, each closed after a short silence; a second
+    /// start still gets through once they are gone.
+    #[test]
+    fn the_wake_channel_limits_connections_and_silence() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("aiscraft-instance-{}", uuid::Uuid::new_v4()));
+        let first = claim(Some(&dir), None).unwrap().expect("the first copy holds the lock");
+        let engine = Engine::open(aiscraft_engine::Options { data_dir: None, secrets: None }).unwrap();
+        let (tx, rx) = mpsc::channel::<UiRequest>();
+        first.listen(engine, tx, Waker::default()).unwrap();
+        let text = std::fs::read_to_string(dir.join("instance")).unwrap();
+        let port: u16 = text.split_once(' ').unwrap().0.parse().unwrap();
+        let connect = || {
+            let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s
+        };
+        // Silent connections take every place; one more is closed at once.
+        let idle: Vec<_> = (0..MAX_WAKE_CONNECTIONS).map(|_| connect()).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let mut extra = connect();
+        assert_eq!(extra.read(&mut [0u8; 16]).unwrap_or(0), 0, "no place left: closed");
+        assert!(started.elapsed() < WAKE_READ_TIMEOUT, "closed right away, not after the silence");
+        // The silent ones are closed after the read time.
+        for mut s in idle {
+            let started = std::time::Instant::now();
+            assert_eq!(s.read(&mut [0u8; 16]).unwrap_or(0), 0, "a silent connection is closed");
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+        // Their places are free again: a second start wakes the first copy.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(claim(Some(&dir), None).is_err());
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(UiRequest::Open)));
+        drop(first);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
