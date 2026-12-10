@@ -164,7 +164,8 @@ fn push_notes(content: &mut String, notes: &[String]) {
         if !content.is_empty() {
             content.push('\n');
         }
-        content.push_str(n);
+        // A note can carry a connector's error text: it must not open or close a marked block.
+        content.push_str(&crate::tools::defang(n));
     }
 }
 

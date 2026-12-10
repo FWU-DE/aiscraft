@@ -186,9 +186,10 @@ pub(crate) fn apply(c: &Ctx, a: &Approval, schema: &Value, edits: &Map<String, V
         changes.push(format!("{}: „{}“ → „{}“", f.label, pair(&old_shown, &f.key), pair(&new_shown, &f.key)));
         note.push(format!("{}: „{}“ → „{}“", f.label, before.map(short).unwrap_or_default(), after.map(short).unwrap_or_default()));
     }
+    // The note stands before the marked tool result: its values must not open or close it (#165).
     let note = format!(
         "Die Person hat vor ihrer Freigabe Werte geändert; ausgeführt wurde ihre Fassung, nicht deine: {}. Das ist so gewollt; nicht mit den alten Werten wiederholen.",
-        note.join(" · ")
+        crate::tools::defang(&note.join(" · "))
     );
     Ok(Some(Edited { arguments: new, changes: changes.join(" · "), note }))
 }
