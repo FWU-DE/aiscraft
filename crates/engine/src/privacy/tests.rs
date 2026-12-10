@@ -186,6 +186,70 @@ fn no_real_name_reaches_the_backend() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The tool bridge (Claude CLI, #163): what a tool returns goes to the CLI and on to Anthropic,
+/// so it passes „Namen schützen“ like the chat's own requests, with the chat's placeholders.
+#[test]
+fn no_real_name_reaches_the_backend_over_the_tool_bridge() {
+    let (engine, _) = engine_with(&["ok"]);
+    engine.allow_local_web().unwrap();
+    engine.call("privacy.list_add", json!({"name": "7b", "text": "Lea Müller\nSchmidt, Jonas"})).unwrap();
+    engine.call("chat.send", json!({"text": "Lea Müller fehlt heute."})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    assert_eq!(mapping(engine.ctx(), &conv).reveal("[S1]"), "Lea");
+    let page = engine.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 1 << 16];
+                    let _ = sock.read(&mut buf).await;
+                    let html = "<html><head><title>Klasse 7b</title></head><body><p>Lea Müller und Jonas Schmidt, \
+                                Elternkontakt lea.mueller@example.org, 0171 2345678, Lindenstraße 5.</p></body></html>";
+                    let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{html}", html.len());
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}/klasse")
+    });
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": crate::tools::WEB_FETCH, "arguments": {"url": page}}});
+    let reply = engine.block_on(crate::bridge::handle(engine.ctx(), &conv, &req)).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    for s in ["Lea", "Müller", "Jonas", "Schmidt", "lea.mueller@example.org", "0171 2345678", "Lindenstraße 5"] {
+        assert!(!text.contains(s), "„{s}“ went to the Claude CLI: {text}");
+    }
+    assert!(text.contains("[S1] [N1] und [S2] [N2]"), "the chat's placeholders: {text}");
+    // The chat keeps the bridge's placeholders, so the answer shows the names again.
+    assert_eq!(engine.call("privacy.reveal", json!({"text": "[S2] [N2]"})).unwrap()["text"], "Jonas Schmidt");
+}
+
+/// A chat's guard and the tool bridge share one mapping while an answer runs (#163): the chat
+/// keeps its placeholders before the request goes out and takes over the bridge's afterwards.
+#[test]
+fn the_chat_and_the_tool_bridge_share_the_placeholders() {
+    let (engine, _) = engine_with(&["ok"]);
+    engine.call("privacy.list_add", json!({"text": "Lea Müller\nJonas Schmidt"})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let conversation = engine.state().conversation(&conv).cloned().unwrap();
+    let c = engine.ctx();
+    let mut chat = Guard::for_conversation(c, &conversation).unwrap();
+    assert_eq!(chat.text("Lea Müller"), "[S1] [N1]");
+    chat.sync(c);
+    // Meanwhile the bridge protects a tool result.
+    let mut bridge = Guard::for_conversation(c, &conversation).unwrap();
+    assert_eq!(bridge.text("Lea Müller, Jonas Schmidt"), "[S1] [N1], [S2] [N2]");
+    bridge.finish(c);
+    // The round ends: the chat keeps the bridge's [S2] and does not give it to someone else.
+    chat.sync(c);
+    chat.finish(c);
+    assert_eq!(mapping(c, &conv).reveal("[S1] und [S2]"), "Lea und Jonas");
+    assert_eq!(chat.text("Jonas"), "[S2]");
+}
+
 /// Stage c without a model (#73): a common first name is found without any class list once
 /// protection is on, replaced by default and kept with a tap.
 #[test]

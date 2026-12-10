@@ -594,6 +594,22 @@ impl Guard {
             let _ = save_mapping(c, &self.conv, &self.mapping);
         }
     }
+
+    /// Between rounds of a chat: keep this guard's new placeholders, or, when it has none, take
+    /// over the ones the tool bridge (Claude CLI, #163) gave meanwhile, so neither side numbers
+    /// a pupil twice or drops the other's placeholders.
+    pub fn sync(&mut self, c: &Ctx) {
+        if (self.mapping.entries.len(), self.mapping.noted) != self.before {
+            let _ = save_mapping(c, &self.conv, &self.mapping);
+        } else if !self.conv.is_empty() {
+            let shared = mapping(c, &self.conv);
+            if *shared != self.mapping {
+                self.mapping = (*shared).clone();
+                self.detector = detector_all(c, &self.mapping);
+            }
+        }
+        self.before = (self.mapping.entries.len(), self.mapping.noted);
+    }
 }
 
 // ---- translating back -----------------------------------------------------------------------
