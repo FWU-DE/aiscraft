@@ -369,7 +369,17 @@ fn info(r: &Release) -> UpdateInfo {
 /// craft-update only keeps assets whose link is the repository's own release download.
 fn platform_asset(r: &Release) -> Option<String> {
     let platform = craft_update::Platform::current()?;
-    craft_update::pick_asset(r, &[ASSET_STEM], platform, platform.download_kinds()).map(|(a, _)| a.url.clone())
+    let portable = std::env::current_exe().ok().and_then(|exe| crate::portable_data_dir(&exe)).is_some();
+    asset_for(r, platform, portable)
+}
+
+/// The package for `platform`. The portable copy on Windows (`portable.txt` beside the program,
+/// #170) gets the portable zip: it often runs where nothing may be installed, as on school
+/// computers. Without a zip in the release it gets no package, never the MSI.
+fn asset_for(r: &Release, platform: craft_update::Platform, portable: bool) -> Option<String> {
+    let kinds: &[craft_update::PackageKind] =
+        if portable && platform.os == craft_update::Os::Windows { &[craft_update::PackageKind::PortableZip] } else { platform.download_kinds() };
+    craft_update::pick_asset(r, &[ASSET_STEM], platform, kinds).map(|(a, _)| a.url.clone())
 }
 
 /// Check now. `background`: only when switched on and an hour after the last check, and errors
@@ -838,6 +848,24 @@ mod unit {
         } else if cfg!(target_arch = "x86_64") {
             assert!(found.ends_with("linux-x86_64.AppImage"), "{found}");
         }
+    }
+
+    /// #170: the portable Windows copy is offered the portable zip, the installed one the MSI.
+    #[test]
+    fn the_portable_copy_gets_the_portable_zip() {
+        let release = |names: &[&str]| craft_update::Release {
+            assets: names.iter().map(|n| craft_update::Asset { name: (*n).into(), size: 1, url: format!("https://x/{n}"), sha256: None }).collect(),
+            ..Default::default()
+        };
+        let windows = craft_update::Platform { os: craft_update::Os::Windows, arch: craft_update::Arch::X64 };
+        let both = release(&["aischatcraft-0.5.0-windows-x64.msi", "aischatcraft-0.5.0-windows-x64-portable.zip", "aischatcraft-0.5.0-macos-universal.dmg"]);
+        assert_eq!(asset_for(&both, windows, false).as_deref(), Some("https://x/aischatcraft-0.5.0-windows-x64.msi"));
+        assert_eq!(asset_for(&both, windows, true).as_deref(), Some("https://x/aischatcraft-0.5.0-windows-x64-portable.zip"));
+        // No zip in the release: no package (the hint links the release page), never the MSI.
+        assert_eq!(asset_for(&release(&["aischatcraft-0.5.0-windows-x64.msi"]), windows, true), None);
+        // Elsewhere `portable.txt` changes nothing.
+        let mac = craft_update::Platform { os: craft_update::Os::MacOs, arch: craft_update::Arch::Arm64 };
+        assert_eq!(asset_for(&both, mac, true).as_deref(), Some("https://x/aischatcraft-0.5.0-macos-universal.dmg"));
     }
 
     #[test]
