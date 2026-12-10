@@ -508,11 +508,12 @@ pub(crate) async fn run_step(c: &Ctx, conv: &str, calls: &[ToolCall], ev: &crate
                 match edited {
                     None => execute(c, conv, Ready { why: crate::action_log::Why::Approved, ..*ready }, claim).await,
                     // Changed on the card (#145): exactly the changed arguments run, once.
-                    Some(e) => match with_edit(c, conv, *ready, &e) {
+                    Some(e) => match with_edit(c, conv, *ready, &e, ev).await {
                         Ok(r) => {
                             let (text, err, label) = execute(c, conv, r, claim).await;
                             (format!("{}\n{text}", e.note), err, label)
                         }
+                        Err(why) if why.starts_with("Abgelehnt") => logged(c, conv, &call, (why, true, "denied")),
                         Err(why) => logged(c, conv, &call, (format!("Nicht ausgeführt: {why}"), true, "error")),
                     },
                 }
@@ -927,7 +928,13 @@ async fn execute_once(c: &Ctx, conv: &str, r: Ready, claim: Option<String>) -> O
 /// The call as the owner changed it on the card (#145): the changed arguments are filled in the
 /// same way the model's were (vault values; for local files the names of „Namen schützen“ and
 /// the path checked again), and the action log names the change.
-fn with_edit(c: &Ctx, conv: &str, r: Ready, e: &crate::approval_edit::Edited) -> std::result::Result<Ready, String> {
+///
+/// The owner's prohibitions win here too (#164, #22): the changed arguments are checked against
+/// them again before anything runs. When that check cannot run, nothing runs.
+async fn with_edit(c: &Ctx, conv: &str, r: Ready, e: &crate::approval_edit::Edited, ev: &crate::trust::Evidence) -> std::result::Result<Ready, String> {
+    if let Some(why) = forbidden_after_edit(c, conv, &r, &e.arguments, ev).await {
+        return Err(why);
+    }
     let local = r.conn.id == crate::local_files::ID;
     let source = if local { crate::privacy::reveal_value(c, conv, &e.arguments) } else { e.arguments.clone() };
     let tool = if local { crate::local_files::prepare(c, &r.call.name, &source, true)? } else { r.tool };
@@ -940,6 +947,25 @@ fn with_edit(c: &Ctx, conv: &str, r: Ready, e: &crate::approval_edit::Edited) ->
         why: crate::action_log::Why::Edited(e.changes.clone()),
         ..r
     })
+}
+
+/// Why the changed arguments must not run: a prohibition of the owner's covers them, or the
+/// check against the prohibitions did not answer. `None` when no prohibition applies.
+async fn forbidden_after_edit(c: &Ctx, conv: &str, r: &Ready, arguments: &Value, ev: &crate::trust::Evidence) -> Option<String> {
+    let rules = crate::trust::rules_for(&c.state().settings.trust_rules, &r.conn.id);
+    if !rules.iter().any(|x| x.kind == crate::RuleKind::Forbid) {
+        return None;
+    }
+    let shown = crate::privacy::reveal_value(c, conv, arguments);
+    match crate::trust::check(c, &r.conn.name, &r.tool, &shown, ev, &rules, r.window.as_deref()).await {
+        Some(t) => t.forbidden.map(|rule| {
+            c.notice(NoticeLevel::Warning, format!("Nicht ausgeführt: Deine Regel „{rule}“ verbietet die geänderte Aktion."));
+            format!(
+                "Abgelehnt: Die Regel der Person „{rule}“ verbietet diese Aktion in der geänderten Fassung. Nicht erneut versuchen; sag der Person, dass ihre Regel das verbietet."
+            )
+        }),
+        None => Some("Die geänderte Fassung ließ sich nicht gegen die Verbote der Person prüfen. Sag der Person, dass sie es noch einmal versuchen soll.".into()),
+    }
 }
 
 /// Ask the owner and wait for the answer (or the timeout, which counts as no).

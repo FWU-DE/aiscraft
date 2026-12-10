@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::trust_tests::{setup, text};
+use crate::trust_tests::{action_args, is_trust_check, setup, text};
 
 /// Start the call in the background and wait for its card.
 fn ask(engine: &crate::Engine, name: &str, args: Value) -> (crate::Approval, std::sync::mpsc::Receiver<crate::tools::Outcome>) {
@@ -91,4 +91,44 @@ fn an_edited_approval_runs_the_changed_values_exactly_once() {
     let reasons: Vec<String> =
         engine.call("log.list", json!({})).unwrap()["entries"].as_array().unwrap().iter().map(|e| e["reason"].as_str().unwrap_or("").to_string()).collect();
     assert_eq!(reasons.iter().filter(|r| r.starts_with("Freigabe mit Änderung")).count(), 1, "{reasons:?}");
+}
+
+/// #164 (#22): prohibitions win against an edited approval too. The card asks for an internal
+/// address, the owner changes it to one a prohibition covers, and the call does not run.
+#[test]
+fn an_edit_a_prohibition_covers_does_not_run() {
+    let Some((engine, seen, _, _)) = setup(|body| {
+        if !is_trust_check(body) {
+            return text("x");
+        }
+        text(&if action_args(body).contains("extern.de") {
+            json!({"covered": false, "source": "", "terms": [], "forbidden": ["rule:1"], "reason": "externe Adresse"}).to_string()
+        } else {
+            json!({"covered": false, "source": "", "terms": [], "forbidden": [], "reason": "nicht gebeten"}).to_string()
+        })
+    }) else {
+        return;
+    };
+    engine.call("trust.rule_add", json!({"kind": "forbid", "text": "nie an externe Adressen senden"})).unwrap();
+    let mail = engine.state().connectors[0].tools.iter().find(|t| t.name == "mail").unwrap().llm_name.clone();
+    let checks = || seen.lock().unwrap().iter().filter(|b| is_trust_check(b)).count();
+
+    // The card asks for an internal address; the owner changes it to an external one.
+    let (a, rx) = ask(&engine, &mail, json!({"to": "kollegium@schule.de", "subject": "Ausflug"}));
+    let before = checks();
+    engine.call("tool.answer", json!({"id": a.id, "allow": true, "edits": {"to": "jemand@extern.de"}})).unwrap();
+    let (out, err, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(err && outcome == "denied", "{outcome}: {out}");
+    assert!(out.contains("nie an externe Adressen senden") && !out.contains("sent "), "{out}");
+    assert!(checks() > before, "the changed arguments were checked again");
+    assert!(engine.state().notices.iter().any(|n| n.text.contains("nie an externe Adressen senden")));
+    let log = engine.call("log.list", json!({})).unwrap();
+    let entry = log["entries"].as_array().unwrap().iter().find(|e| e["name"].as_str().unwrap_or("").contains("mail")).cloned().unwrap();
+    assert_eq!(entry["outcome"], "denied", "{entry}");
+
+    // A change the prohibition does not cover runs.
+    let (a, rx) = ask(&engine, &mail, json!({"to": "kollegium@schule.de", "subject": "Ausflug"}));
+    engine.call("tool.answer", json!({"id": a.id, "allow": true, "edits": {"to": "sekretariat@schule.de"}})).unwrap();
+    let (out, err, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(!err && outcome == "ok" && out.contains("sekretariat@schule.de"), "{out}");
 }
