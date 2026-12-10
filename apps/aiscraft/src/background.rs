@@ -35,7 +35,18 @@ impl WakeSlot {
     /// A place for one more connection, or `None` when all are taken.
     fn take(open: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
         use std::sync::atomic::Ordering;
-        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_WAKE_CONNECTIONS).then_some(n + 1)).ok().map(|_| Self(open.clone()))
+        // A plain compare-and-swap loop: `fetch_update` is deprecated on newer toolchains, and
+        // its successor `try_update` is not stable on every toolchain we build with.
+        let mut n = open.load(Ordering::SeqCst);
+        loop {
+            if n >= MAX_WAKE_CONNECTIONS {
+                return None;
+            }
+            match open.compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Self(open.clone())),
+                Err(now) => n = now,
+            }
+        }
     }
 }
 
