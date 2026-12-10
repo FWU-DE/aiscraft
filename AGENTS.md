@@ -289,11 +289,14 @@ done a full manual security review of the code since the last one (first on 2026
 check, secrets, network, file writes, preview process, workflows), with an issue per finding and
 no open finding of high severity.
 
-For now (owner's decision, 2026-11-25) releases have no macOS package and no signatures: our
-workflow always calls the shared one in dry-run mode (no macOS, whose `macos-15-xlarge` runner is
-paid for, no signing, no draft), and its own job `publish` drafts the release with the suite's
-`draft-release` action and publishes it on a tag. Once the runner is allowed and the certificates
-are in the `release` environment, go back to the shared workflow's own draft (see the comment in
+For now releases have no signatures (owner's decision, 2026-11-25): our workflow always calls the
+shared one in dry-run mode (no macOS, no signing, no draft), and its own job `publish` drafts the
+release with the suite's `draft-release` action and publishes it on a tag. Since 2026-12-10
+(owner's decision) our own job `macos` builds the macOS package on the standard `macos-15` runner:
+`packaging/macos/package.sh --arch universal`, ad-hoc signed, not notarized, so the in-app update
+on the Mac finds `aischatcraft-<version>-macos-universal.dmg`. A DMG downloaded in the browser
+needs "Open Anyway" in System Settings once. Once the certificates are in the `release`
+environment, go back to the shared workflow's own macOS job and draft (see the comment in
 `release.yml`).
 
 Nightlies: `.github/workflows/nightly.yml` runs daily (and on "Run workflow"). When main has a

@@ -5,11 +5,13 @@ name: Release
 # packaging/ scripts build them, the shared jobs install WiX, nfpm and flatpak-builder. Asset names
 # follow craft-update's scheme, `aischatcraft-<version>-<os>-<arch>.<ext>`.
 #
-# For now without macOS and without signing: the shared workflow's macOS job needs a paid larger
-# runner (macos-15-xlarge) and signing needs certificates we don't have yet. So we call it in its
-# dry-run mode (every Linux, Flatpak and Windows package, no macOS, no signing, no draft) and the
-# job `publish` below makes the release from those packages with the suite's draft-release action
-# (SHA256SUMS.txt included). Once the runner and the certificates are there, drop `publish`, pass
+# For now without signing: signing needs certificates we don't have yet, and the shared
+# workflow's macOS job refuses to run without them. So we call it in its dry-run mode (every
+# Linux, Flatpak and Windows package, no macOS, no signing, no draft), build macOS ourselves in
+# the job `macos` below (universal DMG and CLI zip, ad-hoc signed, on the standard macos-15
+# runner; owner's decision 2026-12-10, so the in-app update finds a package on the Mac), and the
+# job `publish` makes the release from all those packages with the suite's draft-release action
+# (SHA256SUMS.txt included). Once the certificates are there, drop `macos` and `publish`, pass
 # `dry-run` through again and list the signing secrets (see git history), as the other apps do.
 #
 # A pushed tag `v<version>` builds and publishes the release; the tag must match
@@ -130,10 +132,48 @@ jobs:
       # The shared Arch package can't declare webkit2gtk-4.1 and gtk3; packaging/PKGBUILD does.
       has-arch: false
 
+  # macOS universal, ad-hoc signed (not notarized): the DMG a browser downloads needs "Open
+  # Anyway" in System Settings once; the in-app update installs it without that prompt. The
+  # artifact name `release-macos` is what draft-release collects (pattern `release-*`).
+  macos:
+    name: macOS universal (ad-hoc)
+    needs: [gate, tag]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      INPUT_VERSION: ${{ inputs.version || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Apply version override
+        if: env.INPUT_VERSION != ''
+        run: cargo xtask version set "$INPUT_VERSION"
+      - name: Build and package
+        run: packaging/macos/package.sh --arch universal
+      - name: Check the packages
+        run: |
+          . packaging/env.sh
+          ls -l "$DIST"
+          test -f "$DIST/aischatcraft-$VERSION-macos-universal.dmg"
+          test -f "$DIST/aischatcraft-cli-$VERSION-macos-universal.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-macos
+          path: dist/release/*
+          if-no-files-found: error
+
   publish:
     name: GitHub Release
-    needs: [gate, release]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.dry-run) && (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))) }}
+    needs: [gate, release, macos]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.release.result == 'success' && needs.macos.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.dry-run) && (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Protection rules on this environment (allowed refs, reviewers) are repository settings.
@@ -158,8 +198,8 @@ jobs:
         run: |
           count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
           # Linux x86_64/aarch64 (AppImage, zsync, deb, rpm, tar.gz), Flatpak, Windows x64/arm64
-          # (msi, portable zip) and SHA256SUMS.txt: 15 or more when every job delivered.
-          if [ "$count" -lt 10 ]; then
+          # (msi, portable zip), macOS (dmg, CLI zip) and SHA256SUMS.txt: 19 when every job delivered.
+          if [ "$count" -lt 12 ]; then
             echo "::error::$TAG has only $count files; it stays a draft."
             exit 1
           fi
