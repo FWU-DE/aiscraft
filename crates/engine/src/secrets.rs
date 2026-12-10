@@ -12,9 +12,12 @@ const SERVICE: &str = "aiscraft";
 /// Windows' Credential Manager holds at most 2560 bytes per entry, and keyring stores the password
 /// as UTF-16 there: 1280 code units. An AIS.chat session cookie is longer, so a long value goes into
 /// numbered parts (`<id>#1`, `<id>#2`, …) with a marker under `<id>` that says how many there are.
-/// The limit leaves room below the platform's; it applies on every system so one format reads back
-/// everywhere. Values stored before this format are read unchanged.
+/// The limit leaves room below the platform's. Only Windows splits: macOS asks for permission per
+/// entry, so there a split cookie meant five prompts per account after every re-signed update.
+/// Every system still reads split values (written by earlier versions) and stores them whole again.
 const CHUNK_UTF16_UNITS: usize = 1000;
+/// The longest value this platform's keychain stores in one entry; `None` for no limit we hit.
+const PLATFORM_LIMIT: Option<usize> = if cfg!(windows) { Some(CHUNK_UTF16_UNITS) } else { None };
 const CHUNK_MARKER: &str = "aiscraft-chunks:v1:";
 /// A value over this many parts is refused (about 1 MB); nothing a backend sends us is that long.
 const MAX_CHUNKS: usize = 1000;
@@ -99,13 +102,27 @@ fn chunked_get(store: &impl RawStore, id: &str) -> Result<Option<String>> {
     Ok(Some(value))
 }
 
-fn chunked_set(store: &impl RawStore, id: &str, value: Option<&str>) -> Result<()> {
+/// Reads `id`; a value split into parts on a platform without `limit` is stored whole again
+/// (best effort), so the next reads touch one entry.
+fn chunked_get_merging(store: &impl RawStore, id: &str, limit: Option<usize>) -> Result<Option<String>> {
+    let value = chunked_get(store, id)?;
+    if limit.is_none()
+        && let Some(v) = &value
+        && store.get(id)?.as_deref().and_then(chunk_count).is_some()
+    {
+        let _ = chunked_set(store, id, Some(v), limit);
+    }
+    Ok(value)
+}
+
+/// Stores `value` under `id`, split into parts only when it is longer than `limit` UTF-16 units.
+fn chunked_set(store: &impl RawStore, id: &str, value: Option<&str>, limit: Option<usize>) -> Result<()> {
     let old_parts = match store.get(id)? {
         Some(head) => chunk_count(&head).unwrap_or(0).min(MAX_CHUNKS),
         None => 0,
     };
     let new_parts = match value {
-        Some(v) if v.encode_utf16().count() > CHUNK_UTF16_UNITS => {
+        Some(v) if limit.is_some_and(|l| v.encode_utf16().count() > l) => {
             let parts = split_chunks(v);
             if parts.len() > MAX_CHUNKS {
                 return Err(Error::storage("Schlüsselbund: Der Wert ist zu lang zum Speichern."));
@@ -165,7 +182,7 @@ impl Secrets {
             return Ok(Some(v));
         }
         match self {
-            Secrets::Keychain => chunked_get(&OsKeychain, id),
+            Secrets::Keychain => chunked_get_merging(&OsKeychain, id, PLATFORM_LIMIT),
             Secrets::File(p) => Ok(read_file(p)?.remove(id)),
             Secrets::Memory(m) => Ok(m.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned()),
         }
@@ -173,7 +190,7 @@ impl Secrets {
 
     pub fn set(&self, id: &str, value: Option<&str>) -> Result<()> {
         match self {
-            Secrets::Keychain => chunked_set(&OsKeychain, id, value),
+            Secrets::Keychain => chunked_set(&OsKeychain, id, value, PLATFORM_LIMIT),
             Secrets::File(p) => {
                 let mut all = read_file(p)?;
                 match value {
@@ -263,21 +280,21 @@ mod tests {
         // A session cookie as long as an Auth.js JWE, with a few non-BMP chars for good measure.
         let long: String = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2Q0JDLUhTNTEyIn0..".repeat(80) + "😀🎓ä";
         assert!(long.encode_utf16().count() > 1280);
-        chunked_set(&kc, "ais-chat", Some(&long)).unwrap();
+        chunked_set(&kc, "ais-chat", Some(&long), Some(CHUNK_UTF16_UNITS)).unwrap();
         assert_eq!(chunked_get(&kc, "ais-chat").unwrap().as_deref(), Some(long.as_str()));
 
         // A shorter value replaces it and leaves no stale parts behind.
         let mid = "x".repeat(1500);
-        chunked_set(&kc, "ais-chat", Some(&mid)).unwrap();
+        chunked_set(&kc, "ais-chat", Some(&mid), Some(CHUNK_UTF16_UNITS)).unwrap();
         assert_eq!(chunked_get(&kc, "ais-chat").unwrap().as_deref(), Some(mid.as_str()));
         assert_eq!(kc.0.lock().unwrap().len(), 3);
 
-        chunked_set(&kc, "ais-chat", Some("kurz")).unwrap();
+        chunked_set(&kc, "ais-chat", Some("kurz"), Some(CHUNK_UTF16_UNITS)).unwrap();
         assert_eq!(chunked_get(&kc, "ais-chat").unwrap().as_deref(), Some("kurz"));
         assert_eq!(kc.0.lock().unwrap().len(), 1);
 
-        chunked_set(&kc, "ais-chat", Some(&long)).unwrap();
-        chunked_set(&kc, "ais-chat", None).unwrap();
+        chunked_set(&kc, "ais-chat", Some(&long), Some(CHUNK_UTF16_UNITS)).unwrap();
+        chunked_set(&kc, "ais-chat", None, Some(CHUNK_UTF16_UNITS)).unwrap();
         assert_eq!(chunked_get(&kc, "ais-chat").unwrap(), None);
         assert!(kc.0.lock().unwrap().is_empty());
     }
@@ -294,5 +311,51 @@ mod tests {
         // A value stored before chunking existed reads back unchanged.
         kc.set("alt", "sk-alt").unwrap();
         assert_eq!(chunked_get(&kc, "alt").unwrap().as_deref(), Some("sk-alt"));
+    }
+
+    /// A keychain without a size limit that counts entries, like macOS' (one prompt per entry).
+    #[derive(Default)]
+    struct OpenKeychain(Mutex<BTreeMap<String, String>>);
+
+    impl RawStore for OpenKeychain {
+        fn get(&self, key: &str) -> Result<Option<String>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn set(&self, key: &str, value: &str) -> Result<()> {
+            self.0.lock().unwrap().insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn delete(&self, key: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn without_a_size_limit_a_long_secret_takes_one_entry() {
+        let kc = OpenKeychain::default();
+        let long = "eyJhbGciOiJkaXIi..".repeat(300);
+        chunked_set(&kc, "ais-chat", Some(&long), None).unwrap();
+        assert_eq!(kc.0.lock().unwrap().len(), 1);
+        assert_eq!(chunked_get_merging(&kc, "ais-chat", None).unwrap().as_deref(), Some(long.as_str()));
+    }
+
+    #[test]
+    fn parts_from_an_earlier_version_are_read_and_merged_into_one_entry() {
+        let kc = OpenKeychain::default();
+        let long = "eyJhbGciOiJkaXIi..".repeat(300);
+        // Written split, as every system did before.
+        chunked_set(&kc, "ais-chat", Some(&long), Some(CHUNK_UTF16_UNITS)).unwrap();
+        assert!(kc.0.lock().unwrap().len() > 1);
+        assert_eq!(chunked_get_merging(&kc, "ais-chat", None).unwrap().as_deref(), Some(long.as_str()));
+        assert_eq!(kc.0.lock().unwrap().len(), 1, "parts are gone after the first read");
+        assert_eq!(chunked_get_merging(&kc, "ais-chat", None).unwrap().as_deref(), Some(long.as_str()));
+
+        // Where the platform has a limit, the parts stay.
+        let kc = LimitedKeychain::default();
+        chunked_set(&kc, "ais-chat", Some(&long), Some(CHUNK_UTF16_UNITS)).unwrap();
+        let n = kc.0.lock().unwrap().len();
+        assert_eq!(chunked_get_merging(&kc, "ais-chat", Some(CHUNK_UTF16_UNITS)).unwrap().as_deref(), Some(long.as_str()));
+        assert_eq!(kc.0.lock().unwrap().len(), n);
     }
 }
