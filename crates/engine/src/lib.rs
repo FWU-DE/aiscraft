@@ -869,9 +869,9 @@ mod local_files_tests;
 mod project_tests;
 
 #[cfg(test)]
-mod nod_tests;
-#[cfg(test)]
 mod error_report_tests;
+#[cfg(test)]
+mod nod_tests;
 #[cfg(test)]
 mod queue_tests;
 #[cfg(test)]

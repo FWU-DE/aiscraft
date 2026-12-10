@@ -70,16 +70,28 @@ pub fn explain_network(host: &str, causes: &[String], connect: bool, lost: bool,
         format!(
             "Die gesicherte Verbindung zu {at} wurde abgelehnt, weil dessen Zertifikat nicht geprüft werden kann. Mögliche Ursachen: fehlende Systemzertifikate (unter Ubuntu: „sudo apt install ca-certificates“ und „sudo update-ca-certificates“), eine Schul- oder Firmen-Firewall, die Verbindungen mitliest und ein eigenes Zertifikat nutzt, oder eine falsche Uhrzeit am Rechner."
         )
-    } else if has(&["dns error", "failed to lookup", "name or service not known", "no such host", "temporary failure in name resolution", "nodename nor servname", "no address associated"]) {
+    } else if has(&[
+        "dns error",
+        "failed to lookup",
+        "name or service not known",
+        "no such host",
+        "temporary failure in name resolution",
+        "nodename nor servname",
+        "no address associated",
+    ]) {
         format!("Der Servername {at} lässt sich nicht auflösen. Bitte die Internetverbindung, einen VPN oder die DNS-Einstellungen prüfen.")
     } else if has(&["proxy", "tunnel"]) {
         format!("Die Verbindung zu {at} scheitert am Proxy. Bitte die Proxy-Einstellungen des Rechners prüfen (Umgebungsvariablen HTTPS_PROXY und HTTP_PROXY).")
     } else if has(&["handshake", "tls", "ssl", "peer closed connection without sending tls close_notify", "alert"]) {
-        format!("Die gesicherte Verbindung zu {at} brach beim Aufbau ab. Eine Firewall oder ein Proxy kann sie stören; auch eine falsche Uhrzeit am Rechner führt dazu.")
+        format!(
+            "Die gesicherte Verbindung zu {at} brach beim Aufbau ab. Eine Firewall oder ein Proxy kann sie stören; auch eine falsche Uhrzeit am Rechner führt dazu."
+        )
     } else if has(&["refused"]) {
         format!("{at} hat die Verbindung abgelehnt. Der Dienst läuft dort vielleicht nicht, oder eine Firewall blockt ihn.")
     } else if lost || has(&["reset", "broken pipe", "connection closed", "unexpected eof", "incomplete message"]) {
-        format!("Die Verbindung zu {at} wurde unterbrochen. Meist hilft es, es gleich noch einmal zu versuchen; sonst bitte das Netzwerk (WLAN, VPN, Firewall) prüfen.")
+        format!(
+            "Die Verbindung zu {at} wurde unterbrochen. Meist hilft es, es gleich noch einmal zu versuchen; sonst bitte das Netzwerk (WLAN, VPN, Firewall) prüfen."
+        )
     } else if body {
         format!("Die Antwort von {at} kam nicht vollständig an. Bitte noch einmal versuchen.")
     } else if connect {
