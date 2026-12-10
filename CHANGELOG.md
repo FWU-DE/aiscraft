@@ -3,6 +3,23 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.6.2 (2026-12-10)
+
+- **AIS.chat antwortet wieder:** Seit Ende November kam bei AIS.chat oft nur „Der Dienst
+  schickte keinen Text zurück“ oder „Keine Antwort erhalten“. AIS.chat hatte das Format seiner
+  Antworten geändert; AIS.ChatCraft versteht das neue Format jetzt.
+- **„Namen schützen“ auch mit dem Claude-Abo:** Liest Claude über das Abo eine Datei, eine
+  Webseite oder ein Ergebnis eines Konnektors, werden Namen und Kontaktdaten darin jetzt
+  ebenfalls durch Platzhalter ersetzt, bevor sie hinausgehen. Bisher galt das nur für deine
+  eigenen Nachrichten.
+- **Eigene Verbote gelten auch nach einer Änderung:** Änderst du in einer Freigabe-Karte zum
+  Beispiel den Empfänger, prüft AIS.ChatCraft die geänderte Aktion noch einmal gegen deine
+  eigenen Regeln („nie …“).
+- **Sicherer im Hintergrund:** Kleinere Verbesserungen bei sehr langen Werkzeug-Ergebnissen und
+  beim Fenster-Wecken zwischen zwei gestarteten Kopien.
+- **Update der portablen Windows-Fassung:** Der Hinweis auf eine neue Version verweist jetzt auf
+  die portable ZIP-Datei statt auf das Installationspaket.
+
 ## 0.6.1 (2026-12-07)
 
 - **Verständlichere Fehlermeldungen:** Scheitert eine Antwort an der Verbindung, nennt
