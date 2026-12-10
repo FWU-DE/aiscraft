@@ -1081,6 +1081,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         // Connector pictures (#144): as pictures for a model that sees them, else a note.
         crate::tool_images::prepare(&mut history, crate::tool_images::sees(&c, &active_id, &model_id));
         if let Some(g) = guard.as_mut() {
+            g.sync(&c);
             g.messages(&mut history);
         }
         // Project files and the open document as documents of their own for Claude (API), so
@@ -1126,6 +1127,11 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
             web: active_caps.web.search_per_request() && conv.sources.web,
             effort: conv.sources.effort.clone(),
         };
+        // The placeholders of this request are kept before it goes out: the tool bridge (Claude
+        // CLI) protects its results with the same mapping while the answer runs (#163).
+        if let Some(g) = guard.as_mut() {
+            g.sync(&c);
+        }
         // What this request takes of the model's context, so tool results fit in the rest (#143).
         let used = crate::room::request_chars(&req);
         let round_result = stream_round(&c, &active, req, &mut answer, &conv_id, &mut cancel_rx).await;
@@ -1283,8 +1289,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         crate::links::check_later(&c, &answer);
     }
     drop(bridge);
-    if let Some(g) = &guard {
-        g.finish(&c);
+    if let Some(g) = guard.as_mut() {
+        g.sync(&c);
     }
     crate::tools::deny_all(&c, &conv_id);
     // Several tool steps went well: maybe there is a procedure worth keeping.

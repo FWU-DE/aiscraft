@@ -151,7 +151,16 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
             let sees = c.state().conversation(conv).is_some_and(|x| crate::tool_images::sees(c, &x.backend_id, &x.model_id));
             let (pictures, notes) = crate::tool_images::bridge_blocks(images, sees);
             record(c, conv, ToolCall { outcome: Some(outcome.to_string()), ..call });
-            let mut content = vec![json!({"type": "text", "text": crate::tool_images::with_notes(text, &notes)})];
+            // „Namen schützen“ (#163): the result goes to the Claude CLI and on to Anthropic, so
+            // it passes the chat's protection like every other outgoing text.
+            let mut text = crate::tool_images::with_notes(text, &notes);
+            if let Some(conversation) = c.state().conversation(conv).cloned().or_else(|| c.store(|st| st.conversation(conv)).ok().flatten())
+                && let Some(mut guard) = crate::privacy::Guard::for_conversation(c, &conversation)
+            {
+                text = guard.text(&text);
+                guard.finish(c);
+            }
+            let mut content = vec![json!({"type": "text", "text": text})];
             content.extend(pictures);
             ok(json!({"content": content, "isError": is_error}))
         }
