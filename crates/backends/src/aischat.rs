@@ -664,6 +664,9 @@ pub fn activity_steps(v: &Value) -> Vec<ActivityStep> {
 pub fn map_action_event(ev: ActionEvent) -> Result<Vec<StreamEvent>> {
     Ok(match ev {
         ActionEvent::Result(v) => {
+            // Since 27 Nov 2026 AIS.chat wraps the result in {success, value} (#171); a failure
+            // carries {name, message}, or only "$Z" for an unexpected one.
+            let v = server_result(v)?;
             if let Some(err) = v.get("error").filter(|e| e.is_object()) {
                 let name = err.get("name").and_then(Value::as_str).unwrap_or("");
                 let message = err.get("message").and_then(Value::as_str).unwrap_or("");
@@ -1140,6 +1143,16 @@ mod tests {
             map_action_event(ActionEvent::Result(json!({"stream":"$2","messageId":"m","error":{"name":"ResponsibleAIError","message":"x"}}))).unwrap_err();
         assert_eq!(err.kind, aiscraft_core::ErrorKind::Refused, "the content: no other model");
         assert_eq!(map_action_event(ActionEvent::Result(json!({"messageId":"m9"}))).unwrap(), vec![StreamEvent::MessageId { id: "m9".into() }]);
+        // The {success, value} wrapper of runServerAction (#171).
+        assert_eq!(
+            map_action_event(ActionEvent::Result(json!({"success":true,"value":{"stream":"$2","messageId":"m7"}}))).unwrap(),
+            vec![StreamEvent::MessageId { id: "m7".into() }]
+        );
+        let err = map_action_event(ActionEvent::Result(json!({"success":false,"error":{"name":"TokenPointsExceededError","message":"x","statusCode":429}})))
+            .unwrap_err();
+        assert_eq!(err.kind, aiscraft_core::ErrorKind::Busy);
+        let err = map_action_event(ActionEvent::Result(json!({"success":false,"error":"$Z"}))).unwrap_err();
+        assert!(err.message.contains("Unerwarteter Fehler"), "{}", err.message);
     }
 
     /// The whole send path against a scripted local server that speaks like AIS.chat.
@@ -1170,7 +1183,7 @@ mod tests {
                         (
                             "text/x-component",
                             format!("set-cookie: {SESSION_COOKIE}=renewed; Path=/; Secure\r\n"),
-                            "0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}\n1:{\"stream\":\"$2\",\"messageId\":\"srv-1\"}\n2:R\n2:T6,Hallo 2:\"Welt\"\n2:C\n"
+                            "0:{\"a\":\"$@1\",\"q\":\"\",\"i\":false}\n2:R\n1:{\"success\":true,\"value\":{\"stream\":\"$2\",\"messageId\":\"srv-1\"}}\n2:T6,Hallo 2:\"Welt\"\n2:C\n"
                                 .to_string(),
                         )
                     } else {

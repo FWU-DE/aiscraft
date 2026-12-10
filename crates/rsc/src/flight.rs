@@ -260,7 +260,7 @@ impl ActionDecoder {
         let Some(rid) = self.result_id else { return };
         let Some(raw) = self.json.get(&rid).cloned() else { return };
         let resolved = self.resolve(&raw, 0);
-        if let Some(sid) = raw.get(&self.stream_field).and_then(Value::as_str).and_then(parse_ref) {
+        if let Some(sid) = self.stream_ref(&raw) {
             self.stream_id = Some(sid);
         }
         self.result_sent = true;
@@ -274,6 +274,21 @@ impl ActionDecoder {
             }
         } else {
             self.closed = true; // No stream: the result is all there is.
+        }
+    }
+
+    /// The stream the result names: at the top (`{stream, …}`) or inside the `{success, value}`
+    /// wrapper that AIS.chat's `runServerAction` puts around every result since 27 Nov 2026
+    /// (#171). The wrapped value may be inline or a row of its own.
+    fn stream_ref(&self, raw: &Value) -> Option<u64> {
+        let field = |v: &Value| v.get(&self.stream_field).and_then(Value::as_str).and_then(parse_ref);
+        if let Some(sid) = field(raw) {
+            return Some(sid);
+        }
+        let value = raw.get("value")?;
+        match value.as_str().and_then(parse_ref) {
+            Some(id) => self.json.get(&id).and_then(field),
+            None => field(value),
         }
     }
 
@@ -353,6 +368,29 @@ mod tests {
                 "split {split}"
             );
         }
+    }
+
+    #[test]
+    fn decodes_stream_inside_the_success_wrapper() {
+        // AIS.chat since runServerAction (#171): {"success":true,"value":{"stream":"$2",…}}.
+        let r = "0:{\"a\":\"$@1\",\"q\":\"\",\"i\":false}\n2:R\n1:{\"success\":true,\"value\":{\"stream\":\"$2\",\"messageId\":\"m1\"}}\n2:T2,ok2:C\n";
+        for split in [1, 3, 1000] {
+            let ev = decode_all(r.as_bytes(), split);
+            assert_eq!(
+                ev,
+                vec![
+                    ActionEvent::Result(json!({"success": true, "value": {"stream": "$2", "messageId": "m1"}})),
+                    ActionEvent::Chunk("ok".into()),
+                    ActionEvent::Closed,
+                ],
+                "split {split}"
+            );
+        }
+        // The wrapped value as a row of its own.
+        let r = "0:{\"a\":\"$@1\"}\n3:{\"stream\":\"$2\"}\n1:{\"success\":true,\"value\":\"$3\"}\n2:R\n2:T2,ok2:C\n";
+        let ev = decode_all(r.as_bytes(), 2);
+        assert!(ev.contains(&ActionEvent::Chunk("ok".into())));
+        assert_eq!(ev.last(), Some(&ActionEvent::Closed));
     }
 
     #[test]
