@@ -17,6 +17,10 @@ der neuen Version in der App („Was ist neu“, auch ohne Internet).
   eigenen Regeln („nie …“).
 - **Sicherer im Hintergrund:** Kleinere Verbesserungen bei sehr langen Werkzeug-Ergebnissen und
   beim Fenster-Wecken zwischen zwei gestarteten Kopien.
+- **Erstmals für den Mac:** AIS.ChatCraft gibt es jetzt auch als Paket für macOS, für Macs mit
+  Apple-Chip und mit Intel-Prozessor. Weil die App noch nicht von Apple beglaubigt ist, musst
+  du sie beim ersten Öffnen einmal unter Systemeinstellungen › Datenschutz & Sicherheit mit
+  „Trotzdem öffnen“ freigeben.
 - **Update der portablen Windows-Fassung:** Der Hinweis auf eine neue Version verweist jetzt auf
   die portable ZIP-Datei statt auf das Installationspaket.
 
