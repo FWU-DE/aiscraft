@@ -817,7 +817,8 @@ mod tests {
             args,
             os(&[
                 "-profile",
-                "/home/l/.local/share/aiscraft/browser-profile-firefox",
+                // The profile as the platform joins it (`\` on Windows).
+                &ff.to_string_lossy(),
                 "-no-remote",
                 "--remote-debugging-port",
                 "0",
@@ -835,7 +836,7 @@ mod tests {
         assert!(uses_profile(&args, &ff), "a Firefox started with the profile is found as a leftover");
         assert!(!uses_profile(&os(&["firefox", "-profile"]), &ff));
         assert!(!uses_profile(&os(&["firefox", "-P", "default"]), &ff), "the person's Firefox");
-        assert!(uses_profile(&os(&["firefox", "--profile=/home/l/.local/share/aiscraft/browser-profile-firefox/"]), &ff));
+        assert!(uses_profile(&os(&["firefox", &format!("--profile={}/", ff.display())]), &ff));
 
         let dir = std::env::temp_dir().join(format!("aiscraft-ff-port-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

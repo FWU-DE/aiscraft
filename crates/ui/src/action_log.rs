@@ -39,11 +39,13 @@ pub(crate) fn error_section(app: &mut AisCraftApp, ui: &mut Ui) {
             app.run("errors.clear", json!({}));
         }
     });
-    egui::CollapsingHeader::new(if n == 0 { "Bericht ansehen (noch kein Fehler)".to_string() } else { format!("Bericht ansehen ({n})") }).id_salt("error_report").show(ui, |ui| {
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(&text).monospace().small()).wrap());
+    egui::CollapsingHeader::new(if n == 0 { "Bericht ansehen (noch kein Fehler)".to_string() } else { format!("Bericht ansehen ({n})") })
+        .id_salt("error_report")
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&text).monospace().small()).wrap());
+            });
         });
-    });
 }
 
 pub(crate) fn section(app: &mut AisCraftApp, ui: &mut Ui) {

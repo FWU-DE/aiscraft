@@ -97,7 +97,8 @@ fn token(core: &str) -> String {
         let rest = core.split_once("://").map(|x| x.1).unwrap_or("");
         let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
         let host_port = auth.rsplit('@').next().unwrap_or("");
-        let host = if let Some(inner) = host_port.strip_prefix('[') { inner.split(']').next().unwrap_or("") } else { host_port.split(':').next().unwrap_or("") };
+        let host =
+            if let Some(inner) = host_port.strip_prefix('[') { inner.split(']').next().unwrap_or("") } else { host_port.split(':').next().unwrap_or("") };
         let label = if is_ipv4(host) || is_ipv6(host) { "<IP>".to_string() } else { host_label(host) };
         return format!("{label}/…");
     }
@@ -311,7 +312,10 @@ mod tests {
         for leak in ["musterstadt", "rathaus", "anna", "192.168", "Zeugnis", "Anna", "abcdef0123", "0123456789abcdef", "Müller", "Mustermann"] {
             assert!(!a.contains(leak), "{leak} in {a}");
         }
-        assert!(a.contains("<Server>") && a.contains("<E-Mail>") && a.contains("<IP>") && a.contains("<Pfad>") && a.contains("<Schlüssel>") && a.contains("<Text>"), "{a}");
+        assert!(
+            a.contains("<Server>") && a.contains("<E-Mail>") && a.contains("<IP>") && a.contains("<Pfad>") && a.contains("<Schlüssel>") && a.contains("<Text>"),
+            "{a}"
+        );
         // Well-known providers and the story of the error stay readable.
         let k = anonymize("Zertifikat von api.anthropic.com abgelehnt (invalid peer certificate: UnknownIssuer) auf http://localhost:11434/api");
         assert!(k.contains("api.anthropic.com") && k.contains("UnknownIssuer") && k.contains("<lokaler Rechner>"), "{k}");
@@ -320,7 +324,14 @@ mod tests {
 
     #[test]
     fn the_report_names_version_system_and_every_error_once() {
-        let e = |m: &str| Entry { at: 1_700_000_000_000, kind: "Netzwerk".into(), service: "AIS.chat".into(), model: "m".into(), phase: "Antwort".into(), message: m.into() };
+        let e = |m: &str| Entry {
+            at: 1_700_000_000_000,
+            kind: "Netzwerk".into(),
+            service: "AIS.chat".into(),
+            model: "m".into(),
+            phase: "Antwort".into(),
+            message: m.into(),
+        };
         let r = render(&[e("eins"), e("zwei")]);
         assert!(r.contains(env!("CARGO_PKG_VERSION")) && r.contains("1. ") && r.contains("2. ") && r.contains("eins") && r.contains("zwei"), "{r}");
         assert!(render(&[]).contains("Keine Fehler aufgezeichnet"));
