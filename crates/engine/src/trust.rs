@@ -301,7 +301,11 @@ pub(crate) fn parse_verdict(model_out: &str, ev: &Evidence, rules: &[RuleRef], a
     let values = norm(&values);
     // A line marked different counts only when the action really carries that other value.
     if let Some(t) = terms.iter().find(|t| !t.matches && !norm(&t.value).is_empty() && values.contains(&norm(&t.value))) {
-        let why = if rule.is_some() { format!("„{}“ passt nicht zu deiner Regel.", t.term) } else { format!("Abweichender Wert: „{}“ passt nicht zu „{}“.", t.term, t.value) };
+        let why = if rule.is_some() {
+            format!("„{}“ passt nicht zu deiner Regel.", t.term)
+        } else {
+            format!("Abweichender Wert: „{}“ passt nicht zu „{}“.", t.term, t.value)
+        };
         return not_covered(source, quote, shown_terms, why);
     }
     // The evidence: the lines the checker gives as matching. The others were its working.
