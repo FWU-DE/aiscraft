@@ -313,6 +313,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let mut h = vec![tool(4), tool(4), tool(4)];
         prepare(&mut h, true);

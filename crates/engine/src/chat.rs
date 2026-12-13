@@ -90,6 +90,7 @@ fn ensure_conversation(c: &Ctx, first_text: &str) -> Result<String> {
         thinking: String::new(),
         citations: Vec::new(),
         retry: false,
+        error_info: None,
     });
     c.store(|st| st.save_conversation(&conv))?;
     if let Some(g) = &greeting {
@@ -157,6 +158,7 @@ pub(crate) async fn complete(c: &Ctx, system: Option<&str>, prompt: &str) -> Res
         thinking: String::new(),
         citations: Vec::new(),
         retry: false,
+        error_info: None,
     };
     let req = ChatRequest {
         conversation_id: new_id(),
@@ -342,6 +344,7 @@ pub(crate) async fn send_full(
         thinking: String::new(),
         citations: Vec::new(),
         retry: false,
+        error_info: None,
     };
     if let Some((p, _)) = &protection {
         crate::privacy::save_mapping(&c, &conv, &p.mapping)?;
@@ -441,6 +444,7 @@ pub(crate) async fn send_background(c: &Ctx, conv_id: &str, prompt: &str) -> Res
         thinking: String::new(),
         citations: Vec::new(),
         retry: false,
+        error_info: None,
     };
     c.store(|st| st.save_message(&user))?;
     put_message(c, conv_id, &user);
@@ -770,6 +774,7 @@ fn new_answer(conv_id: &str, model_name: &str) -> Message {
         thinking: String::new(),
         citations: Vec::new(),
         retry: false,
+        error_info: None,
     }
 }
 
@@ -1274,6 +1279,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         }
         Err(e) => {
             answer.error = Some(failure_text(e));
+            answer.error_info = Some(error_info(e));
             answer.retry = e.kind.may_pass();
             crate::error_report::record(&c, &active_id, &model_id, "Antwort", e);
         }
@@ -1287,7 +1293,9 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                 .into(),
         );
         answer.retry = true;
-        crate::error_report::record(&c, &active_id, &model_id, "Antwort", &Error::protocol("Der Dienst schickte keinen Text zurück"));
+        let e = Error::protocol("Der Dienst schickte keinen Text zurück");
+        answer.error_info = Some((&e).into());
+        crate::error_report::record(&c, &active_id, &model_id, "Antwort", &e);
     }
     // „Erneut versuchen“ only when nothing ran yet (#147): no tool step of ours, none over the
     // tool bridge, and no step the server ran itself (AIS.chat's tools, Claude's web search).
@@ -1388,6 +1396,15 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
 
 /// What a failed answer says. A request the service refused as invalid (4xx other than 429) would
 /// fail the same way again: say what to change instead of offering to send it again (#147).
+/// The kind and the sentence to act on (#195): an invalid request says what to change.
+fn error_info(e: &Error) -> aiscraft_core::ErrorInfo {
+    let mut info = aiscraft_core::ErrorInfo::from(e);
+    if e.kind == ErrorKind::Invalid && info.hint.is_none() {
+        info.hint = Some(aiscraft_core::CHANGE_REQUEST_HINT.to_string());
+    }
+    info
+}
+
 fn failure_text(e: &Error) -> String {
     if e.kind == ErrorKind::Invalid { format!("{} {}", e.message, aiscraft_core::CHANGE_REQUEST_HINT) } else { e.message.clone() }
 }
@@ -1409,6 +1426,7 @@ pub(crate) fn plain_message(conv: &str, role: Role, text: &str) -> Message {
         thinking: String::new(),
         citations: Vec::new(),
         retry: false,
+        error_info: None,
     }
 }
 
@@ -1469,6 +1487,7 @@ async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> 
     };
     if let Err(e) = &outcome {
         answer.error = Some(failure_text(e));
+        answer.error_info = Some(error_info(e));
         answer.retry = e.kind.may_pass();
         crate::error_report::record(&c, &conv.backend_id, "", "Bild", e);
     }

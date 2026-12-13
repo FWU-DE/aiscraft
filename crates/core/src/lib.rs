@@ -8,6 +8,7 @@ pub mod h5p;
 mod memory;
 mod model;
 pub mod net;
+pub mod notice;
 pub mod worksheet;
 
 pub use attribution::attribution_headers;
@@ -15,6 +16,7 @@ pub use error::{CHANGE_REQUEST_HINT, DISK_FULL, Error, ErrorKind, Result, is_con
 pub use explore::{ExploreFilter, ExploreSort, ExploreSource, FilterGroup};
 pub use memory::{MemoryArea, MemoryNote, extract_explicit_memory, is_writing_request, memory_prompt, replace_candidates, style_prompt};
 pub use model::*;
+pub use notice::{ErrorAction, ErrorInfo};
 
 /// Milliseconds since the Unix epoch, as stored everywhere in AIS.ChatCraft.
 pub type Millis = i64;

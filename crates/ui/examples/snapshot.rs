@@ -14,7 +14,7 @@
 //! `["dispatch:chat.send", {"text": "Geduld bitte"}]` shows the waiting animation,
 //! "Arbeitsblatt Bruchrechnung" a worksheet block, "Lern-App" an html
 //! block; `worksheet.request`/`learning_app.request` go through the tools; "Linkliste" one working and one dead link;
-//! "Stundenablauf" answer cards with a choice, #150; "Arabisch" right-to-left paragraphs, #198). `--demo-ais` adds a local stand-in for
+//! "Stundenablauf" answer cards with a choice, #150; "Arabisch" right-to-left paragraphs, #198; "Ratenlimit" a 429 with limit and wait, #195). `--demo-ais` adds a local stand-in for
 //! AIS.chat (assistants, characters, learning scenarios, image generation, a plot answer for
 //! prompts with "Parabel"), with a catalogue of placeholder portraits for the "Entdecken" page, with
 //! dates, popularity, sharing and filter values for „Filter und Sortierung“ (`explore.filter`,
@@ -99,6 +99,13 @@ fn demo_server(engine: &Engine) -> String {
                     if req.starts_with("GET") {
                         let body = r#"{"data":[{"id":"demo-sonnet","name":"Demo Sonnet","context_length":200000},{"id":"demo-haiku","name":"Demo Haiku"}]}"#;
                         let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+                        return;
+                    }
+                    // "Ratenlimit": the service turns the request away (#195: the notice names limit and wait).
+                    if req.contains("Ratenlimit") {
+                        let body = r#"{"error":{"message":"Rate limit reached for requests"}}"#;
+                        let head = format!("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 20\r\nx-ratelimit-limit-requests: 60\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+                        let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
                         return;
                     }
                     // "Geduld": take a minute before answering, to see the waiting animation.

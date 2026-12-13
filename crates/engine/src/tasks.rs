@@ -429,6 +429,7 @@ pub(crate) async fn start(c: Ctx, p: Value) -> Result<Value> {
                 thinking: String::new(),
                 citations: Vec::new(),
                 retry: false,
+                error_info: None,
             };
             // Shown as a compact card with „Details“ (#69).
             m.activity.push(aiscraft_core::ActivityStep {

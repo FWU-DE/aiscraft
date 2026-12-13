@@ -105,6 +105,19 @@ pub fn explain_network(host: &str, causes: &[String], connect: bool, lost: bool,
 
 /// Turn a non-success response into an error a person can act on, using the body's message.
 pub async fn status_error(resp: Response, what: &str) -> Error {
+    // A rate limit names the limit and the wait (#195), from the headers, before the body is read.
+    let hint = (resp.status() == StatusCode::TOO_MANY_REQUESTS)
+        .then(|| aiscraft_core::notice::rate_limit_hint(|name| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string)))
+        .flatten();
+    let e = status_error_from_body(resp, what).await;
+    match hint {
+        Some(h) if e.kind == aiscraft_core::ErrorKind::Busy => e.with_hint(h),
+        _ => e,
+    }
+}
+
+/// [`status_error`] without the headers: the kind from the status, the message from the body.
+async fn status_error_from_body(resp: Response, what: &str) -> Error {
     let status = resp.status();
     let body = read_capped(resp, 16 * 1024).await.unwrap_or_default();
     let detail = serde_json::from_str::<serde_json::Value>(&body)

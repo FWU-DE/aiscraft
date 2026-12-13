@@ -449,6 +449,12 @@ impl BackendView {
                 _ => false,
             }
     }
+    /// A connection with a problem the person can fix (#195, Nod 0.10.15 „Needs attention“): the
+    /// sign-in ran out or was refused, or the check failed. Not while it is being checked, and not
+    /// one that was never checked.
+    pub fn needs_attention(&self) -> bool {
+        matches!(self.status, BackendStatus::SignedOut { .. } | BackendStatus::Failed { .. })
+    }
     /// An OpenAI-compatible backend with a key, which speaks through `/audio/speech`.
     pub fn openai_speech(&self) -> bool {
         self.config.kind == aiscraft_core::BackendKind::OpenAi && self.has_secret
@@ -659,6 +665,10 @@ impl State {
     }
     pub fn backend(&self, id: &str) -> Option<&BackendView> {
         self.backends.iter().find(|b| b.config.id == id)
+    }
+    /// Whether a connection needs attention (#195): the settings show a dot at „Dienste“.
+    pub fn backends_need_attention(&self) -> bool {
+        self.backends.iter().any(BackendView::needs_attention)
     }
     pub fn conversation(&self, id: &str) -> Option<&Conversation> {
         self.conversations.iter().find(|c| c.id == id)

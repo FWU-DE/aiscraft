@@ -141,6 +141,11 @@ pub struct Message {
     /// The engine decides; the UI only shows the button.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry: bool,
+    /// What kind of error `error` is and a sentence to act on (#195), so the chat can say it in
+    /// one sentence and offer the one action that helps (`crate::notice`). `None` for errors
+    /// from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_info: Option<crate::ErrorInfo>,
 }
 
 /// A passage that backs a statement of an answer (#39, Claude's citations): where in an attached

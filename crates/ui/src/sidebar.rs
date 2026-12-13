@@ -754,7 +754,12 @@ impl AisCraftApp {
                 // The settings button first, from the right; name and status truncate into the rest.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    if crate::kit::icon_button(ui, &t, Icon::Sliders, "Einstellungen (Strg+,)", t.text, 19.0, 34.0).clicked() {
+                    let settings = crate::kit::icon_button(ui, &t, Icon::Sliders, "Einstellungen (Strg+,)", t.text, 19.0, 34.0);
+                    // #195: a dot while a connection needs attention (Einstellungen › Dienste).
+                    if self.state.backends_need_attention() {
+                        ui.painter().circle_filled(settings.rect.right_top() + egui::vec2(-7.0, 7.0), 4.0, t.danger);
+                    }
+                    if settings.clicked() {
                         self.dialog = Some(Dialog::settings());
                     }
                     ui.add_space(8.0);

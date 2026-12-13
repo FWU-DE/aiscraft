@@ -1104,6 +1104,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let a = Message { id: "a0".into(), role: Role::Assistant, content: String::new(), attachments: vec![], ..u.clone() };
         u.id = "u1".into();
@@ -1221,6 +1222,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let mut s = backend
             .chat(ChatRequest {
@@ -1370,6 +1372,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         for (kind, key) in
             [(PersonaKind::Assistant, "assistantId"), (PersonaKind::Character, "characterId"), (PersonaKind::LearningScenario, "learningScenarioId")]
@@ -1581,6 +1584,7 @@ mod tests {
                 thinking: String::new(),
                 citations: Vec::new(),
                 retry: false,
+                error_info: None,
             },
             Message {
                 id: "u".into(),
@@ -1598,6 +1602,7 @@ mod tests {
                 thinking: String::new(),
                 citations: Vec::new(),
                 retry: false,
+                error_info: None,
             },
         ];
         let req = ChatRequest {

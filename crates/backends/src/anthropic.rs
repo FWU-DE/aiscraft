@@ -904,6 +904,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let req = ChatRequest {
             conversation_id: "c".into(),
@@ -951,6 +952,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let mut tool = m(Role::Tool, "Diagramm");
         tool.tool_result = Some(aiscraft_core::ToolResultInfo { call_id: "t1".into(), name: "x".into(), ..Default::default() });
@@ -1083,6 +1085,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let req = ChatRequest {
             conversation_id: "c".into(),
@@ -1151,6 +1154,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         };
         let req = ChatRequest {
             conversation_id: "c".into(),

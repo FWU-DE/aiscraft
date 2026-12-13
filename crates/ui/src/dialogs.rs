@@ -990,6 +990,7 @@ impl AisCraftApp {
                         ui.label(crate::theme::bold("Einstellungen").size(22.0).color(t.text));
                         ui.add_space(14.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
+                        let attention = self.state.backends_need_attention();
                         for (k, icon, label) in [
                             (SettingsTab::Backends, Icon::Cloud, "Dienste"),
                             (SettingsTab::Connectors, Icon::Plug, "Konnektoren"),
@@ -1014,7 +1015,12 @@ impl AisCraftApp {
                             let fg = if on { t.on_accent } else { t.text2 };
                             icon.paint(p, egui::pos2(rect.left() + 21.0, rect.center().y), 18.0, fg);
                             let g = crate::kit::line(ui, label, crate::kit::font(15.0, if on { crate::theme::SEMIBOLD } else { "" }), fg, 160.0);
+                            let text_end = rect.left() + 41.0 + g.size().x;
                             p.galley(egui::pos2(rect.left() + 41.0, rect.center().y - g.size().y / 2.0), g, fg);
+                            // #195: a dot at „Dienste“ while a connection needs attention.
+                            if k == SettingsTab::Backends && attention {
+                                p.circle_filled(egui::pos2(text_end + 9.0, rect.center().y), 4.0, t.danger);
+                            }
                             if r.clicked() {
                                 *tab = k;
                             }
@@ -1135,6 +1141,12 @@ impl AisCraftApp {
                                 ui.label(small_muted(&t, if who.is_empty() { format!("{} Modelle", b.models.len()) } else { who }));
                             }
                             BackendStatus::Failed { message } | BackendStatus::SignedOut { message } => {
+                                // #195: a connection with a problem says so at a glance.
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                                    crate::icons::Icon::Info.paint(ui.painter(), r.center(), 15.0, t.danger);
+                                    ui.label(RichText::new("Braucht Aufmerksamkeit").small().strong().color(t.danger));
+                                });
                                 ui.label(RichText::new(message).small().color(t.danger));
                             }
                             _ => {}
