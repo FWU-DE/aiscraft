@@ -59,7 +59,7 @@ pub(crate) fn reserve(window: u64) -> u64 {
 /// Characters of a request as the model counts them: system prompt, tools, messages, attached
 /// text and tool calls (images at a fixed size, their bytes are not text).
 pub(crate) fn request_chars(req: &ChatRequest) -> usize {
-    let tools: usize = req.tools.iter().map(|t| t.name.chars().count() + t.description.chars().count() + t.input_schema.to_string().chars().count()).sum();
+    let tools: usize = req.tools.iter().map(tool_chars).sum();
     let messages: usize = req.messages.iter().map(message_chars).sum();
     req.system.as_deref().map_or(0, |s| s.chars().count()) + tools + messages
 }
@@ -87,9 +87,202 @@ pub(crate) fn per_result(window: u64, used: usize, results: usize) -> usize {
     (room / results.max(1)).clamp(MIN_RESULT_CHARS, MAX_RESULT_CHARS)
 }
 
+/// Part of the context the tool list may take: a quarter, so a small model still has room for
+/// the conversation, a tool result and the answer (#167).
+const TOOLS_SHARE: u64 = 4;
+/// How long a tool's description is at most when the list has to be short.
+const SHORT_DESCRIPTION: usize = 160;
+/// The note on tools that change something, kept in a short description.
+const NEEDS_APPROVAL: &str = "(Braucht die Freigabe der Person.)";
+
+/// Characters a tool takes in the request (see [`request_chars`]).
+pub(crate) fn tool_chars(t: &aiscraft_core::ToolSpec) -> usize {
+    t.name.chars().count() + t.description.chars().count() + t.input_schema.to_string().chars().count()
+}
+
+/// The tool list for a model with `window` tokens (#167). A large context gets it as it is. A
+/// small one (4k–8k, as local models often run) would be full before the first tool result, so
+/// the list shrinks step by step until it takes at most a quarter of the context:
+/// 1. parameters lose their explanations (names, types, enums and required fields stay);
+/// 2. tools that do not fit the person's request (`request`) get a one-sentence description;
+///    the fitting ones keep theirs, with every instruction in it;
+/// 3. the fitting tools come first, then the tools of the person's own connectors (`own`: they
+///    set them up for a reason, and their names rarely repeat the request's words), then the
+///    rest, each only as far as there is room (a tool too long goes with one sentence).
+///
+/// The order of the list stays.
+pub(crate) fn fit_tools(tools: Vec<aiscraft_core::ToolSpec>, window: u64, request: &str, own: impl Fn(&str) -> bool) -> Vec<aiscraft_core::ToolSpec> {
+    let budget = usize::try_from(window / TOOLS_SHARE).unwrap_or(usize::MAX).saturating_mul(CHARS_PER_TOKEN);
+    let fits = |list: &[aiscraft_core::ToolSpec]| list.iter().map(tool_chars).sum::<usize>() <= budget;
+    if fits(&tools) {
+        return tools;
+    }
+    let bare: Vec<aiscraft_core::ToolSpec> = tools
+        .into_iter()
+        .map(|mut t| {
+            strip_descriptions(&mut t.input_schema);
+            t
+        })
+        .collect();
+    if fits(&bare) {
+        return bare;
+    }
+    let scores = relevance(&bare, &request_words(request));
+    let scored: Vec<(aiscraft_core::ToolSpec, usize)> = bare.into_iter().zip(scores).collect();
+    let mixed: Vec<aiscraft_core::ToolSpec> = scored.iter().map(|(t, r)| if *r > 0 { t.clone() } else { shorten(t.clone()) }).collect();
+    if fits(&mixed) {
+        return mixed;
+    }
+    let mut order: Vec<usize> = (0..scored.len()).collect();
+    // Fitting tools first, then own connectors; among equals, the list's own order.
+    order.sort_by_key(|i| {
+        let (score, own) = scored.get(*i).map_or((0, false), |(t, r)| (*r, own(&t.name)));
+        (std::cmp::Reverse(score), !own, *i)
+    });
+    let mut chosen: Vec<Option<aiscraft_core::ToolSpec>> = vec![None; scored.len()];
+    let mut used = 0usize;
+    for i in order {
+        let (Some(full), Some(slot)) = (mixed.get(i), chosen.get_mut(i)) else { continue };
+        for candidate in [full.clone(), shorten(full.clone())] {
+            let n = tool_chars(&candidate);
+            if used.saturating_add(n) <= budget {
+                used += n;
+                *slot = Some(candidate);
+                break;
+            }
+        }
+    }
+    chosen.into_iter().flatten().collect()
+}
+
+/// A tool with its first sentence as description (and the approval note, when it had one) and
+/// its parameters without their own descriptions.
+fn shorten(mut t: aiscraft_core::ToolSpec) -> aiscraft_core::ToolSpec {
+    let approval = t.description.contains(NEEDS_APPROVAL);
+    let first = t.description.split_inclusive(". ").next().unwrap_or_default().trim();
+    let mut d: String = first.chars().take(SHORT_DESCRIPTION).collect();
+    if d.chars().count() < first.chars().count() {
+        d.push('…');
+    }
+    if approval && !d.contains(NEEDS_APPROVAL) {
+        d.push(' ');
+        d.push_str(NEEDS_APPROVAL);
+    }
+    t.description = d;
+    strip_descriptions(&mut t.input_schema);
+    t
+}
+
+/// Removes the explanations („description“, „title“, „examples“) inside a parameter schema; the
+/// names, types, enums and required fields stay, so calls stay valid.
+fn strip_descriptions(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(o) => {
+            // A property may itself be called „description“: only drop the key when its value is
+            // an explanation (a string), never a property's schema.
+            for key in ["description", "title", "examples"] {
+                if o.get(key).is_some_and(|x| x.is_string() || (key == "examples" && x.is_array())) {
+                    o.remove(key);
+                }
+            }
+            o.values_mut().for_each(strip_descriptions);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(strip_descriptions),
+        _ => {}
+    }
+}
+
+/// The words of a request worth matching: at least four letters, lower case, cut to five so
+/// „Seiten“ finds „Webseite“ and „Arbeitsblätter“ finds „Arbeitsblatt“.
+fn request_words(request: &str) -> Vec<String> {
+    let mut words: Vec<String> =
+        request.split(|ch: char| !ch.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(|w| w.to_lowercase().chars().take(5).collect()).collect();
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// How well each tool fits the request: every word of the request that a tool's name or
+/// description has counts, a rare word more than a common one („Termine“ names one tool,
+/// „zeig“ many), so the tool the request is about comes first.
+fn relevance(tools: &[aiscraft_core::ToolSpec], words: &[String]) -> Vec<usize> {
+    let texts: Vec<String> = tools.iter().map(|t| format!("{} {}", t.name.replace('_', " "), t.description).to_lowercase()).collect();
+    let mut scores = vec![0usize; tools.len()];
+    for w in words {
+        let hits: Vec<usize> = texts.iter().enumerate().filter(|(_, t)| t.contains(w.as_str())).map(|(i, _)| i).collect();
+        // A word half the tools have says nothing about which one is meant.
+        if hits.len() * 2 > tools.len().max(2) {
+            continue;
+        }
+        let weight = 1_000 / hits.len().max(1);
+        for i in hits {
+            if let Some(s) = scores.get_mut(i) {
+                *s += weight;
+            }
+        }
+    }
+    scores
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec(name: &str, description: &str, schema: serde_json::Value) -> aiscraft_core::ToolSpec {
+        aiscraft_core::ToolSpec { name: name.into(), description: description.into(), input_schema: schema }
+    }
+
+    /// #167: a large context gets the list unchanged; a small one short descriptions and bare
+    /// parameters; a tiny one the tools that fit the request, in the list's order.
+    #[test]
+    fn a_small_context_gets_a_short_tool_list() {
+        let long = "Erklärung, wie man das Werkzeug richtig benutzt. ".repeat(20);
+        let schema = serde_json::json!({"type": "object", "properties": {
+            "url": {"type": "string", "description": "vollständige Adresse mit https://".repeat(5)},
+            "description": {"type": "string", "description": "ein Feld, das so heißt"},
+            "art": {"type": "string", "enum": ["a", "b"], "title": "Art"}
+        }, "required": ["url"]});
+        let tools: Vec<_> = (0..30)
+            .map(|i| spec(&format!("werkzeug_{i}"), &format!("Werkzeug Nummer {i}. {long} (Braucht die Freigabe der Person.)"), schema.clone()))
+            .chain([spec("web_fetch", &format!("Liest eine Webseite und liefert ihren Text. {long}"), schema.clone())])
+            .collect();
+        let total: usize = tools.iter().map(tool_chars).sum();
+
+        assert_eq!(fit_tools(tools.clone(), 400_000, "Lies die Seite", |_| false), tools, "a large context: unchanged");
+
+        let mid = fit_tools(tools.clone(), 32_768, "Lies die Seite", |_| false);
+        assert_eq!(mid.len(), tools.len(), "a medium context: all tools, shorter");
+        let mid_chars: usize = mid.iter().map(tool_chars).sum();
+        assert!(mid_chars <= 32_768 / 4 * CHARS_PER_TOKEN && mid_chars < total / 2, "{mid_chars} of {total}");
+        // The fitting tool keeps its whole description, the others one sentence and the note.
+        let web = mid.iter().find(|t| t.name == "web_fetch").unwrap();
+        assert_eq!(web.description, tools.last().unwrap().description);
+        assert_eq!(mid[0].description, "Werkzeug Nummer 0. (Braucht die Freigabe der Person.)");
+        let props = &web.input_schema["properties"];
+        assert_eq!(web.input_schema["required"], serde_json::json!(["url"]), "required fields stay");
+        assert_eq!(props["url"], serde_json::json!({"type": "string"}), "explanations go");
+        assert_eq!(props["description"], serde_json::json!({"type": "string"}), "a property called description stays");
+        assert_eq!(props["art"]["enum"], serde_json::json!(["a", "b"]), "allowed values stay");
+
+        // Only the parameters too long: the descriptions stay whole.
+        let few: Vec<_> = tools.iter().take(3).cloned().collect();
+        let few_window = (few.iter().map(|t| t.name.len() + t.description.chars().count() + 200).sum::<usize>() * 4 / CHARS_PER_TOKEN) as u64;
+        let bare = fit_tools(few.clone(), few_window, "", |_| false);
+        assert_eq!(bare.iter().map(|t| &t.description).collect::<Vec<_>>(), few.iter().map(|t| &t.description).collect::<Vec<_>>());
+        assert_ne!(bare, few, "the explanations went");
+
+        let small = fit_tools(tools.clone(), 4_096, "Lies beide Seiten", |n| n == "werkzeug_29");
+        let small_chars: usize = small.iter().map(tool_chars).sum();
+        assert!(small_chars <= 4_096 / 4 * CHARS_PER_TOKEN, "{small_chars}");
+        assert!(small.iter().any(|t| t.name == "web_fetch"), "the fitting tool is in: {:?}", small.iter().map(|t| &t.name).collect::<Vec<_>>());
+        assert!(small.iter().any(|t| t.name == "werkzeug_29"), "an own connector's tool comes before built-in ones");
+        assert!(!small.iter().any(|t| t.name == "werkzeug_28"), "the list is cut at the end");
+        assert!(small.len() < tools.len() && small.len() > 1);
+        let names: Vec<&str> = small.iter().map(|t| t.name.as_str()).collect();
+        let mut in_order = names.clone();
+        in_order.sort_by_key(|n| tools.iter().position(|t| t.name == *n));
+        assert_eq!(names, in_order, "the list keeps its order");
+    }
 
     #[test]
     fn the_room_has_a_floor_and_a_ceiling() {

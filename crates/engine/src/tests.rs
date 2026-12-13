@@ -2448,12 +2448,12 @@ fn web_fetch_tool_reads_pages_and_lists_sources() {
     assert!(err);
 }
 
-/// Gate (#143): a small local model (8192 tokens) reads two long pages in a row; every request
-/// body stays within its context (at the usual 4 characters per token), the results say they were
-/// cut, and the same pages reach a large model nearly whole.
+/// Gate (#143, #167): a small local model (4096 tokens) reads two long pages in a row; every
+/// request body stays within its context (at the usual 4 characters per token), the tool list
+/// included, the results say they were cut, and the same pages reach a large model nearly whole.
 #[test]
 fn tool_results_fit_the_context_room_left() {
-    const WINDOW: usize = 8_192;
+    const WINDOW: usize = 4_096;
     let run = |context_length: usize| -> (Vec<String>, Vec<String>) {
         let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
