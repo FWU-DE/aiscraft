@@ -953,6 +953,23 @@ pub fn font_definitions(system: bool) -> FontDefinitions {
     // Broad symbol coverage (arrows, maths, box drawing) for whatever an answer contains.
     add("symbols", FontFamily::Proportional, "DejaVu Sans:style=Book", false);
     add("symbols-mono", FontFamily::Monospace, "DejaVu Sans Mono:style=Book", false);
+    // Right-to-left scripts (#198): Arabic and Hebrew answers need a font that has them; every
+    // text family falls back to it.
+    let mut loaded: Vec<PathBuf> = Vec::new();
+    for (name, query) in [("rtl-ar", "sans-serif:lang=ar"), ("rtl-he", "sans-serif:lang=he")] {
+        let Some(path) = fc_match(query).or_else(rtl_font_path) else { continue };
+        if loaded.contains(&path) {
+            continue;
+        }
+        loaded.push(path.clone());
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        fonts.font_data.insert(name.to_string(), std::sync::Arc::new(FontData::from_owned(bytes)));
+        for fam in [FontFamily::Proportional, FontFamily::Name(MEDIUM.into()), FontFamily::Name(SEMIBOLD.into()), FontFamily::Name(BOLD.into())] {
+            if let Some(list) = fonts.families.get_mut(&fam) {
+                list.push(name.to_string());
+            }
+        }
+    }
     fonts
 }
 
@@ -976,6 +993,18 @@ pub fn medium(text: impl Into<String>) -> egui::RichText {
 /// Text in the bold cut (titles, table heads).
 pub fn bold(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).family(FontFamily::Name(BOLD.into()))
+}
+
+/// A system font with Arabic and Hebrew where fontconfig is missing (#198).
+fn rtl_font_path() -> Option<PathBuf> {
+    let candidates: &[&str] = if cfg!(target_os = "windows") {
+        &["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"]
+    } else if cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/Supplemental/Arial.ttf"]
+    } else {
+        &[]
+    };
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
 fn fc_match(query: &str) -> Option<PathBuf> {

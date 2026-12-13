@@ -210,14 +210,16 @@ pub(crate) async fn accept(c: Ctx, p: Value) -> Result<Value> {
         None => refresh(&c)?.into_iter().find(|i| i.id == id).ok_or_else(|| Error::not_found("Diese Zeitplan-Idee gibt es nicht (mehr)"))?,
     };
     let pick = |k: &str, d: &str| opt_str(&p, k).filter(|v| !v.trim().is_empty()).unwrap_or_else(|| d.to_string());
+    // The model for background work (#198), else the model the idea was seen with.
+    let (backend, model) = c.state().background_model().unwrap_or((idea.backend_id.clone(), idea.model_id.clone()));
     let out = crate::schedules::create(
         c.clone(),
         json!({
             "title": pick("title", &idea.title),
             "prompt": pick("prompt", &idea.prompt),
             "cron": pick("cron", &idea.cron),
-            "backend": pick("backend", &idea.backend_id),
-            "model": pick("model", &idea.model_id),
+            "backend": pick("backend", &backend),
+            "model": pick("model", &model),
         }),
     )
     .await?;

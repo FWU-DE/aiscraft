@@ -121,11 +121,16 @@ pub(crate) async fn start(c: Ctx, p: Value) -> Result<Value> {
     let mut sources = base.as_ref().map(|b| b.sources.clone()).unwrap_or_else(|| sel.sources.clone());
     // No task inside a task: the history search stays, starting tasks does not apply here.
     sources.history = sources.history && sources.tools;
+    // The model for background work (#198), else the model of the chat it comes from.
+    let (backend_id, model_id) = c.state().background_model().unwrap_or_else(|| match &base {
+        Some(b) => (b.backend_id.clone(), b.model_id.clone()),
+        None => (sel.backend_id.clone(), sel.model_id.clone()),
+    });
     let conv = Conversation {
         id: new_id(),
         title: format!("▶ {title}"),
-        backend_id: base.as_ref().map(|b| b.backend_id.clone()).unwrap_or(sel.backend_id),
-        model_id: base.as_ref().map(|b| b.model_id.clone()).unwrap_or(sel.model_id),
+        backend_id,
+        model_id,
         project_id: base.as_ref().and_then(|b| b.project_id.clone()),
         created_at: now,
         updated_at: now,

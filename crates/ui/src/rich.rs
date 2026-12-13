@@ -204,6 +204,24 @@ fn inline_job(src: &str, size: f32, color: Color32, family: &str, t: &Tokens, wr
     job
 }
 
+/// Whether text reads right to left (#198): its first letter is Hebrew, Arabic or another
+/// right-to-left script (UAX #9 rule P2, as `dir="auto"`). Markdown marks, digits and punctuation
+/// are skipped; text without letters is left to right.
+pub fn is_rtl(text: &str) -> bool {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF))
+}
+
+/// Draw `add` against the right edge when the text reads right to left.
+fn aligned(ui: &mut Ui, rtl: bool, add: impl FnOnce(&mut Ui)) {
+    if rtl {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), add);
+    } else {
+        add(ui);
+    }
+}
+
 /// Draw Markdown the designed way.
 pub fn show(
     ui: &mut Ui,
@@ -224,14 +242,45 @@ pub fn show(
                     _ => 16.5,
                 };
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(theme::bold(s).size(size).color(t.text)).wrap());
+                let rtl = is_rtl(&s);
+                aligned(ui, rtl, |ui| {
+                    ui.add(egui::Label::new(theme::bold(s).size(size).color(t.text)).wrap());
+                });
             }
             Block::Table(head, rows) => table(ui, t, &head, &rows),
             Block::List(start, items) => list(ui, t, start, &items, body),
             Block::Quote(s) => quote(ui, t, &s),
             Block::Code(lang, src) => code(ui, md, t, &lang, &src, &viewer),
+            // egui_commonmark lays out paragraphs left to right; right-to-left ones (#198) are
+            // drawn here against the right edge, unless they hold links, images or HTML.
+            Block::Markdown(s) if is_rtl(s) && plain_paragraphs(s) => rtl_paragraphs(ui, t, s, body),
             Block::Markdown(s) => viewer(ui, md, s),
         });
+    }
+}
+
+/// Paragraphs of plain text with emphasis at most: no links, images, HTML, code or other blocks.
+fn plain_paragraphs(src: &str) -> bool {
+    Parser::new_ext(src, options()).all(|e| {
+        matches!(
+            e,
+            Event::Start(Tag::Paragraph | Tag::Strong | Tag::Emphasis | Tag::Strikethrough)
+                | Event::End(TagEnd::Paragraph | TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough)
+                | Event::Text(_)
+                | Event::SoftBreak
+                | Event::HardBreak
+        )
+    })
+}
+
+/// Right-to-left paragraphs (#198): each wrapped to the width and set against the right edge.
+fn rtl_paragraphs(ui: &mut Ui, t: &Tokens, src: &str, body: f32) {
+    for para in src.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let w = ui.available_width();
+        let galley = ui.fonts_mut(|f| f.layout_job(inline_job(para, body, t.text, "", t, w, None)));
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, galley.size().y), Sense::hover());
+        ui.painter().galley(pos2(rect.right() - galley.size().x, rect.top()), galley.clone(), t.text);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
     }
 }
 
@@ -245,18 +294,22 @@ fn list(ui: &mut Ui, t: &Tokens, start: Option<u64>, items: &[String], body: f32
             let h = galley.size().y.max(24.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
             let p = ui.painter();
+            // A right-to-left item (#198) has its marker on the right and its text against it.
+            let rtl = is_rtl(item);
+            let marker_x = |d: f32| if rtl { rect.right() - d } else { rect.left() + d };
             match start {
                 Some(n) => {
-                    let c = pos2(rect.left() + 12.0, rect.top() + 12.0);
+                    let c = pos2(marker_x(12.0), rect.top() + 12.0);
                     p.circle_filled(c, 12.0, t.accent_soft);
                     p.text(c, egui::Align2::CENTER_CENTER, (n + k as u64).to_string(), FontId::new(12.5, FontFamily::Name(theme::BOLD.into())), t.accent_ink);
                 }
                 None => {
-                    p.circle_filled(pos2(rect.left() + 8.0, rect.top() + 12.0), 3.0, t.accent);
+                    p.circle_filled(pos2(marker_x(8.0), rect.top() + 12.0), 3.0, t.accent);
                 }
             }
             let x = if start.is_some() { 36.0 } else { 22.0 };
-            p.galley(pos2(rect.left() + x, rect.top() + (h - galley.size().y) / 2.0), galley.clone(), t.text);
+            let left = if rtl { rect.right() - x - galley.size().x } else { rect.left() + x };
+            p.galley(pos2(left, rect.top() + (h - galley.size().y) / 2.0), galley.clone(), t.text);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
         }
     });
@@ -273,8 +326,12 @@ fn quote(ui: &mut Ui, t: &Tokens, s: &str) {
             let h = galley.size().y.max(24.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.center().y - h.min(48.0) / 2.0), vec2(4.0, h.min(48.0))), CornerRadius::same(2), t.accent);
-            p.galley(pos2(rect.left() + 18.0, rect.top() + (h - galley.size().y) / 2.0), galley.clone(), t.text);
+            // Right to left (#198): the bar on the right, the text against it.
+            let rtl = is_rtl(s);
+            let bar_x = if rtl { rect.right() - 4.0 } else { rect.left() };
+            p.rect_filled(Rect::from_min_size(pos2(bar_x, rect.center().y - h.min(48.0) / 2.0), vec2(4.0, h.min(48.0))), CornerRadius::same(2), t.accent);
+            let left = if rtl { rect.right() - 18.0 - galley.size().x } else { rect.left() + 18.0 };
+            p.galley(pos2(left, rect.top() + (h - galley.size().y) / 2.0), galley.clone(), t.text);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
         },
     );
@@ -437,6 +494,22 @@ mod tests {
             let _ = blocks(s);
             let _ = item_text(s);
             let _ = quote_text(s);
+            let _ = is_rtl(s);
+            let _ = plain_paragraphs(s);
         }
+    }
+
+    /// #198: the first letter decides; Markdown marks, digits and punctuation do not count.
+    #[test]
+    fn right_to_left_by_the_first_letter() {
+        for s in ["مرحبا بكم", "## שלום", "- 19:00 בערב", "**أعزائي** أولياء", "«שלום» world"] {
+            assert!(is_rtl(s), "{s}");
+        }
+        for s in ["Hallo", "Elternbrief: مرحبا", "123 ...", "", "- ✓"] {
+            assert!(!is_rtl(s), "{s}");
+        }
+        assert!(plain_paragraphs("שלום **עולם**\n\nתודה"));
+        assert!(!plain_paragraphs("ראו [קישור](https://x.example)"), "links stay with egui_commonmark");
+        assert!(!plain_paragraphs("שלום <b>x</b>"));
     }
 }

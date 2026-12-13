@@ -144,6 +144,39 @@ impl AisCraftApp {
         });
     }
 
+    /// Einstellungen › Dienste: one model for background work (#198).
+    pub(crate) fn background_model_section(&mut self, ui: &mut Ui) {
+        let t = self.tokens.clone();
+        ui.label(RichText::new("Modell für Hintergrundarbeit").strong());
+        ui.label(small_muted(
+            &t,
+            "Für Zeitpläne, Nachfragen und Aufgaben, die AIS.ChatCraft oder das Modell von sich aus startet. Ein kleines, günstiges Modell reicht oft. „Wie der Chat“: das Modell des Chats, aus dem die Arbeit kommt.",
+        ));
+        let st = &self.state.settings;
+        let current = match self.state.background_model() {
+            Some((b, m)) => format!("{} · {}", self.state.model_name(&b, &m), self.state.backend(&b).map(|x| x.config.name.clone()).unwrap_or_default()),
+            None => "Wie der Chat".to_string(),
+        };
+        let (cur_b, cur_m) = (st.background_backend.clone(), st.background_model.clone());
+        let mut picked: Option<(String, String)> = None;
+        egui::ComboBox::from_id_salt("background-model").selected_text(current).show_ui(ui, |ui| {
+            if ui.selectable_label(cur_m.is_empty(), "Wie der Chat").clicked() {
+                picked = Some((String::new(), String::new()));
+            }
+            for b in &self.state.backends {
+                for m in &b.models {
+                    let on = cur_b == b.config.id && cur_m == m.id;
+                    if ui.selectable_label(on, format!("{} · {}", m.name, b.config.name)).clicked() {
+                        picked = Some((b.config.id.clone(), m.id.clone()));
+                    }
+                }
+            }
+        });
+        if let Some((backend, model)) = picked {
+            self.run("background.model", json!({"backend": backend, "model": model}));
+        }
+    }
+
     /// Einstellungen › Dienste: backup models in order (#66).
     pub(crate) fn fallback_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();

@@ -172,3 +172,24 @@ pub(crate) fn install(c: &Ctx, system: Option<Arc<dyn System>>, tray: bool, keep
         s.background.keep_awake_available = keep_awake_available;
     });
 }
+
+/// `background.model` (#198, Nod 0.10.12 „One model for background work“): one model for
+/// schedules, check-ins and tasks, whoever starts them. Empty backend and model: each takes the
+/// model of the chat it comes from, as before.
+pub(crate) async fn set_model(c: Ctx, p: Value) -> Result<Value> {
+    let backend: String = p.get("backend").and_then(Value::as_str).unwrap_or("").trim().chars().take(200).collect();
+    let model: String = p.get("model").and_then(Value::as_str).unwrap_or("").trim().chars().take(200).collect();
+    if backend.is_empty() != model.is_empty() {
+        return Err(Error::invalid("Dienst und Modell gehören zusammen (beide leer: wie der Chat)"));
+    }
+    if !backend.is_empty() && c.state().backend(&backend).is_none() {
+        return Err(Error::not_found(format!("Dienst {} nicht gefunden", backend.chars().take(40).collect::<String>())));
+    }
+    let mut settings = c.state().settings.clone();
+    settings.background_backend = backend;
+    settings.background_model = model;
+    c.store(|st| st.set_setting("settings", &serde_json::to_value(&settings)?))?;
+    let out = json!({"backend": settings.background_backend, "model": settings.background_model});
+    c.update(|s| s.settings = settings);
+    Ok(out)
+}
