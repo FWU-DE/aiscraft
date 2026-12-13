@@ -71,7 +71,7 @@ fn wanted(c: &Ctx, kind: Option<BackendKind>) -> bool {
 }
 
 fn date_today() -> String {
-    chrono::Local::now().format("%d.%m.%Y").to_string()
+    crate::strftime("%d.%m.%Y", &jiff::ZonedDateTime::now())
 }
 
 /// The note for content from `backend` with `model`, asked by `prompt`; `None` when the

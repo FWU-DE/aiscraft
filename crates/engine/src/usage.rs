@@ -25,7 +25,7 @@ pub(crate) fn price(model: &str) -> Option<(f64, f64)> {
 }
 
 pub(crate) fn this_month() -> String {
-    chrono::Local::now().format("%Y-%m").to_string()
+    crate::strftime("%Y-%m", &jiff::ZonedDateTime::now())
 }
 
 pub(crate) async fn report(c: Ctx, p: Value) -> Result<Value> {

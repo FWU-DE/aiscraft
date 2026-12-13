@@ -140,28 +140,51 @@ pub fn local_user_name() -> String {
 
 /// "04.12. 07:30" in local time.
 pub fn format_local(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map(|t| t.format("%d.%m. %H:%M").to_string()).unwrap_or_default()
+    local_at(ms).map(|t| strftime("%d.%m. %H:%M", &t)).unwrap_or_default()
 }
 
 /// Local weekday (0 = Monday), day of month, month (1–12) and hour of a moment.
 pub fn local_date_parts(ms: i64) -> Option<(u32, u32, u32, u32)> {
-    use chrono::{Datelike, TimeZone, Timelike};
-    let t = chrono::Local.timestamp_millis_opt(ms).single()?;
-    Some((t.weekday().num_days_from_monday(), t.day(), t.month(), t.hour()))
+    let t = local_at(ms)?;
+    Some((t.weekday().to_monday_zero_offset() as u32, t.day() as u32, t.month() as u32, t.hour() as u32))
 }
 
 /// When something happened, as people say it: "heute, 10:42", "gestern" or "03.11.".
 pub fn friendly_time(ms: i64, now: i64) -> String {
-    use chrono::TimeZone;
-    let (Some(t), Some(n)) = (chrono::Local.timestamp_millis_opt(ms).single(), chrono::Local.timestamp_millis_opt(now).single()) else {
+    let (Some(t), Some(n)) = (local_at(ms), local_at(now)) else {
         return String::new();
     };
-    match (n.date_naive() - t.date_naive()).num_days() {
-        0 => format!("heute, {}", t.format("%H:%M")),
-        1 => "gestern".to_string(),
-        _ => t.format("%d.%m.").to_string(),
+    if t.date() == n.date() {
+        format!("heute, {}", strftime("%H:%M", &t))
+    } else if n.date().yesterday().ok() == Some(t.date()) {
+        "gestern".to_string()
+    } else {
+        strftime("%d.%m.", &t)
     }
+}
+
+/// A moment (ms since 1970) in the system's time zone; `None` outside the years jiff knows.
+pub(crate) fn local_at(ms: i64) -> Option<jiff::ZonedDateTime> {
+    jiff::Timestamp::from_millisecond(ms).ok().map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
+/// A time written with a `strftime` format; empty when the format does not fit the value, so a
+/// format never panics as `Display` would.
+pub(crate) fn strftime(format: &str, t: impl Into<jiff::fmt::strtime::BrokenDownTime>) -> String {
+    jiff::fmt::strtime::format(format, t).unwrap_or_default()
+}
+
+/// The instant of a wall-clock time in `tz`: the earlier one when the clock goes back (autumn),
+/// `None` for a time the clock skips (spring).
+pub(crate) fn earliest(tz: &jiff::tz::TimeZone, wall: jiff::civil::DateTime) -> Option<jiff::Timestamp> {
+    use jiff::tz::AmbiguousOffset;
+    let offset = match tz.to_ambiguous_timestamp(wall).offset() {
+        AmbiguousOffset::Unambiguous { offset } => offset,
+        // `before` is the offset in force before the change: the first of the two instants.
+        AmbiguousOffset::Fold { before, .. } => before,
+        AmbiguousOffset::Gap { .. } => return None,
+    };
+    offset.to_timestamp(wall).ok()
 }
 
 pub fn new_id() -> String {

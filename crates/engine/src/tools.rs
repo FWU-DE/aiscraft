@@ -219,7 +219,7 @@ async fn run_builtin(c: &Ctx, conv: &str, call: &ToolCall) -> Option<Result<Stri
                 o.insert("conversation".into(), json!(conv));
             }
             crate::schedules::create(c.clone(), p).await.map(|v| {
-                let when = v.get("next_run").and_then(Value::as_i64).map(chrono_fmt).unwrap_or_else(|| "–".into());
+                let when = v.get("next_run").and_then(Value::as_i64).map(local_fmt).unwrap_or_else(|| "–".into());
                 // A short message, in plain words (#197, as Nod v0.10.11): what, when, next run.
                 let id = v.get("id").and_then(Value::as_str).unwrap_or("");
                 let rule = c.state().schedules.iter().find(|s| s.id == id).map(crate::schedule_text::when_text).unwrap_or_default();
@@ -297,9 +297,8 @@ pub(crate) fn take_files(c: &Ctx, conv: &str) -> Vec<aiscraft_core::Attachment> 
     c.0.tools.files.lock().unwrap_or_else(PoisonError::into_inner).remove(conv).unwrap_or_default()
 }
 
-fn chrono_fmt(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map(|t| t.format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default()
+fn local_fmt(ms: i64) -> String {
+    crate::local_at(ms).map(|t| crate::strftime("%d.%m.%Y %H:%M", &t)).unwrap_or_default()
 }
 
 /// Every tool on offer right now.
