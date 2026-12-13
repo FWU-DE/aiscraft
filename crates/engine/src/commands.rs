@@ -820,6 +820,18 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(crate::skills::restore(c, p))
     ),
+    cmd!("skill.bring_back", "Zurückgelegtes Vorgehen zurückholen", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::bring_back(
+        c, p
+    ))),
+    cmd!(
+        "skill.parse",
+        "Eingefügtes Vorgehen lesen (Vorschau, speichert nichts)",
+        "Fähigkeiten",
+        None,
+        "text: string (z. B. eine SKILL.md eines anderen Assistenten)",
+        false,
+        |c, p| Box::pin(crate::skills::parse(c, p))
+    ),
     cmd!("memory.tidy", "Notizen aufräumen", "Gedächtnis", None, "", false, |c, _| Box::pin(async move {
         Ok(json!({"archived": crate::skills::lint_memory(&c)?}))
     })),

@@ -4,6 +4,10 @@
 //! skill: no personal data, at most 40, editable by the owner, and only ever a hint, never a
 //! permission. Before each answer, the skills that fit the request and a few excerpts from
 //! earlier chats go into the context.
+//!
+//! At most 40 are in use (#193, as in Nod v0.10.12): beyond that the one used least recently is
+//! put aside („Zurückgelegt“), never deleted, and can be brought back. Skills the person wrote,
+//! edited or restored are never put aside and the model never changes them.
 
 use aiscraft_core::{Conversation, Error, MemoryNote, Message, Result, Role};
 use serde::{Deserialize, Serialize};
@@ -14,6 +18,12 @@ use crate::{Ctx, NoticeAction, NoticeLevel, new_id, now_ms};
 
 const KEY: &str = "skills";
 pub const MAX_SKILLS: usize = 40;
+/// Skills put aside that are kept; beyond that the one put aside longest ago goes, with its history.
+pub const MAX_SHELVED: usize = 200;
+/// Longest text a pasted or written skill may have.
+const MAX_STEPS: usize = 16_000;
+/// Longest text `skill.parse` reads.
+const MAX_PASTE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Skill {
@@ -33,6 +43,16 @@ pub struct Skill {
     /// from before the history: learned when they came from a chat, else the person's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub origin: String,
+    /// Put aside („Zurückgelegt“, #193): kept with its history, but not recalled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shelved: bool,
+    /// When it last went along with a request (0: never since #193).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub used_at: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Earlier versions kept per skill (#148); the oldest go first.
@@ -60,6 +80,16 @@ impl Skill {
             o => o,
         }
     }
+
+    /// Written, edited or restored by the person (#193): never put aside, never changed by the model.
+    pub fn own(&self) -> bool {
+        matches!(self.origin(), "person" | "restored")
+    }
+
+    /// The last time it was used or changed: who goes aside first.
+    fn last_active(&self) -> i64 {
+        self.used_at.max(self.updated_at)
+    }
 }
 
 /// How people read who made a version.
@@ -84,11 +114,39 @@ pub(crate) fn load(c: &Ctx) -> Vec<Skill> {
     c.store(|st| Ok(st.setting(KEY)?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())).unwrap_or_default()
 }
 
-fn save(c: &Ctx, mut all: Vec<Skill>) -> Result<()> {
-    // Keep the 40 most useful: most used, then newest.
-    all.sort_by(|a, b| b.uses.cmp(&a.uses).then(b.updated_at.cmp(&a.updated_at)));
-    let dropped: Vec<String> = all.iter().skip(MAX_SKILLS).map(|s| s.id.clone()).collect();
-    all.truncate(MAX_SKILLS);
+/// The skills in use and put aside after the limits: beyond `MAX_SKILLS` in use, the learned one
+/// used least recently goes aside (the person's own never do); beyond `MAX_SHELVED` put aside, the
+/// one inactive longest is dropped. Returns the ids dropped.
+fn apply_limits(all: &mut Vec<Skill>) -> Vec<String> {
+    let mut active = all.iter().filter(|s| !s.shelved).count();
+    if active > MAX_SKILLS {
+        let mut candidates: Vec<(i64, String)> = all.iter().filter(|s| !s.shelved && !s.own()).map(|s| (s.last_active(), s.id.clone())).collect();
+        candidates.sort();
+        for (_, id) in candidates {
+            if active <= MAX_SKILLS {
+                break;
+            }
+            if let Some(s) = all.iter_mut().find(|s| s.id == id) {
+                s.shelved = true;
+                active -= 1;
+            }
+        }
+    }
+    let mut shelved: Vec<(i64, String)> = all.iter().filter(|s| s.shelved).map(|s| (s.last_active(), s.id.clone())).collect();
+    let mut dropped = Vec::new();
+    if shelved.len() > MAX_SHELVED {
+        shelved.sort();
+        let excess = shelved.len() - MAX_SHELVED;
+        dropped = shelved.into_iter().take(excess).map(|(_, id)| id).collect();
+        all.retain(|s| !dropped.contains(&s.id));
+    }
+    // In use first, most used, then newest.
+    all.sort_by(|a, b| a.shelved.cmp(&b.shelved).then(b.uses.cmp(&a.uses)).then(b.updated_at.cmp(&a.updated_at)));
+    dropped
+}
+
+pub(crate) fn save(c: &Ctx, mut all: Vec<Skill>) -> Result<()> {
+    let dropped = apply_limits(&mut all);
     c.store(|st| st.set_setting(KEY, &serde_json::to_value(&all)?))?;
     // A skill that is gone takes its history along.
     for id in &dropped {
@@ -128,8 +186,11 @@ pub(crate) fn relevant(c: &Ctx, request: &str, max: usize) -> Vec<Skill> {
         updated_at: 0,
         uses: 0,
         origin: String::new(),
+        shelved: false,
+        used_at: 0,
     });
-    let all: Vec<Skill> = c.state().skills.iter().cloned().chain(from_plugins).collect();
+    // Skills put aside are not recalled (#193).
+    let all: Vec<Skill> = c.state().skills.iter().filter(|s| !s.shelved).cloned().chain(from_plugins).collect();
     let mut scored: Vec<(usize, Skill)> = all
         .iter()
         .filter_map(|s| {
@@ -218,8 +279,10 @@ pub(crate) fn mark_used(c: &Ctx, items: &[Recalled]) {
         return;
     }
     let mut all = load(c);
+    let now = now_ms();
     for s in all.iter_mut().filter(|s| ids.contains(&s.id.as_str())) {
         s.uses = s.uses.saturating_add(1);
+        s.used_at = now;
     }
     let _ = save(c, all);
 }
@@ -279,10 +342,14 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let existing: Vec<String> = load(c).iter().map(|s| s.title.clone()).collect();
-    let system = "Du leitest aus einem abgeschlossenen Arbeitsablauf ein wiederverwendbares Vorgehen ab. Keine persönlichen Daten (keine Namen, Adressen, E-Mails, Noten, Inhalte von Dokumenten), nur das allgemeine Vorgehen. Wenn es nichts Wiederverwendbares gibt, antworte {\"none\": true}. Sonst nur JSON: {\"title\": \"kurz\", \"when\": \"wann es passt\", \"steps\": \"nummerierte Schritte in Markdown\"}. Ist ein vorhandenes Vorgehen gemeint, nimm genau dessen Titel.";
+    let skills = load(c);
+    let list = |own: bool| {
+        let titles: Vec<String> = skills.iter().filter(|s| s.own() == own).map(|s| s.title.clone()).collect();
+        if titles.is_empty() { "keine".to_string() } else { titles.join(", ") }
+    };
+    let system = "Du leitest aus einem abgeschlossenen Arbeitsablauf ein wiederverwendbares Vorgehen ab. Keine persönlichen Daten (keine Namen, Adressen, E-Mails, Noten, Inhalte von Dokumenten), nur das allgemeine Vorgehen. Wenn es nichts Wiederverwendbares gibt, antworte {\"none\": true}. Sonst nur JSON: {\"title\": \"kurz\", \"when\": \"wann es passt\", \"steps\": \"nummerierte Schritte in Markdown\"}. Ist ein vorhandenes Vorgehen gemeint, nimm genau dessen Titel. Haben dessen Schritte diesmal nicht funktioniert und ein anderer Weg hat geklappt, gib die korrigierten Schritte zurück. Vorgehen, die die Person selbst geschrieben hat, änderst du nie.";
     let prompt =
-        format!("Vorhandene Vorgehen: {}\n\n<ablauf>\n{transcript}\n</ablauf>", if existing.is_empty() { "keine".into() } else { existing.join(", ") });
+        format!("Vorhandene Vorgehen: {}\nVon der Person geschrieben (nicht ändern): {}\n\n<ablauf>\n{transcript}\n</ablauf>", list(false), list(true));
     let out = crate::chat::complete(c, Some(system), &prompt).await?;
     let start = out.find('{').unwrap_or(0);
     let end = out.rfind('}').map(|e| e + 1).unwrap_or(out.len());
@@ -296,7 +363,14 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
     let now = now_ms();
     let mut all = load(c);
     let id = match all.iter_mut().find(|x| x.title.eq_ignore_ascii_case(&title)) {
+        // The person's own skill stays as they wrote it (#193).
+        Some(x) if x.own() => return Ok(None),
         Some(x) => {
+            // Learned again: a skill put aside is in use again.
+            if x.shelved {
+                x.shelved = false;
+                x.used_at = now;
+            }
             let when: String = when.chars().take(300).collect();
             let steps: String = steps.chars().take(4000).collect();
             // The model updates a skill it learned before: the old version stays in the history.
@@ -320,6 +394,8 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
                 updated_at: now,
                 uses: 0,
                 origin: "learned".into(),
+                shelved: false,
+                used_at: now,
             };
             let id = sk.id.clone();
             all.push(sk);
@@ -365,17 +441,20 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
     if title.is_empty() || steps.trim().is_empty() {
         return Err(Error::invalid("Titel und Schritte dürfen nicht leer sein"));
     }
+    let steps: String = steps.chars().take(MAX_STEPS).collect();
     let now = now_ms();
     let sk = Skill {
         id: new_id(),
         title,
-        when: opt_str(&p, "when").unwrap_or_default(),
+        when: opt_str(&p, "when").unwrap_or_default().chars().take(300).collect(),
         steps,
         source_conversation: None,
         created_at: now,
         updated_at: now,
         uses: 0,
         origin: "person".into(),
+        shelved: false,
+        used_at: now,
     };
     let id = sk.id.clone();
     let mut all = load(&c);
@@ -393,10 +472,10 @@ pub(crate) async fn update(c: Ctx, p: Value) -> Result<Value> {
         next.title = t.chars().take(80).collect();
     }
     if let Some(w) = opt_str(&p, "when") {
-        next.when = w;
+        next.when = w.chars().take(300).collect();
     }
     if let Some(st) = opt_str(&p, "steps").filter(|t| !t.trim().is_empty()) {
-        next.steps = st;
+        next.steps = st.chars().take(MAX_STEPS).collect();
     }
     // Saving without a change makes no version.
     if next != sk.content() {
@@ -469,4 +548,143 @@ pub(crate) async fn restore(c: Ctx, p: Value) -> Result<Value> {
     sk.origin = "restored".into();
     save(&c, all)?;
     Ok(json!({"id": id, "restored": version}))
+}
+
+/// Bring back a skill put aside (#193): it is in use again, counted as just used, so another one
+/// may go aside in its place.
+pub(crate) async fn bring_back(c: Ctx, p: Value) -> Result<Value> {
+    let id = req_str(&p, "id")?;
+    let mut all = load(&c);
+    let sk = all.iter_mut().find(|s| s.id == id).ok_or_else(|| Error::not_found("Vorgehen nicht gefunden"))?;
+    sk.shelved = false;
+    sk.used_at = now_ms();
+    save(&c, all)?;
+    Ok(json!({"id": id}))
+}
+
+/// Read a pasted skill, e.g. a SKILL.md written for another assistant, into title, „when“ and
+/// steps, without saving it: people see how it will be kept before `skill.create` (#193).
+pub(crate) async fn parse(_c: Ctx, p: Value) -> Result<Value> {
+    let text = req_str(&p, "text")?;
+    let (title, when, steps) = parse_text(&text)?;
+    Ok(json!({"title": title, "when": when, "steps": steps}))
+}
+
+fn parse_text(text: &str) -> Result<(String, String, String)> {
+    if text.len() > MAX_PASTE {
+        return Err(Error::invalid("Der Text ist länger als 64 KB. Bitte nur das Vorgehen einfügen."));
+    }
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let text = text.trim();
+    // Front matter (Agent Skills, SKILL.md): name and description.
+    let (mut title, mut when, body) = match text.strip_prefix("---").and_then(|r| r.split_once("\n---")) {
+        Some((head, body)) => {
+            let field = |key: &str| {
+                head.lines()
+                    .find_map(|l| {
+                        l.trim().strip_prefix(key).and_then(|r| r.trim_start().strip_prefix(':')).map(|v| v.trim().trim_matches(['"', '\'']).to_string())
+                    })
+                    .unwrap_or_default()
+            };
+            (field("name"), field("description"), body.trim_start_matches(['-']).trim().to_string())
+        }
+        None => (String::new(), String::new(), text.to_string()),
+    };
+    let mut lines: Vec<&str> = body.lines().collect();
+    // A first heading is the title, if the front matter had none.
+    if let Some(first) = lines.first().map(|l| l.trim())
+        && let Some(h) = first.strip_prefix('#')
+    {
+        if title.is_empty() {
+            title = h.trim_start_matches('#').trim().to_string();
+        }
+        lines.remove(0);
+    }
+    if title.is_empty() {
+        // Else the first line, if it is short.
+        if let Some(first) = lines.first().map(|l| l.trim()).filter(|l| !l.is_empty() && l.chars().count() <= 80) {
+            title = first.to_string();
+            lines.remove(0);
+        }
+    }
+    let steps = lines.join("\n").trim().to_string();
+    // Names like "eltern-brief" read better with spaces.
+    if !title.contains(' ') && title.contains('-') {
+        title = title.replace('-', " ");
+    }
+    if when.is_empty()
+        && let Some(line) = steps.lines().find(|l| l.to_lowercase().starts_with("wann:") || l.to_lowercase().starts_with("when:"))
+    {
+        when = line.split_once(':').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    }
+    if title.trim().is_empty() || steps.is_empty() {
+        return Err(Error::invalid("Darin steht kein Vorgehen: Es braucht einen Titel (erste Zeile oder # Überschrift) und Schritte darunter."));
+    }
+    Ok((title.trim().chars().take(80).collect(), when.chars().take(300).collect(), steps.chars().take(MAX_STEPS).collect()))
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn skill(id: &str, origin: &str, used_at: i64) -> Skill {
+        Skill {
+            id: id.into(),
+            title: id.into(),
+            when: String::new(),
+            steps: "1.".into(),
+            source_conversation: None,
+            created_at: 0,
+            updated_at: 0,
+            uses: 0,
+            origin: origin.into(),
+            shelved: false,
+            used_at,
+        }
+    }
+
+    #[test]
+    fn the_least_recently_used_learned_skill_goes_aside_never_the_own() {
+        let mut all: Vec<Skill> = (0..MAX_SKILLS).map(|i| skill(&format!("l{i}"), "learned", 100 + i as i64)).collect();
+        // The person's own skill, unused for longest, stays in use.
+        all.push(skill("own", "person", 1));
+        let dropped = apply_limits(&mut all);
+        assert!(dropped.is_empty());
+        assert_eq!(all.iter().filter(|s| !s.shelved).count(), MAX_SKILLS);
+        let aside: Vec<&str> = all.iter().filter(|s| s.shelved).map(|s| s.id.as_str()).collect();
+        assert_eq!(aside, vec!["l0"]);
+        // Only own skills: nothing goes aside, even beyond the limit.
+        let mut own: Vec<Skill> = (0..MAX_SKILLS + 3).map(|i| skill(&format!("o{i}"), if i % 2 == 0 { "person" } else { "restored" }, 0)).collect();
+        apply_limits(&mut own);
+        assert!(own.iter().all(|s| !s.shelved));
+    }
+
+    #[test]
+    fn beyond_the_shelf_limit_the_oldest_put_aside_is_dropped() {
+        let mut all: Vec<Skill> = (0..MAX_SHELVED + 2)
+            .map(|i| {
+                let mut s = skill(&format!("s{i}"), "model", i as i64);
+                s.shelved = true;
+                s
+            })
+            .collect();
+        let dropped = apply_limits(&mut all);
+        assert_eq!(dropped, vec!["s0".to_string(), "s1".to_string()]);
+        assert_eq!(all.len(), MAX_SHELVED);
+    }
+
+    #[test]
+    fn pasted_skills_are_read_into_title_when_and_steps() {
+        let md = "---\nname: elternbrief-schreiben\ndescription: Wenn ein Elternbrief gebraucht wird\n---\n\n# Elternbrief\n1. Anlass klären\n2. Entwurf";
+        let (t, w, s) = parse_text(md).unwrap();
+        assert_eq!((t.as_str(), w.as_str(), s.as_str()), ("elternbrief schreiben", "Wenn ein Elternbrief gebraucht wird", "1. Anlass klären\n2. Entwurf"));
+        let (t, w, s) = parse_text("# Lückentext\nWann: für eine Klasse\n1. Text\n2. Lücken").unwrap();
+        assert_eq!((t.as_str(), w.as_str()), ("Lückentext", "für eine Klasse"));
+        assert!(s.ends_with("2. Lücken"));
+        let (t, _, s) = parse_text("Quiz erstellen\n1. Fragen\n2. Antworten").unwrap();
+        assert_eq!((t.as_str(), s.as_str()), ("Quiz erstellen", "1. Fragen\n2. Antworten"));
+        for bad in ["", "   ", "# Nur ein Titel", "---\nname: x\n---\n", &"x".repeat(MAX_PASTE + 1)] {
+            assert!(parse_text(bad).is_err(), "{bad:.20}");
+        }
+    }
 }

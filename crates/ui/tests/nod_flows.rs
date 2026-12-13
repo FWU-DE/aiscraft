@@ -163,3 +163,55 @@ fn skill_history_restores_an_earlier_version() {
     assert!(h.query_by_label("Wiederhergestellt").is_none(), "the current version is not in the list");
     click_until(&mut h, "Zurück", "back on „Fähigkeiten“", |h| h.query_by_label("+ Vorgehen anlegen").is_some());
 }
+
+/// #193: „Vorgehen einfügen“ on „Fähigkeiten“ reads a pasted skill (here a SKILL.md written for
+/// another assistant), shows how it will be kept, and saves it only on „Speichern“, as the
+/// person's own.
+#[test]
+fn a_pasted_skill_is_shown_before_it_is_saved() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    engine.call("settings.set", json!({"key": "look_chosen", "value": true})).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let e = engine.clone();
+    let mut rx = Some(rx);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, rx.take(), OmarchyTheme::none()));
+    h.run_steps(4);
+    let (reply, _r) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: "skills".into(), reply }).unwrap();
+    step_until(&mut h, "the skills tab", |h| h.query_by_label("Vorgehen einfügen").is_some());
+    h.event(egui::Event::PointerMoved(egui::pos2(700.0, 400.0)));
+    for _ in 0..10 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    click_until(&mut h, "Vorgehen einfügen", "the paste dialog", |h| h.query_by_label("Vorschau").is_some());
+    let md = "---\nname: elternbrief\ndescription: Wenn ein Elternbrief gebraucht wird\n---\n1. Anlass klären\n2. Entwurf";
+    let field = || egui_kittest::kittest::By::new().role(egui::accesskit::Role::MultilineTextInput);
+    // The paste dialog's field is the one right above its „Vorschau“ (the composer is one too).
+    let in_dialog = |h: &egui_kittest::Harness<'static, AisCraftApp>| {
+        let button = h.get_by_label("Vorschau").rect();
+        h.query_all(field()).map(|n| n.rect()).find(|r| r.bottom() <= button.top() && (r.left() - button.left()).abs() < 12.0).unwrap()
+    };
+    let r = in_dialog(&h);
+    h.query_all(field()).find(|n| n.rect() == r).unwrap().focus();
+    h.run_steps(2);
+    let r = in_dialog(&h);
+    h.query_all(field()).find(|n| n.rect() == r).unwrap().type_text(md);
+    h.run_steps(3);
+    click_until(&mut h, "Vorschau", "the preview", |h| h.query_by_label("So wird das Vorgehen gespeichert").is_some());
+    assert!(h.query_by_label("Wann: Wenn ein Elternbrief gebraucht wird").is_some(), "„when“ from the description");
+    assert!(engine.state().skills.is_empty(), "nothing saved before „Speichern“");
+    click_until(&mut h, "Speichern", "saved", |_| !engine.state().skills.is_empty());
+    let sk = engine.state().skills[0].clone();
+    assert_eq!((sk.title.as_str(), sk.steps.as_str()), ("elternbrief", "1. Anlass klären\n2. Entwurf"));
+    assert!(sk.own(), "a pasted skill is the person's own");
+}

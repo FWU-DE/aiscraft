@@ -57,6 +57,13 @@ pub enum Dialog {
         when: String,
         steps: String,
     },
+    /// „Vorgehen einfügen“ (#193): pasted text, then how it will be kept before saving.
+    PasteSkill {
+        text: String,
+        /// Title, „when“ and steps as `skill.parse` read them.
+        preview: Option<(String, String, String)>,
+        error: Option<String>,
+    },
     /// „Frühere Fassungen“ of one learned skill (#148), each with „Wiederherstellen“.
     SkillHistory {
         id: String,
@@ -254,7 +261,7 @@ impl AisCraftApp {
                 Dialog::Settings { .. } => (ctx.content_rect().width() - 48.0).clamp(600.0, 940.0),
                 Dialog::Welcome { .. } | Dialog::PrivacySetup(_) => 640.0,
                 Dialog::Login { .. } | Dialog::WelcomeSignIn => 520.0,
-                Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } | Dialog::WhatsNew => 600.0,
+                Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } | Dialog::PasteSkill { .. } | Dialog::WhatsNew => 600.0,
                 _ => 460.0,
             });
             let content = ui.max_rect();
@@ -687,6 +694,61 @@ impl AisCraftApp {
                         keep = false;
                     }
                 });
+                keep
+            }
+            Dialog::PasteSkill { text, preview, error } => {
+                let mut keep = true;
+                match preview.clone() {
+                    None => {
+                        ui.heading("Vorgehen einfügen");
+                        ui.label(small_muted(&t, "Füge ein Vorgehen ein, auch eines, das für einen anderen Assistenten geschrieben wurde (z. B. eine SKILL.md). Vor dem Speichern siehst du, wie AIS.ChatCraft es übernimmt."));
+                        ui.add(egui::TextEdit::multiline(text).hint_text("# Titel\n1. …\n2. …").desired_rows(10).desired_width(f32::INFINITY));
+                        if let Some(e) = error.as_deref() {
+                            ui.label(RichText::new(e).color(t.danger));
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(!text.trim().is_empty(), egui::Button::new("Vorschau")).clicked() {
+                                match self.engine.call("skill.parse", json!({"text": text})) {
+                                    Ok(v) => {
+                                        let f = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                                        *preview = Some((f("title"), f("when"), f("steps")));
+                                        *error = None;
+                                    }
+                                    Err(e) => *error = Some(e.message),
+                                }
+                            }
+                            if ui.button("Abbrechen").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Some((title, when, steps)) => {
+                        ui.heading("So wird das Vorgehen gespeichert");
+                        card(&t).show(ui, |ui| {
+                            ui.label(RichText::new(&title).strong());
+                            if !when.is_empty() {
+                                ui.label(small_muted(&t, format!("Wann: {when}")));
+                            }
+                            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                ui.label(steps.as_str());
+                            });
+                        });
+                        ui.label(small_muted(&t, "Selbst eingefügte Vorgehen ändert das Modell nicht, und sie werden nie zurückgelegt."));
+                        ui.horizontal(|ui| {
+                            if ui.button("Speichern").clicked() {
+                                self.run("skill.create", json!({"title": title, "when": when, "steps": steps}));
+                                keep = false;
+                            }
+                            if ui.button("Bearbeiten").clicked() {
+                                self.dialog = Some(Dialog::EditSkill { id: None, title: title.clone(), when: when.clone(), steps: steps.clone() });
+                                keep = false;
+                            }
+                            if ui.button("Zurück").clicked() {
+                                *preview = None;
+                            }
+                        });
+                    }
+                }
                 keep
             }
             Dialog::SkillHistory { id } => {
@@ -1297,11 +1359,17 @@ impl AisCraftApp {
                 if self.state.skills.is_empty() {
                     ui.label(muted(&t, "Noch keine Vorgehen."));
                 }
-                for sk in self.state.skills.clone() {
+                ui.label(small_muted(&t, format!("Ab {} Vorgehen legt AIS.ChatCraft das am längsten ungenutzte gelernte zurück, statt es zu löschen. Was du selbst geschrieben, eingefügt oder bearbeitet hast, bleibt, und das Modell ändert es nicht.", aiscraft_engine::MAX_SKILLS)));
+                ui.add_space(4.0);
+                let (shelved, active): (Vec<_>, Vec<_>) = self.state.skills.clone().into_iter().partition(|s| s.shelved);
+                for sk in active {
                     card(&t).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&sk.title).strong());
                             ui.label(small_muted(&t, format!("{}× genutzt", sk.uses)));
+                            if sk.own() {
+                                ui.label(small_muted(&t, "· von dir"));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("Löschen").clicked() {
                                     self.run("skill.delete", json!({"id": sk.id}));
@@ -1321,8 +1389,33 @@ impl AisCraftApp {
                     });
                     ui.add_space(6.0);
                 }
-                if ui.button("+ Vorgehen anlegen").clicked() {
-                    self.dialog = Some(Dialog::EditSkill { id: None, title: String::new(), when: String::new(), steps: String::new() });
+                ui.horizontal(|ui| {
+                    if ui.button("+ Vorgehen anlegen").clicked() {
+                        self.dialog = Some(Dialog::EditSkill { id: None, title: String::new(), when: String::new(), steps: String::new() });
+                    }
+                    if ui.button("Vorgehen einfügen").clicked() {
+                        self.dialog = Some(Dialog::PasteSkill { text: String::new(), preview: None, error: None });
+                    }
+                });
+                if !shelved.is_empty() {
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new(format!("Zurückgelegt ({})", shelved.len())).id_salt("skills_shelved").show(ui, |ui| {
+                        ui.label(small_muted(&t, "Diese Vorgehen nutzt AIS.ChatCraft nicht mehr von selbst. „Zurückholen“ macht eines wieder aktiv."));
+                        for sk in shelved {
+                            ui.horizontal(|ui| {
+                                ui.label(&sk.title);
+                                ui.label(small_muted(&t, format!("{}× genutzt", sk.uses)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("Löschen").clicked() {
+                                        self.run("skill.delete", json!({"id": sk.id}));
+                                    }
+                                    if ui.small_button("Zurückholen").clicked() {
+                                        self.run("skill.bring_back", json!({"id": sk.id}));
+                                    }
+                                });
+                            });
+                        }
+                    });
                 }
             }
             SettingsTab::Privacy => self.privacy_settings(ui, new_note),
