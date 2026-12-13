@@ -2511,7 +2511,10 @@ fn tool_results_fit_the_context_room_left() {
     };
 
     let (bodies, tools) = run(WINDOW);
-    assert_eq!(bodies.len(), 3, "two pages read, then the answer");
+    // Only the chat's own rounds carry the tool list; a single call in the background (title,
+    // memory) may reach the same server meanwhile and is not counted.
+    let rounds = bodies.iter().filter(|b| b.contains("\"web_fetch\"")).count();
+    assert_eq!(rounds, 3, "two pages read, then the answer");
     assert_eq!(tools.len(), 2);
     for b in &bodies {
         assert!(b.chars().count() <= WINDOW * 4, "request of {} characters for a context of {WINDOW} tokens", b.chars().count());
