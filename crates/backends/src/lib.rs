@@ -3,6 +3,7 @@
 
 mod aischat;
 mod anthropic;
+mod browser_host;
 pub mod browser_login;
 mod claude_cli;
 pub mod download;
