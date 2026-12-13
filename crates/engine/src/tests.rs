@@ -1402,6 +1402,7 @@ fn every_command_has_a_functional_test() {
         include_str!("cards_tests.rs"),
         include_str!("error_report_tests.rs"),
         include_str!("abilities_tests.rs"),
+        include_str!("bot_tests.rs"),
         include_str!("chat_import.rs")
     )
     // A Windows checkout may mix CRLF and LF files; the end of the hunt is found by "\n}\n".

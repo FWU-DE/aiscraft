@@ -41,6 +41,10 @@ impl AisCraftApp {
                     self.focus_scrolled = None;
                 }
                 let msgs = self.engine.shown_messages(&self.state);
+                // A bot's empty chat says who it is and where it could start (#199).
+                if msgs.is_empty() {
+                    self.bot_intro(ui);
+                }
                 let last_assistant = msgs.iter().rposition(|m| m.role == Role::Assistant);
                 // The message with the current hit of Strg+F (#41): marked, and scrolled to once per step.
                 let hit =
@@ -222,6 +226,7 @@ impl AisCraftApp {
                             if let Some(p) = self.state.selection.project_id.as_ref().and_then(|pid| self.state.projects.iter().find(|p| &p.id == pid)) {
                                 project_chip(ui, &t, &p.name);
                             }
+                            self.bot_chip(ui);
                             let mut meta = Vec::new();
                             if let Some(p) = self.state.selection.persona.as_ref() {
                                 meta.push(format!("{}: {}", p.kind.label(), p.name));
@@ -852,6 +857,8 @@ impl AisCraftApp {
                 {
                     self.run("artifact.create", json!({"kind": "board", "from_message": m.id}));
                 }
+                // „Senden an“ a bot (#199).
+                self.send_to_bot(ui, &t, m);
                 if aiscraft_engine::has_links(&m.content)
                     && pill(ui, &t, Pill::Ghost, Some(Icon::Link), "Links prüfen", 13.0, None)
                         .on_hover_text("Fragt jede Adresse in der Antwort einmal an; tote Links werden durchgestrichen")
@@ -1103,6 +1110,14 @@ impl AisCraftApp {
                 .changed()
             {
                 switch_inline("project", project);
+            }
+            // A bot's chat with a service without a system prompt (#199): its instructions go
+            // along only with the person's yes, like project instructions.
+            if !takes && self.open_bot().is_some_and(|b| !b.instructions.trim().is_empty()) {
+                let mut inline = src.inline;
+                if ui.checkbox(&mut inline, "Bot-Anweisungen").changed() {
+                    self.engine.dispatch("chat.set_sources", json!({"inline": inline}));
+                }
             }
             if !takes {
                 let name = self.state.backend(&self.state.selection.backend_id).map(|b| b.config.name.clone()).unwrap_or_default();
@@ -1726,15 +1741,18 @@ impl AisCraftApp {
             .project_id
             .as_ref()
             .and_then(|p| self.state.projects.iter().find(|x| &x.id == p))
-            .is_some_and(|p| !p.instructions.trim().is_empty());
+            .is_some_and(|p| !p.instructions.trim().is_empty())
+            || self.open_bot().is_some_and(|b| !b.instructions.trim().is_empty());
         let has_memory = self.state.settings.memory && self.state.memory.iter().any(|n| !n.archived);
         let src = &self.state.selection.sources;
-        let sends = (b.config.send_context && b.capabilities.system_prompt) || (!b.capabilities.system_prompt && src.inline && (src.memory || src.project));
+        let sends = (b.config.send_context && b.capabilities.system_prompt)
+            || (!b.capabilities.system_prompt && src.inline && (src.memory || src.project || self.open_bot().is_some()));
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
             let typing = !self.composer.is_empty() && ui.memory(|m| m.focused()) == Some(egui::Id::unique("composer"));
             if (has_project || has_memory) && !sends {
-                ui.label(small_muted(t, format!("Projektanweisungen und Notizen gehen nicht an {}.", b.config.name)));
+                let what = if self.open_bot().is_some() { "Bot-Anweisungen" } else { "Projektanweisungen" };
+                ui.label(small_muted(t, format!("{what} und Notizen gehen nicht an {}.", b.config.name)));
             } else if typing {
                 ui.label(small_muted(
                     t,

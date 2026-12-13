@@ -32,6 +32,8 @@ impl AisCraftApp {
             } else {
                 self.projects_section(ui);
                 ui.add_space(4.0);
+                self.bots_section(ui);
+                ui.add_space(4.0);
                 self.artifacts_section(ui);
                 ui.add_space(4.0);
                 self.schedules_section(ui);
@@ -352,7 +354,15 @@ impl AisCraftApp {
         // A temporary chat (#34) is not listed: it is gone once closed; an archived one (#77)
         // lies in the archive. Chats of a project are in its group above (#146).
         let projects: std::collections::HashSet<&str> = self.state.projects.iter().map(|p| p.id.as_str()).collect();
-        let convs: Vec<_> = self.state.listed_conversations().filter(|c| c.project_id.as_deref().is_none_or(|p| !projects.contains(p))).cloned().collect();
+        // A bot's chat is its row under „Bots“ (#199).
+        let convs: Vec<_> = self
+            .state
+            .listed_conversations()
+            .filter(|c| {
+                c.project_id.as_deref().is_none_or(|p| !projects.contains(p)) && aiscraft_engine::bot_for_conversation(&self.state.bots, &c.id).is_none()
+            })
+            .cloned()
+            .collect();
         if convs.is_empty() {
             ui.add_space(8.0);
             empty_hint(ui, &t, if self.state.projects.is_empty() { "Noch keine Chats." } else { "Noch keine Chats außerhalb der Projekte." });

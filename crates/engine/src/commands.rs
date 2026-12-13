@@ -58,6 +58,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::ext::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::apps::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::projects::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::bots::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::explore::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::cards::COMMANDS.iter().map(CommandSpec::copy));

@@ -226,3 +226,64 @@ fn a_pasted_skill_is_shown_before_it_is_saved() {
     assert_eq!((sk.title.as_str(), sk.steps.as_str()), ("elternbrief", "1. Anlass klären\n2. Entwurf"));
     assert!(sk.own(), "a pasted skill is the person's own");
 }
+
+/// #199: a bot made in its dialog shows under „Bots“; „Senden an“ under an answer passes the
+/// answer to it while the chat stays open, „Gesendet an …“ then opens the bot's chat, whose
+/// header carries the bot's chip.
+#[test]
+fn a_bot_takes_an_answer_from_another_chat() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let url = gated_backend(&engine, Arc::new(AtomicBool::new(true)));
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url, "name": "Test"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let origin = engine.state().current.clone().unwrap();
+    engine.call("settings.set", json!({"key": "look_chosen", "value": true})).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let e = engine.clone();
+    let mut rx = Some(rx);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, rx.take(), OmarchyTheme::none()));
+    h.run_steps(4);
+
+    // The dialog: a name, the open chat's model is chosen already.
+    let (reply, _r) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: "bot_new".into(), reply }).unwrap();
+    step_until(&mut h, "the bot dialog", |h| h.query_by_label("Neuer Bot").is_some() && h.query_by_label("Anweisungen").is_some());
+    let field = || egui_kittest::kittest::By::new().role(egui::accesskit::Role::TextInput);
+    let below_name = |h: &egui_kittest::Harness<'static, AisCraftApp>| {
+        let name = h.get_by_label("Name").rect();
+        h.query_all(field()).map(|n| n.rect()).filter(|r| r.top() >= name.bottom() - 1.0).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+    };
+    let r = below_name(&h);
+    h.query_all(field()).find(|n| n.rect() == r).unwrap().focus();
+    h.run_steps(2);
+    let r = below_name(&h);
+    h.query_all(field()).find(|n| n.rect() == r).unwrap().type_text("Klassenfahrt");
+    h.run_steps(3);
+    click_until(&mut h, "Speichern", "the bot is made", |_| engine.state().bots.len() == 1);
+    let bot = engine.state().bots[0].clone();
+    assert_eq!((bot.name.as_str(), bot.model_id.as_str()), ("Klassenfahrt", "m"));
+    step_until(&mut h, "the bot under „Bots“", |h| h.query_by_label("Klassenfahrt").is_some());
+
+    // „Senden an“ under the answer in the other chat.
+    engine.call("chat.open", json!({"id": origin})).unwrap();
+    click_until(&mut h, "Senden an", "the bots to send to", |h| h.query_all_by_label("Klassenfahrt").count() >= 2);
+    // The menu's entry is drawn last, above the sidebar's row.
+    h.query_all_by_label("Klassenfahrt").last().unwrap().click();
+    let conv = bot.conversation_id.clone();
+    step_until(&mut h, "sent", |h| {
+        h.query_by_label("Gesendet an Klassenfahrt").is_some()
+            && engine.state().conversation(&conv).is_some_and(|c| c.updated_at > 0)
+            && !engine.state().is_generating(&conv)
+    });
+    assert_eq!(engine.state().current.as_deref(), Some(origin.as_str()), "the chat stays open");
+    let c = conv.clone();
+    click_until(&mut h, "Gesendet an Klassenfahrt", "the bot's chat opens", |_| engine.state().current.as_deref() == Some(c.as_str()));
+    step_until(&mut h, "the bot's chip and both messages", |h| h.query_by_label("Bot: Klassenfahrt").is_some() && engine.state().messages.len() == 2);
+    assert_eq!(engine.state().messages[1].content, "Gern.");
+}

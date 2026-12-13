@@ -597,6 +597,15 @@ Igel, Winterschlaf und Fotosynthese.",
     let named = call(&engine, "privacy.list_add", json!({"name": "Förderkurs", "text": "Mia Wagner", "project": other}))["id"].as_str().unwrap().to_string();
     call(&engine, "privacy.list_add", json!({"name": "AG Robotik", "text": "Emre Yilmaz", "project": other}));
     call(&engine, "privacy.project_lists", json!({"project": pid, "lists": [named]}));
+    // A bot with a long name and instructions (#199): its dialog, and its row under „Bots“.
+    let bot = call(
+        &engine,
+        "bot.create",
+        json!({"name": "Elternbriefe und Einladungen zum Elternabend", "instructions": "Schreibe freundlich und kurz in der Sie-Form, mit Datum, Betreff und Unterschriftszeile."}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let tpl = engine.state().templates.iter().find(|t| t.title == "Unterrichtsstunde planen").map(|t| t.id.clone()).unwrap();
     for (view, what, ready) in [
         ("Vorlage ausfüllen", format!("template:{tpl}"), "Ins Eingabefeld"),
@@ -607,6 +616,8 @@ Igel, Winterschlaf und Fotosynthese.",
         ("App verbinden (Microsoft 365)", "app_connect:outlook-calendar".to_string(), "Im Browser anmelden"),
         ("App verbinden (CalDAV)", "app_connect:caldav".to_string(), "App-Passwort *"),
         ("Projekt mit Projektwissen und Klassenlisten", format!("project:{pid}"), "AG Robotik (1 Name)"),
+        ("Bot bearbeiten", format!("bot:{bot}"), "Anweisungen"),
+        ("Neuer Bot", "bot_new".to_string(), "Anweisungen"),
         ("Chats übernehmen", "import_chats".to_string(), "Exportdatei wählen …"),
     ] {
         show(&mut h, &tx, &what);

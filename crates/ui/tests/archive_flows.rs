@@ -16,8 +16,10 @@ type Harness = egui_kittest::Harness<'static, AisCraftApp>;
 
 fn harness(engine: &Engine) -> Harness {
     let e = engine.clone();
+    // 900 px high: the sidebar's sections (projects, bots #199, documents, schedules) and the
+    // selection bar leave the chats of these tests in view; the layout gate checks 800 px.
     let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1280.0, 800.0))
+        .with_size(egui::vec2(1280.0, 900.0))
         .allow_missing_glyphs()
         .build_eframe(move |cc| common::app(cc, &e, None, OmarchyTheme::none()));
     h.run_steps(4);

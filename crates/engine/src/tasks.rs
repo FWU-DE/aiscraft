@@ -314,7 +314,7 @@ pub fn task_card(state: &State, m: &Message) -> Option<TaskCard> {
 /// Text from a task's chat for the chat it came from (#55): the task chat's placeholders are its
 /// own (`[S1]` there may be another pupil than `[S1]` here), so they become names first and are
 /// protected again with the origin chat's mapping when protection is on there.
-fn into_origin(c: &Ctx, task: &str, origin: &str, text: &str) -> String {
+pub(crate) fn into_origin(c: &Ctx, task: &str, origin: &str, text: &str) -> String {
     let named = crate::privacy::reveal(c, task, text);
     let Some(conv) = c.state().conversation(origin).cloned() else { return named };
     match crate::privacy::Guard::for_conversation(c, &conv) {
