@@ -1577,10 +1577,17 @@ fn skill_history_keeps_versions_and_restore_is_a_new_version() {
         m.tool_calls.push(aiscraft_core::ToolCall { id: format!("t{i}"), name: "document_create".into(), arguments: json!({}), outcome: Some("ok".into()) });
     }
     engine.ctx().store(|st| st.save_message(&m)).unwrap();
+    // The person's own skill stays as they wrote it (#193): the model does not change it.
+    assert_eq!(engine.block_on(crate::skills::learn_from(engine.ctx(), &conv)).unwrap(), None);
+    assert_eq!(history(&engine).len(), 1);
+    // A skill the model learned (as if from an earlier chat) it updates.
+    let mut all = crate::skills::load(engine.ctx());
+    all.iter_mut().find(|s| s.id == id).unwrap().origin = "learned".into();
+    crate::skills::save(engine.ctx(), all).unwrap();
     assert_eq!(engine.block_on(crate::skills::learn_from(engine.ctx(), &conv)).unwrap().as_deref(), Some(id.as_str()));
     let h = history(&engine);
     assert_eq!(h.len(), 2);
-    assert_eq!((h[0]["steps"].as_str(), h[0]["source"].as_str()), (Some("1. Anlass\n2. Entwurf"), Some("person")));
+    assert_eq!((h[0]["steps"].as_str(), h[0]["source"].as_str()), (Some("1. Anlass\n2. Entwurf"), Some("learned")));
     let current = || engine.state().skills.iter().find(|s| s.id == id).cloned().unwrap();
     assert_eq!((current().steps.as_str(), current().origin.as_str()), ("1. Anlass klären\n2. Entwurf als Dokument", "model"));
 
@@ -1614,6 +1621,74 @@ fn skill_history_keeps_versions_and_restore_is_a_new_version() {
     engine.call("skill.delete", json!({"id": id})).unwrap();
     assert!(engine.ctx().store(|st| st.skill_versions(&id)).unwrap().is_empty());
     assert!(engine.call("skill.history", json!({"id": id})).is_err());
+}
+
+/// #193 (as in Nod v0.10.12): beyond 40 skills in use, the learned one used least recently goes
+/// aside („Zurückgelegt“) with its history instead of being deleted, is no longer recalled, and
+/// `skill.bring_back` puts it in use again; the person's own skills never go aside. A pasted skill
+/// is read by `skill.parse` without saving anything.
+#[test]
+fn skills_beyond_the_limit_go_aside_and_come_back() {
+    let (engine, seen) = engine_with_recording("ok");
+    let c = engine.ctx();
+    let now = crate::now_ms();
+    // 40 learned skills, the first used longest ago; it has an earlier version.
+    let mut all = Vec::new();
+    for i in 0..crate::skills::MAX_SKILLS {
+        all.push(crate::Skill {
+            id: format!("l{i}"),
+            title: format!("Vorgehen {i}"),
+            when: if i == 0 { "Elternabend vorbereiten".into() } else { format!("Thema{i}") },
+            steps: "1. Schritt".into(),
+            source_conversation: Some("c".into()),
+            created_at: now,
+            updated_at: now - 1_000_000 + i as i64,
+            uses: 5,
+            origin: "learned".into(),
+            shelved: false,
+            used_at: 0,
+        });
+    }
+    crate::skills::save(c, all).unwrap();
+    c.store(|st| st.add_skill_version("l0", 1, "learned", r#"{"title":"Vorgehen 0","when":"","steps":"alt"}"#, crate::skills::MAX_VERSIONS)).unwrap();
+    // The person writes one more: the learned one used least recently goes aside, not away.
+    let own = engine.call("skill.create", json!({"title": "Zeugnis schreiben", "when": "Zeugnisse", "steps": "1. Noten"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let skill = |id: &str| engine.state().skills.iter().find(|s| s.id == id).cloned();
+    assert!(skill("l0").unwrap().shelved, "put aside");
+    assert!(!skill(&own).unwrap().shelved);
+    assert_eq!(engine.state().skills.iter().filter(|s| !s.shelved).count(), crate::skills::MAX_SKILLS);
+    assert_eq!(c.store(|st| st.skill_versions("l0")).unwrap().len(), 1, "its history stays");
+    // Put aside, it does not go along with a request.
+    engine.call("chat.send", json!({"text": "Hilf mir den Elternabend vorbereiten"})).unwrap();
+    assert!(!seen.lock().unwrap().last().unwrap().contains("Vorgehen 0"));
+    // Brought back, it does; another learned one goes aside in its place, never the own one.
+    engine.call("skill.bring_back", json!({"id": "l0"})).unwrap();
+    assert!(!skill("l0").unwrap().shelved);
+    assert!(skill("l1").unwrap().shelved);
+    engine.call("chat.send", json!({"text": "Hilf mir den Elternabend vorbereiten"})).unwrap();
+    assert!(seen.lock().unwrap().last().unwrap().contains("Vorgehen 0"));
+    // Many own skills: none of them goes aside, the learned ones do.
+    for i in 0..crate::skills::MAX_SKILLS {
+        engine.call("skill.create", json!({"title": format!("Eigenes {i}"), "steps": "1."})).unwrap();
+    }
+    assert!(engine.state().skills.iter().filter(|s| s.own()).all(|s| !s.shelved));
+    assert!(engine.state().skills.iter().filter(|s| !s.own()).all(|s| s.shelved));
+    assert!(engine.call("skill.bring_back", json!({"id": "gibt-es-nicht"})).is_err());
+
+    // Pasting: a SKILL.md written for another assistant is read, nothing is saved yet.
+    let before = engine.state().skills.len();
+    let v = engine
+        .call("skill.parse", json!({"text": "---\nname: elternbrief\ndescription: Wenn ein Elternbrief gebraucht wird\n---\n1. Anlass klären\n2. Entwurf"}))
+        .unwrap();
+    assert_eq!(
+        (v["title"].as_str(), v["when"].as_str(), v["steps"].as_str()),
+        (Some("elternbrief"), Some("Wenn ein Elternbrief gebraucht wird"), Some("1. Anlass klären\n2. Entwurf"))
+    );
+    assert_eq!(engine.state().skills.len(), before);
+    assert!(engine.call("skill.parse", json!({"text": "nur eine Zeile"})).is_err());
 }
 
 #[test]
