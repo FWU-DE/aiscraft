@@ -19,6 +19,7 @@ mod citations;
 mod computer;
 mod conversation;
 mod dialogs;
+mod documents_view;
 mod downloads;
 mod explore;
 mod extensions;

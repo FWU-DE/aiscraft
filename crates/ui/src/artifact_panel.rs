@@ -230,7 +230,7 @@ impl AisCraftApp {
     }
 
     /// The versions menu: each saved version, a click restores it. Returns how many there are.
-    fn version_entries(&mut self, ui: &mut Ui, meta: &aiscraft_core::Artifact) {
+    pub(crate) fn version_entries(&mut self, ui: &mut Ui, meta: &aiscraft_core::Artifact) {
         ui.set_min_width(240.0);
         match self.engine.call("artifact.versions", json!({"id": meta.id})) {
             Ok(v) => {

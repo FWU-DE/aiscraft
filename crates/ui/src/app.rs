@@ -114,6 +114,8 @@ pub struct AisCraftApp {
     pub(crate) explore: Option<crate::explore::ExploreView>,
     /// The archive or trash page, when open (replaces the chat column, #77).
     pub(crate) archive: Option<crate::archive_view::ArchiveView>,
+    /// „Dokumente“ (#200), when open (replaces the chat column).
+    pub(crate) documents: Option<crate::documents_view::DocumentsView>,
     /// Chats picked in the sidebar with Strg or Umschalt (#77), in the order picked.
     pub(crate) selected_chats: Vec<String>,
     /// Where a range picked with Umschalt starts.
@@ -321,6 +323,7 @@ impl AisCraftApp {
             personas_requested: Default::default(),
             explore: None,
             archive: None,
+            documents: None,
             selected_chats: Vec::new(),
             select_anchor: None,
             pictures_requested: Default::default(),
@@ -454,7 +457,7 @@ impl AisCraftApp {
         if modal_open {
             return;
         }
-        if self.archive_keys(ctx) || self.explore_keys(ctx) {
+        if self.archive_keys(ctx) || self.documents_keys(ctx) || self.explore_keys(ctx) {
             return;
         }
         if pressed(sc(Modifiers::COMMAND, Key::N)) {
@@ -545,6 +548,7 @@ impl AisCraftApp {
     pub(crate) fn new_chat(&mut self) {
         self.explore = None;
         self.archive = None;
+        self.documents = None;
         self.run("chat.new", json!({}));
         self.composer.clear();
         self.pending_files.clear();
@@ -558,6 +562,7 @@ impl AisCraftApp {
     pub(crate) fn close_chat(&mut self) {
         self.explore = None;
         self.archive = None;
+        self.documents = None;
         self.run("chat.close", json!({}));
         self.composer.clear();
         self.editing = None;
@@ -802,6 +807,10 @@ impl AisCraftApp {
                             self.open_archive(what == "trash");
                             true
                         }
+                        "documents" => {
+                            self.open_documents();
+                            true
+                        }
                         // "persona:<kind>:<id>": the page with one entry's details.
                         w if w.starts_with("persona:") => {
                             let mut parts = w.splitn(3, ':').skip(1);
@@ -871,6 +880,7 @@ impl eframe::App for AisCraftApp {
             self.focus_composer = true;
             self.explore = None;
             self.archive = None;
+            self.documents = None;
         }
         self.control_requests(&ctx);
         self.background_frame(&ctx);
@@ -953,6 +963,8 @@ impl eframe::App for AisCraftApp {
                 }
                 if self.archive.is_some() {
                     self.archive_page(ui);
+                } else if self.documents.is_some() {
+                    self.documents_page(ui);
                 } else if self.explore.is_some() {
                     self.explore_page(ui);
                 } else {

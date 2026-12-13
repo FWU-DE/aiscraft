@@ -154,6 +154,7 @@ fn chip(ui: &mut Ui, t: &Tokens, selected: bool, text: impl Into<String>, count:
 impl AisCraftApp {
     pub(crate) fn open_explore(&mut self) {
         self.archive = None;
+        self.documents = None;
         if self.explore.is_none() {
             self.explore = Some(ExploreView::new(&self.state.explore.query));
         }

@@ -340,6 +340,75 @@ pub(crate) async fn export_paths_cmd(c: Ctx, p: Value) -> Result<Value> {
     Ok(Value::Array(export_paths(a.kind)))
 }
 
+/// Longest search text `artifact.list` takes; more is cut off.
+const LIST_QUERY_MAX: usize = 200;
+
+/// „Dokumente“ (#200): everything AIS.ChatCraft made, in one list. `query` keeps the entries
+/// whose title holds every word (any case), `kind` one kind, `project` one project; `sort` is
+/// `updated` (newest change first, the default), `created` (newest first) or `title` (A–Z).
+/// Each entry carries its version count and the files it can be saved as (the same as
+/// `artifact.export_paths`, so the page offers only formats the export really makes); `counts`
+/// holds, per kind, how many entries match the search, for the filter's labels.
+pub(crate) async fn list(c: Ctx, p: Value) -> Result<Value> {
+    let query: String = opt_str(&p, "query").unwrap_or_default().chars().take(LIST_QUERY_MAX).collect::<String>().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let kind = match opt_str(&p, "kind").filter(|k| !k.is_empty() && k != "all") {
+        Some(k) => Some(
+            ArtifactKind::parse(&k)
+                .ok_or_else(|| Error::invalid(format!("Unbekannte Art „{}“ (document, board, app, worksheet, h5p)", k.chars().take(40).collect::<String>())))?,
+        ),
+        None => None,
+    };
+    let sort = opt_str(&p, "sort").unwrap_or_else(|| "updated".into());
+    if !matches!(sort.as_str(), "updated" | "created" | "title") {
+        return Err(Error::invalid("Sortierung: updated, created oder title"));
+    }
+    let project = opt_str(&p, "project").filter(|s| !s.is_empty());
+    let versions = c.store(|st| st.artifact_version_counts())?;
+    let mut found: Vec<Artifact> = c
+        .state()
+        .artifacts
+        .iter()
+        .filter(|a| project.as_ref().is_none_or(|p| a.project_id.as_ref() == Some(p)))
+        .filter(|a| {
+            let title = a.title.to_lowercase();
+            words.iter().all(|w| title.contains(w))
+        })
+        .cloned()
+        .collect();
+    let mut counts = serde_json::Map::new();
+    counts.insert("all".into(), json!(found.len()));
+    for k in [ArtifactKind::Document, ArtifactKind::Worksheet, ArtifactKind::Board, ArtifactKind::App, ArtifactKind::H5p] {
+        counts.insert(k.as_str().into(), json!(found.iter().filter(|a| a.kind == k).count()));
+    }
+    if let Some(k) = kind {
+        found.retain(|a| a.kind == k);
+    }
+    match sort.as_str() {
+        "created" => found.sort_by_key(|a| std::cmp::Reverse(a.created_at)),
+        "title" => found.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(b.updated_at.cmp(&a.updated_at))),
+        _ => found.sort_by_key(|a| std::cmp::Reverse(a.updated_at)),
+    }
+    let items: Vec<Value> = found
+        .into_iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "kind": a.kind.as_str(),
+                "kind_label": a.kind.label(),
+                "title": a.title,
+                "conversation_id": a.conversation_id,
+                "project_id": a.project_id,
+                "created_at": a.created_at,
+                "updated_at": a.updated_at,
+                "versions": versions.get(&a.id).copied().unwrap_or(0),
+                "formats": export_paths(a.kind),
+            })
+        })
+        .collect();
+    Ok(json!({"items": items, "counts": counts}))
+}
+
 pub(crate) async fn export(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let a = get_artifact(&c, &id)?;

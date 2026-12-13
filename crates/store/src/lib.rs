@@ -997,6 +997,13 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
 
+    /// How many versions each artifact keeps, in one query (the „Dokumente“ page, #200).
+    pub fn artifact_version_counts(&self) -> Result<std::collections::HashMap<String, i64>> {
+        let mut st = self.db.prepare("SELECT artifact_id, COUNT(*) FROM artifact_versions GROUP BY artifact_id").map_err(db_err)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
     pub fn artifact_version_state(&self, id: &str, version: i64) -> Result<Option<Vec<u8>>> {
         self.db
             .query_row("SELECT state FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2", params![id, version], |r| r.get(0))
