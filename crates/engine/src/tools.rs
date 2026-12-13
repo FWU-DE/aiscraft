@@ -220,12 +220,16 @@ async fn run_builtin(c: &Ctx, conv: &str, call: &ToolCall) -> Option<Result<Stri
             }
             crate::schedules::create(c.clone(), p).await.map(|v| {
                 let when = v.get("next_run").and_then(Value::as_i64).map(chrono_fmt).unwrap_or_else(|| "–".into());
+                // A short message, in plain words (#197, as Nod v0.10.11): what, when, next run.
+                let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                let rule = c.state().schedules.iter().find(|s| s.id == id).map(crate::schedule_text::when_text).unwrap_or_default();
+                let title = a.get("title").and_then(Value::as_str).unwrap_or("");
                 c.notice_with(
                     NoticeLevel::Info,
-                    format!("Geplant: {} ({when})", a.get("title").and_then(Value::as_str).unwrap_or("")),
+                    format!("Geplant: {title}, {rule}"),
                     Some(crate::NoticeAction { label: "Rückgängig".into(), command: "schedule.delete".into(), params: json!({"id": v.get("id")}) }),
                 );
-                format!("Geplant für {when}.")
+                format!("Geplant für {when} ({rule}).")
             })
         }
         _ => return None,
@@ -1004,6 +1008,8 @@ async fn ask(
     window: Option<String>,
 ) -> Option<(String, Option<crate::approval_edit::Edited>)> {
     let id = new_id();
+    // A schedule the model plans reads in plain words (#197): when, what it costs, what it may do.
+    let is_schedule = conn.id == APP_ID && tool.llm_name == "schedule_create";
     let (tx, rx) = tokio::sync::oneshot::channel();
     c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Waiter { tx, schema: tool.input_schema.clone() });
     let approval = Approval {
@@ -1014,7 +1020,12 @@ async fn ask(
         arguments: args.clone(),
         destructive: tool.destructive,
         trust,
-        highlights: crate::highlights::highlights(&crate::privacy::reveal_value(c, conv, args), &tool.input_schema),
+        highlights: if is_schedule {
+            crate::schedule_text::approval_highlights(c, &crate::privacy::reveal_value(c, conv, args))
+        } else {
+            crate::highlights::highlights(&crate::privacy::reveal_value(c, conv, args), &tool.input_schema)
+        },
+        info: is_schedule.then(|| crate::schedule_text::APPROVAL_SCOPE.to_string()),
         note,
         window,
         editable: crate::approval_edit::editable(&conn.id, args, &tool.input_schema),

@@ -615,6 +615,10 @@ impl AisCraftApp {
                     ui.add(egui::TextEdit::singleline(when).desired_width(320.0));
                     ui.end_row();
                 });
+                // The rule in plain words while it is typed (#197).
+                if *recurring {
+                    ui.label(RichText::new(format!("= {}", aiscraft_engine::schedule_rule_text(when))).small().color(t.text));
+                }
                 ui.label(small_muted(
                     &t,
                     if *recurring {
@@ -1264,8 +1268,6 @@ impl AisCraftApp {
                         ui.horizontal(|ui| {
                             status_dot(ui, if sch.enabled { t.success } else { t.muted });
                             ui.label(RichText::new(&sch.title).strong());
-                            let rule = sch.cron.clone().map(|c| format!("cron {c}")).unwrap_or_else(|| "einmalig".into());
-                            ui.label(small_muted(&t, if sch.watch { format!("{rule} · beobachtet") } else { rule }));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("Löschen").clicked() {
                                     self.run("schedule.delete", json!({"id": sch.id}));
@@ -1279,10 +1281,18 @@ impl AisCraftApp {
                                 }
                             });
                         });
+                        // When, in plain words (#197), on its own line; the rule itself on hover.
+                        let rule = aiscraft_engine::schedule_when_text(&sch);
+                        let shown = ui.add(egui::Label::new(RichText::new(if sch.watch { format!("{rule} · beobachtet") } else { rule }).small().color(t.text)).wrap());
+                        if let Some(c) = &sch.cron {
+                            shown.on_hover_text(format!("cron {c}"));
+                        }
                         ui.label(small_muted(&t, sch.prompt.chars().take(160).collect::<String>()));
                         self.schedule_model_menu(ui, &sch);
                         let next = aiscraft_engine::schedule_next_run(&sch, now).map(fmt_time).unwrap_or_else(|| "–".into());
                         ui.label(small_muted(&t, format!("Nächster Lauf: {next}{}", sch.last_run.map(|l| format!(" · zuletzt {}", fmt_time(l))).unwrap_or_default())));
+                        // What a run costs, next to the month (#197).
+                        ui.add(egui::Label::new(small_muted(&t, aiscraft_engine::schedule_cost(&self.state, &sch, now).text())).wrap());
                         // #194: why the last run did not happen or failed.
                         if let Some(issue) = &sch.issue {
                             ui.add(egui::Label::new(RichText::new(&issue.text).small().color(t.danger)).wrap());

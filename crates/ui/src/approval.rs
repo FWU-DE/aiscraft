@@ -133,6 +133,9 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
             ui.label(RichText::new("Darf ich das ausführen?").strong());
             let job = sentence(ui, t, a);
             ui.add(egui::Label::new(job).wrap());
+            if let Some(i) = &a.info {
+                ui.add(egui::Label::new(small_muted(t, i.as_str())).wrap());
+            }
             if let Some(n) = &a.note {
                 ui.label(RichText::new(n).color(t.warning).small());
             }
@@ -226,6 +229,7 @@ mod tests {
             arguments: args,
             destructive: false,
             trust: None,
+            info: None,
             note: None,
             window: None,
             editable: Vec::new(),
@@ -267,6 +271,28 @@ mod tests {
         h.run();
         drop(h);
         assert_eq!(answer.into_inner(), Some(super::Answer::Allow(None)));
+    }
+
+    /// #197: a schedule's card reads in plain words and says what the yes allows.
+    #[test]
+    fn schedule_card_reads_in_plain_words() {
+        let mut a = approval(json!({"title": "Wochenüberblick", "prompt": "x", "cron": "0 7 * * 1-5"}));
+        a.label = "AIS.ChatCraft · Zeitplan anlegen".into();
+        a.highlights =
+            vec![Highlight { label: "Titel".into(), value: "Wochenüberblick".into() }, Highlight { label: "Wann".into(), value: "Werktags um 7:00".into() }];
+        a.info = Some("Der Zeitplan darf lesen und Entwürfe schreiben.".into());
+        let t = crate::theme::Tokens::modern_light();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(700.0, 400.0)).build_ui(|ui| {
+            if ui.ctx().cumulative_pass_nr() == 0 {
+                crate::theme::install_fonts(ui.ctx());
+                return;
+            }
+            let _ = super::card(ui, &t, &a);
+        });
+        h.run();
+        let _ = h.get_by_label_contains("Zeitplan anlegen: Titel Wochenüberblick, Wann Werktags um 7:00");
+        let _ = h.get_by_label("Der Zeitplan darf lesen und Entwürfe schreiben.");
+        assert!(h.query_by_label_contains("0 7 * * 1-5").is_none(), "the rule stays folded");
     }
 
     /// #145: „Werte ändern“ opens a field per value; „Mit Änderungen erlauben“ answers with
