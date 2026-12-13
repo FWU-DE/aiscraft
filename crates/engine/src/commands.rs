@@ -730,6 +730,15 @@ static COMMANDS: &[CommandSpec] = &[
         |c, p| Box::pin(crate::tools::answer(c, p))
     ),
     cmd!(
+        "tool.editing",
+        "Werte einer Freigabe werden geändert",
+        "Konnektoren",
+        None,
+        "id: string, editing: bool (true, solange „Werte ändern“ offen ist; so lange läuft die Wartezeit der Freigabe nicht ab)",
+        false,
+        |c, p| Box::pin(crate::tools::editing(c, p))
+    ),
+    cmd!(
         "trust.rule_add",
         "Eigene Regel für die Vertrauensprüfung",
         "Konnektoren",
@@ -1957,6 +1966,7 @@ mod external_tests {
             "connector.add",
             "connector.toggle",
             "tool.answer",
+            "tool.editing",
             "trust.rule_add",
             "vault.add",
             "vault.code",

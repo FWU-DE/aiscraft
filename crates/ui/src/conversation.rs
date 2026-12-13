@@ -1340,7 +1340,7 @@ impl AisCraftApp {
         let Some(conv) = self.state.current.clone() else { return };
         for a in self.state.approvals.iter().filter(|a| a.conversation_id == conv).cloned().collect::<Vec<_>>() {
             if let Some(answer) = crate::approval::card(ui, &t, &a) {
-                self.run("tool.answer", answer.params(&a.id));
+                self.run(answer.command(), answer.params(&a.id));
             }
             ui.add_space(8.0);
         }

@@ -358,6 +358,30 @@ fn one_approval_one_result() {
     }
 }
 
+/// #169: while the owner changes the values on a card, `tool.editing` says so; an unknown or
+/// answered question is refused, and the card still answers as before.
+#[test]
+fn editing_a_card_is_announced_and_needs_an_open_question() {
+    let Some((engine, _, notify, _)) = setup(|_| text("x")) else { return };
+    engine.call("settings.set", json!({"key": "trust_check", "value": false})).unwrap();
+    assert!(engine.call("tool.editing", json!({"id": "gibt-es-nicht", "editing": true})).is_err());
+    let call = aiscraft_core::ToolCall { id: "c".into(), name: notify, arguments: json!({"an": "kollegium@schule.de"}), outcome: None };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let e2 = engine.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(e2.block_on(crate::tools::run(e2.ctx(), "conv", &call, &crate::trust::Evidence::default(), true)));
+    });
+    assert!(engine.wait_for(Duration::from_secs(30), |s| !s.approvals.is_empty()));
+    let id = engine.state().approvals[0].id.clone();
+    assert!(engine.call("tool.editing", json!({"id": id})).is_err(), "editing yes/no is required");
+    assert_eq!(engine.call("tool.editing", json!({"id": id, "editing": true})).unwrap(), json!({"editing": true}));
+    assert_eq!(engine.call("tool.editing", json!({"id": id, "editing": false})).unwrap(), json!({"editing": false}));
+    engine.call("tool.editing", json!({"id": id, "editing": true})).unwrap();
+    engine.call("tool.answer", json!({"id": id, "allow": false})).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap().2, "denied", "a resting card still takes the answer");
+    assert!(engine.call("tool.editing", json!({"id": id, "editing": false})).is_err(), "answered: no longer open");
+}
+
 /// #24: a call cut off in the middle (the connector dies) is uncertain: the model is told not to
 /// retry, the person is told to check, and the same call later asks instead of running again.
 #[test]

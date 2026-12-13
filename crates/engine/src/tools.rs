@@ -46,6 +46,8 @@ pub(crate) struct ToolRuntime {
 struct Waiter {
     tx: tokio::sync::oneshot::Sender<Reply>,
     schema: Value,
+    /// `true` while the owner changes the values on the card: the wait rests (#169).
+    editing: tokio::sync::watch::Sender<bool>,
 }
 
 /// The owner's answer: yes or no, with a yes perhaps changed arguments (#145).
@@ -1010,7 +1012,8 @@ async fn ask(
     // A schedule the model plans reads in plain words (#197): when, what it costs, what it may do.
     let is_schedule = conn.id == APP_ID && tool.llm_name == "schedule_create";
     let (tx, rx) = tokio::sync::oneshot::channel();
-    c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Waiter { tx, schema: tool.input_schema.clone() });
+    let (editing, editing_rx) = tokio::sync::watch::channel(false);
+    c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Waiter { tx, schema: tool.input_schema.clone(), editing });
     let approval = Approval {
         id: id.clone(),
         conversation_id: conv.to_string(),
@@ -1030,10 +1033,45 @@ async fn ask(
         editable: crate::approval_edit::editable(&conn.id, args, &tool.input_schema),
     };
     c.update(|s| s.approvals.push(approval));
-    let answer = tokio::time::timeout(APPROVAL_TIMEOUT, rx).await.ok().and_then(Result::ok).unwrap_or(Reply { allow: false, edited: None });
+    let answer = wait_for_answer(rx, editing_rx, APPROVAL_TIMEOUT).await.unwrap_or(Reply { allow: false, edited: None });
     c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     c.update(|s| s.approvals.retain(|a| a.id != id));
     answer.allow.then_some((id, answer.edited))
+}
+
+/// Wait for the owner's answer for `limit`; the time does not run while the owner changes the
+/// values on the card (#169), so whoever works long on an e-mail text keeps the question.
+/// `None` when the time is up or the question went away.
+async fn wait_for_answer(mut rx: tokio::sync::oneshot::Receiver<Reply>, mut editing: tokio::sync::watch::Receiver<bool>, limit: Duration) -> Option<Reply> {
+    let mut left = limit;
+    loop {
+        let resting = *editing.borrow_and_update();
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            reply = &mut rx => return reply.ok(),
+            () = tokio::time::sleep(left), if !resting => return None,
+            changed = editing.changed() => {
+                if !resting {
+                    left = left.saturating_sub(started.elapsed());
+                }
+                if changed.is_err() {
+                    // The card is gone (answered or stopped): the reply is on its way, if any.
+                    return tokio::time::timeout(left, rx).await.ok().and_then(Result::ok);
+                }
+            }
+        }
+    }
+}
+
+/// `tool.editing`: the owner opened („Werte ändern“) or closed the fields of a card; while
+/// they are open, the question does not run out (#169).
+pub(crate) async fn editing(c: Ctx, p: Value) -> Result<Value> {
+    let id = req_str(&p, "id")?;
+    let on = p.get("editing").and_then(Value::as_bool).ok_or_else(|| Error::invalid("editing (ja/nein) fehlt"))?;
+    let w = c.0.tools.waiters.lock().unwrap_or_else(PoisonError::into_inner);
+    let waiter = w.get(&id).ok_or_else(|| Error::not_found("Diese Frage ist nicht mehr offen"))?;
+    waiter.editing.send_replace(on);
+    Ok(json!({"editing": on}))
 }
 
 /// After a restart, actions that were still running may have run: they become uncertain, the
@@ -1617,6 +1655,53 @@ pub(crate) async fn insert(c: Ctx, p: Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+
+    /// #169: the time runs out only while nobody edits; editing stops the clock and closing
+    /// the fields starts it again with what was left.
+    #[test]
+    fn the_wait_rests_while_the_values_are_edited() {
+        use std::time::Duration;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let limit = Duration::from_millis(300);
+            // Nobody answers, nobody edits: the time runs out.
+            let (_tx, rx) = tokio::sync::oneshot::channel::<super::Reply>();
+            let (_e, erx) = tokio::sync::watch::channel(false);
+            let t0 = tokio::time::Instant::now();
+            assert!(super::wait_for_answer(rx, erx, limit).await.is_none());
+            assert!(t0.elapsed() >= limit);
+            // Editing for longer than the limit, then the answer comes: it counts.
+            let (tx, rx) = tokio::sync::oneshot::channel::<super::Reply>();
+            let (e, erx) = tokio::sync::watch::channel(false);
+            let waiting = tokio::spawn(super::wait_for_answer(rx, erx, limit));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            e.send_replace(true);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert!(!waiting.is_finished(), "no timeout while the fields are open");
+            let _ = tx.send(super::Reply { allow: true, edited: None });
+            assert!(waiting.await.unwrap().is_some_and(|r| r.allow));
+            // Closing the fields again: only the rest of the time is left, not the whole.
+            let (_tx, rx) = tokio::sync::oneshot::channel::<super::Reply>();
+            let (e, erx) = tokio::sync::watch::channel(false);
+            let waiting = tokio::spawn(super::wait_for_answer(rx, erx, limit));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            e.send_replace(true);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let reopened = tokio::time::Instant::now();
+            e.send_replace(false);
+            assert!(waiting.await.unwrap().is_none());
+            let rest = reopened.elapsed();
+            assert!(rest < Duration::from_millis(250), "the rest of the time, not all of it: {rest:?}");
+            // The card goes (stopped) while resting: the wait ends with no.
+            let (tx, rx) = tokio::sync::oneshot::channel::<super::Reply>();
+            let (e, erx) = tokio::sync::watch::channel(true);
+            let waiting = tokio::spawn(super::wait_for_answer(rx, erx, limit));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = tx.send(super::Reply { allow: false, edited: None });
+            drop(e);
+            assert!(waiting.await.unwrap().is_some_and(|r| !r.allow));
+        });
+    }
     use super::*;
 
     #[test]

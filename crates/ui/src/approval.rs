@@ -30,15 +30,27 @@ pub(crate) enum Answer {
     /// Yes; with the changed values when the owner edited them (#145).
     Allow(Option<serde_json::Map<String, Value>>),
     Deny,
+    /// Not an answer yet: the owner opened (`true`) or closed the fields, and the wait rests
+    /// meanwhile (#169).
+    Editing(bool),
 }
 
 impl Answer {
-    /// The params of `tool.answer`.
+    /// The command to run: `tool.answer`, or `tool.editing` while the values are changed.
+    pub(crate) fn command(&self) -> &'static str {
+        match self {
+            Answer::Editing(_) => "tool.editing",
+            _ => "tool.answer",
+        }
+    }
+
+    /// The params of [`Answer::command`].
     pub(crate) fn params(&self, id: &str) -> Value {
         match self {
             Answer::Allow(Some(edits)) => json!({"id": id, "allow": true, "edits": edits}),
             Answer::Allow(None) => json!({"id": id, "allow": true}),
             Answer::Deny => json!({"id": id, "allow": false}),
+            Answer::Editing(on) => json!({"id": id, "editing": on}),
         }
     }
 }
@@ -159,7 +171,7 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
             }
             if let Some(d) = drafts.as_mut() {
                 ui.add_space(4.0);
-                ui.label(small_muted(t, "Ändere die Werte; erlaubt wird genau deine Fassung."));
+                ui.label(small_muted(t, "Ändere die Werte; erlaubt wird genau deine Fassung. Solange du änderst, verfällt die Frage nicht."));
                 edit_fields(ui, t, a, d);
             }
             egui::CollapsingHeader::new(small_muted(t, "Alle Angaben")).id_salt(("approval-args", &a.id)).default_open(a.highlights.is_empty()).show(
@@ -181,6 +193,7 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
                     }
                     if ui.button("Änderungen verwerfen").clicked() {
                         discard = true;
+                        answer = Some(Answer::Editing(false));
                     }
                 } else {
                     if accent_button(ui, t, "Einmal erlauben").clicked() {
@@ -191,6 +204,7 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
                     }
                     if !a.editable.is_empty() && ui.button("Werte ändern").clicked() {
                         start = true;
+                        answer = Some(Answer::Editing(true));
                     }
                 }
                 ui.label(small_muted(t, "Gilt nur für genau diese Angaben."));
@@ -323,6 +337,9 @@ mod tests {
         h.get_by_label("Werte ändern").click();
         h.run();
         assert_eq!(h.query_all(By::new().role(Role::TextInput)).count(), 3, "a field for each text and number");
+        // #169: opening the fields tells the engine, so the question does not run out meanwhile.
+        assert_eq!(answer.borrow().clone(), Some(super::Answer::Editing(true)));
+        let _ = h.get_by_label_contains("Solange du änderst, verfällt die Frage nicht.");
         // Replace the subject, the number; tick „Dringend“.
         let field = |label: &'static str| By::new().role(Role::TextInput).label(label);
         let replace = |h: &mut egui_kittest::Harness<'_>, label: &'static str, text: &str| {
@@ -336,10 +353,11 @@ mod tests {
         replace(&mut h, "Anzahl", "5");
         h.get_by_label("Dringend").click();
         h.run();
-        // Discarding goes back to the card as it was.
+        // Discarding goes back to the card as it was, and the time runs again.
         h.get_by_label("Änderungen verwerfen").click();
         h.run();
         assert!(h.query_all(By::new().role(Role::TextInput)).next().is_none());
+        assert_eq!(answer.borrow().clone(), Some(super::Answer::Editing(false)));
         h.get_by_label("Werte ändern").click();
         h.run();
         replace(&mut h, "Betreff", "Konferenz verschoben");
@@ -354,6 +372,9 @@ mod tests {
         assert_eq!(serde_json::Value::Object(edits.clone()), json!({"betreff": "Konferenz verschoben", "anzahl": 5, "dringend": true}), "only what changed");
         assert_eq!(got.params("a1")["edits"]["anzahl"], 5);
         assert_eq!(super::Answer::Deny.params("a1"), json!({"id": "a1", "allow": false}));
+        assert_eq!((got.command(), super::Answer::Deny.command()), ("tool.answer", "tool.answer"));
+        let editing = super::Answer::Editing(true);
+        assert_eq!((editing.command(), editing.params("a1")), ("tool.editing", json!({"id": "a1", "editing": true})));
     }
 
     /// Without values worth highlighting, the arguments are open from the start.
