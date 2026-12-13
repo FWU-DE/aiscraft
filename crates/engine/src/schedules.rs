@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use aiscraft_core::{Conversation, Error, Result};
+use aiscraft_core::{Conversation, Error, ErrorKind, Result, Role};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,20 @@ pub struct Schedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_result: Option<String>,
     pub created_at: i64,
+    /// Why the last run did not happen or failed (#194), in one sentence; gone after a run
+    /// that went well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<RunIssue>,
+    /// The latest missed run time already reported, so a missed run is told once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_until: Option<i64>,
+}
+
+/// A run that did not happen or failed (#194), as Nod says it: what and why, in one sentence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunIssue {
+    pub at: i64,
+    pub text: String,
 }
 
 fn yes() -> bool {
@@ -205,13 +219,26 @@ pub fn next_run(s: &Schedule, now: i64) -> Option<i64> {
 
 // ---- running --------------------------------------------------------------------------------
 
+/// The clock ticks every 20 s. A longer gap between two ticks means the computer slept.
+const TICK_MS: i64 = 20_000;
+/// A gap this long between two ticks: the computer slept (or the app hung).
+pub(crate) const WAKE_GAP_MS: i64 = 90_000;
+/// After waking, the computer must stay awake this long before a due run starts (#194, as Nod
+/// v0.10.7): a computer that wakes for a moment does not start a run and drop it again.
+pub(crate) const SETTLE_MS: i64 = 120_000;
+/// Missed run times are looked for this far back.
+const LOOK_BACK_MS: i64 = 400 * 24 * 60 * 60 * 1000;
+/// At most this many missed run times are counted; more read as „viele“.
+const MAX_COUNT: usize = 100;
+
 /// Start the clock: every 20 s, run what is due.
 pub(crate) fn start(c: &Ctx) {
     let ctx = c.clone();
     c.spawn(async move {
         let mut ticks: u32 = 0;
+        let mut clock = Clock::default();
         loop {
-            tokio::time::sleep(Duration::from_secs(20)).await;
+            tokio::time::sleep(Duration::from_millis(TICK_MS as u64)).await;
             ticks = ticks.wrapping_add(1);
             // Hourly: tidy up the notes (duplicates are archived, never deleted).
             if ticks.is_multiple_of(180) {
@@ -228,22 +255,262 @@ pub(crate) fn start(c: &Ctx) {
             if ticks % 180 == 90 {
                 let _ = crate::proactive::check(&ctx, false).await;
             }
-            let now = now_ms();
-            for s in load(&ctx).into_iter().filter(|s| s.enabled) {
-                if due(&s, now) {
-                    let ctx2 = ctx.clone();
-                    ctx.spawn(async move {
-                        let _ = run(&ctx2, s).await;
-                    });
-                }
-            }
+            tick(&ctx, &mut clock, now_ms());
         }
     });
 }
 
+/// Why a run time passed without a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Missed {
+    /// Found when AIS.ChatCraft started: it was not running, or the computer slept.
+    NotRunning,
+    /// Found when the computer woke up.
+    Slept,
+}
+
+/// What one tick decided: which schedules start now and which run times were missed.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Plan {
+    pub run: Vec<String>,
+    /// Schedule id, the latest missed run time, how many were missed, why.
+    pub missed: Vec<(String, i64, usize, Missed)>,
+}
+
+/// The schedule clock's memory between ticks (#194).
+#[derive(Debug, Default)]
+pub(crate) struct Clock {
+    last_tick: Option<i64>,
+    /// Woke up at this time and not settled yet.
+    woke_at: Option<i64>,
+    /// Runs that came due while settling: schedule id and run time.
+    held: Vec<(String, i64)>,
+}
+
+impl Clock {
+    /// Decide what happens at `now`, in time zone `tz`. Pure, so tests can pass any time.
+    pub(crate) fn plan<Tz: TimeZone>(&mut self, tz: &Tz, all: &[Schedule], now: i64) -> Plan {
+        let mut plan = Plan::default();
+        let active: Vec<&Schedule> = all.iter().filter(|s| s.enabled).collect();
+        let woke = match self.last_tick {
+            None => Some(Missed::NotRunning),
+            Some(last) if now.saturating_sub(last) > WAKE_GAP_MS => Some(Missed::Slept),
+            Some(_) => None,
+        };
+        self.last_tick = Some(now);
+        if let Some(why) = woke {
+            // Runs held for a computer that went back to sleep are missed too.
+            let held = std::mem::take(&mut self.held);
+            for s in &active {
+                let held_at = held.iter().filter(|(id, _)| id == &s.id).map(|(_, t)| *t).max();
+                let missed = missed_in(tz, s, now);
+                // A held run's time is among the missed ones (a cron rule); a one-off counts alone.
+                let found = missed.or(held_at.map(|h| (h, 1)));
+                if let Some((t, n)) = found {
+                    plan.missed.push((s.id.clone(), t, n, why));
+                }
+            }
+            if why == Missed::Slept {
+                self.woke_at = Some(now);
+            }
+        }
+        let settling = self.woke_at.is_some_and(|w| now.saturating_sub(w) < SETTLE_MS);
+        if settling {
+            for s in &active {
+                if due_in(tz, s, now) && !self.held.iter().any(|(id, _)| id == &s.id) {
+                    self.held.push((s.id.clone(), now));
+                }
+            }
+            return plan;
+        }
+        self.woke_at = None;
+        for (id, _) in std::mem::take(&mut self.held) {
+            if active.iter().any(|s| s.id == id) && !plan.run.contains(&id) {
+                plan.run.push(id);
+            }
+        }
+        for s in &active {
+            if due_in(tz, s, now) && !plan.run.contains(&s.id) {
+                plan.run.push(s.id.clone());
+            }
+        }
+        plan
+    }
+}
+
+/// One tick of the clock: report missed runs, start what is due.
+pub(crate) fn tick(c: &Ctx, clock: &mut Clock, now: i64) {
+    let all = load(c);
+    let plan = clock.plan(&Local, &all, now);
+    for (id, at, n, why) in plan.missed {
+        if let Some(s) = all.iter().find(|s| s.id == id) {
+            report_missed(c, s.clone(), at, n, why, now);
+        }
+    }
+    for id in plan.run {
+        if let Some(s) = all.iter().find(|s| s.id == id).cloned() {
+            let ctx = c.clone();
+            c.spawn(async move {
+                let _ = run(&ctx, s).await;
+            });
+        }
+    }
+}
+
+/// The latest run time of a cron schedule that passed without a run (older than the minute
+/// `due` still looks back), and how many there were (counted up to [`MAX_COUNT`], within
+/// [`LOOK_BACK_MS`]). Not yet reported ones only. One-off schedules are never missed: they run
+/// late. Goes back day by day from the newest, so a rule every minute costs one day.
+fn missed_in<Tz: TimeZone>(tz: &Tz, s: &Schedule, now: i64) -> Option<(i64, usize)> {
+    let rule = Cron::parse(s.cron.as_deref()?).ok()?;
+    let until = now.saturating_sub(60_000);
+    let from = s.last_run.unwrap_or(i64::MIN).max(s.created_at).max(s.missed_until.unwrap_or(i64::MIN)).max(until.saturating_sub(LOOK_BACK_MS));
+    if from >= until {
+        return None;
+    }
+    let first = tz.timestamp_millis_opt(from).single()?.date_naive();
+    let mut day = tz.timestamp_millis_opt(until).single()?.date_naive();
+    let (mut latest, mut n) = (None::<i64>, 0usize);
+    while day >= first && n < MAX_COUNT {
+        if rule.on_day(&day) {
+            for h in &rule.hours {
+                for m in &rule.minutes {
+                    if let Some(t) = local_run(tz, day, *h, *m).filter(|t| *t > from && *t <= until) {
+                        n += 1;
+                        latest = Some(latest.map_or(t, |l| l.max(t)));
+                    }
+                }
+            }
+        }
+        let Some(prev) = day.pred_opt() else { break };
+        day = prev;
+    }
+    latest.map(|t| (t, n))
+}
+
+/// The sentence for a missed run (#194).
+pub(crate) fn missed_text(at: i64, n: usize, why: Missed, now: i64) -> String {
+    let when = when_text(at, now);
+    let more = match n {
+        0 | 1 => String::new(),
+        2 => " (und ein früherer)".to_string(),
+        n if n >= MAX_COUNT => " (und viele frühere)".to_string(),
+        n => format!(" (und {} frühere)", n - 1),
+    };
+    let cause = match why {
+        Missed::Slept => "Der Rechner hat zu der Zeit geschlafen.",
+        Missed::NotRunning => "AIS.ChatCraft lief zu der Zeit nicht, oder der Rechner hat geschlafen.",
+    };
+    format!("Der Lauf {when}{more} ist ausgefallen: {cause} Verpasste Läufe werden nicht nachgeholt; „Jetzt ausführen“ startet ihn sofort.")
+}
+
+fn when_text(at: i64, now: i64) -> String {
+    let (Some(t), Some(n)) = (Local.timestamp_millis_opt(at).single(), Local.timestamp_millis_opt(now).single()) else {
+        return String::new();
+    };
+    if t.date_naive() == n.date_naive() {
+        format!("um {}", t.format("%H:%M"))
+    } else if n.date_naive().pred_opt() == Some(t.date_naive()) {
+        format!("gestern um {}", t.format("%H:%M"))
+    } else {
+        format!("am {} um {}", t.format("%d.%m."), t.format("%H:%M"))
+    }
+}
+
+/// The sentence for a run that failed, by the error's kind (#194): what happened and why.
+pub(crate) fn failure_text(e: &Error) -> String {
+    let detail: String = e.message.chars().take(300).collect();
+    match e.kind {
+        ErrorKind::Auth => {
+            "Der Lauf ist fehlgeschlagen: Die Anmeldung beim Dienst fehlt oder ist abgelaufen. Bitte neu anmelden, dann „Jetzt ausführen“.".into()
+        }
+        ErrorKind::Network => {
+            "Der Lauf ist fehlgeschlagen: Der Dienst war nicht erreichbar (keine Verbindung). „Jetzt ausführen“ versucht es noch einmal.".into()
+        }
+        ErrorKind::Busy => format!(
+            "Der Lauf ist fehlgeschlagen: Das Modell konnte gerade nicht antworten ({detail}). „Jetzt ausführen“ versucht es noch einmal, sonst ein anderes Modell wählen."
+        ),
+        ErrorKind::Cancelled => "Der Lauf wurde abgebrochen, bevor die Antwort fertig war.".into(),
+        ErrorKind::Refused => format!("Der Lauf wurde abgelehnt: {detail}"),
+        _ => format!("Der Lauf ist fehlgeschlagen: {detail}"),
+    }
+}
+
+const EMPTY_ANSWER: &str = "Der Lauf ist fehlgeschlagen: Der Dienst hat keine Antwort zurückgeschickt. „Jetzt ausführen“ versucht es noch einmal.";
+
+/// Tell a missed run in the schedule's chat and as a notice with „Jetzt ausführen“, once.
+fn report_missed(c: &Ctx, mut s: Schedule, at: i64, n: usize, why: Missed, now: i64) {
+    let text = missed_text(at, n, why, now);
+    s.missed_until = Some(at);
+    s.issue = Some(RunIssue { at, text: text.clone() });
+    if let Err(e) = update_one(c, &s) {
+        log::warn!("Zeitplan nicht gespeichert: {e}");
+        return;
+    }
+    tell(c, &mut s, &text);
+}
+
+/// Put a run's problem into the schedule's chat (an answer with an error and no text, which no
+/// backend sends along) and the notices, with „Jetzt ausführen“.
+fn tell(c: &Ctx, s: &mut Schedule, text: &str) {
+    if let Ok(conv) = conversation(c, s) {
+        let mut m = crate::chat::plain_message(&conv, Role::Assistant, "");
+        m.model = Some(crate::chat::AUTOMATIC.into());
+        m.error = Some(text.to_string());
+        if c.store(|st| st.save_message(&m)).is_ok() {
+            crate::chat::put_message(c, &conv, &m);
+        }
+    }
+    crate::inbox::notify(
+        c,
+        NoticeLevel::Warning,
+        &s.title,
+        text,
+        Some(NoticeAction { label: "Jetzt ausführen".into(), command: "schedule.run".into(), params: json!({"id": s.id}) }),
+    );
+}
+
+/// The schedule's chat, created when it has none (yet).
+fn conversation(c: &Ctx, s: &mut Schedule) -> Result<String> {
+    if let Some(id) = s.conversation_id.clone().filter(|id| c.state().conversation(id).is_some()) {
+        return Ok(id);
+    }
+    let now = now_ms();
+    let conv = Conversation {
+        id: new_id(),
+        title: format!("⏰ {}", s.title),
+        backend_id: s.backend_id.clone(),
+        model_id: s.model_id.clone(),
+        project_id: None,
+        created_at: now,
+        updated_at: now,
+        pinned: false,
+        sources: Default::default(),
+        persona: None,
+        kind: Default::default(),
+        remote_id: None,
+        temporary: false,
+        archived: false,
+        deleted_at: None,
+    };
+    c.store(|st| st.save_conversation(&conv))?;
+    let id = conv.id.clone();
+    c.update(|st| st.conversations.insert(0, conv));
+    s.conversation_id = Some(id.clone());
+    update_one(c, s)?;
+    Ok(id)
+}
+
+/// The schedule a chat belongs to, for „Jetzt ausführen“ at its errors.
+pub fn for_conversation<'a>(all: &'a [Schedule], conv: &str) -> Option<&'a Schedule> {
+    all.iter().find(|s| s.conversation_id.as_deref() == Some(conv))
+}
+
 /// Due now? A cron rule fires once per run time (within the last minute, so a time the clock
-/// skips or repeats runs once too); a one-off once at or after its time.
-pub fn due(s: &Schedule, now: i64) -> bool {
+/// skips or repeats runs once too); a one-off once at or after its time. The clock asks
+/// `due_in` through [`Clock::plan`].
+#[cfg(test)]
+fn due(s: &Schedule, now: i64) -> bool {
     due_in(&Local, s, now)
 }
 
@@ -274,35 +541,18 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
     }
     update_one(c, &s)?;
 
-    let conv_id = match s.conversation_id.clone().filter(|id| c.state().conversation(id).is_some()) {
-        Some(id) => id,
-        None => {
-            let now = now_ms();
-            let conv = Conversation {
-                id: new_id(),
-                title: format!("⏰ {}", s.title),
-                backend_id: s.backend_id.clone(),
-                model_id: s.model_id.clone(),
-                project_id: None,
-                created_at: now,
-                updated_at: now,
-                pinned: false,
-                sources: Default::default(),
-                persona: None,
-                kind: Default::default(),
-                remote_id: None,
-                temporary: false,
-                archived: false,
-                deleted_at: None,
-            };
-            c.store(|st| st.save_conversation(&conv))?;
-            let id = conv.id.clone();
-            c.update(|st| st.conversations.insert(0, conv));
-            s.conversation_id = Some(id.clone());
-            update_one(c, &s)?;
-            id
-        }
-    };
+    let conv_id = conversation(c, &mut s)?;
+    // Past the monthly limit nothing is sent (#194, as Nod): say so instead.
+    let limit = c.state().settings.monthly_token_limit;
+    if limit > 0 && crate::usage::month_total(c).unwrap_or(0) >= limit {
+        let text = format!(
+            "Der Lauf ist ausgefallen: Die Monatsgrenze von {limit} Tokens ist erreicht. Unter Einstellungen › Nutzung lässt sie sich erhöhen; dann „Jetzt ausführen“."
+        );
+        s.issue = Some(RunIssue { at: now_ms(), text: text.clone() });
+        update_one(c, &s)?;
+        tell(c, &mut s, &text);
+        return Err(Error::refused(text));
+    }
     // In the status line while it runs (#69).
     let _running = crate::tasks::Running::start(c, &conv_id, if s.watch { crate::JobKind::Watch } else { crate::JobKind::Schedule }, &s.title);
     let mut prompt = format!("(Zeitplan „{}“) {}", s.title, s.prompt);
@@ -317,8 +567,10 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
         Ok(v) => v.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
         Err(e) => format!("Fehler: {}", e.message),
     };
-    let unchanged = s.watch && text.trim() == NO_CHANGE;
+    let unchanged = out.is_ok() && s.watch && text.trim() == NO_CHANGE;
     if unchanged {
+        s.issue = None;
+        update_one(c, &s)?;
         // Nothing new: remove the run from the chat again so it stays readable.
         if let Ok(v) = &out
             && let Some(mid) = v.get("user_message_id").and_then(Value::as_str)
@@ -333,13 +585,30 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
                 }
             });
         }
+    } else if let Some(why) = match &out {
+        Err(e) => Some(failure_text(e)),
+        Ok(_) if text.trim().is_empty() => Some(EMPTY_ANSWER.to_string()),
+        Ok(_) => None,
+    } {
+        // Failed (#194): one sentence why, in the notices with „Jetzt ausführen“; the answer's
+        // error in the chat keeps the service's own words and gets the same button.
+        s.issue = Some(RunIssue { at: now_ms(), text: why.clone() });
+        update_one(c, &s)?;
+        crate::inbox::notify(
+            c,
+            NoticeLevel::Error,
+            &s.title,
+            &why,
+            Some(NoticeAction { label: "Jetzt ausführen".into(), command: "schedule.run".into(), params: json!({"id": s.id}) }),
+        );
     } else {
         s.last_result = Some(text.chars().take(4000).collect());
+        s.issue = None;
         update_one(c, &s)?;
         let summary: String = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(140).collect();
         crate::inbox::notify(
             c,
-            if out.is_ok() { NoticeLevel::Info } else { NoticeLevel::Error },
+            NoticeLevel::Info,
             &s.title,
             &summary,
             Some(NoticeAction { label: "Öffnen".into(), command: "chat.open".into(), params: json!({"id": conv_id}) }),
@@ -459,6 +728,8 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         last_run: None,
         last_result: None,
         created_at: now,
+        issue: None,
+        missed_until: None,
     };
     if c.state().backend(&s.backend_id).is_none() {
         return Err(Error::not_found("Backend nicht gefunden"));
@@ -466,7 +737,40 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
     let id = s.id.clone();
     let next = next_run(&s, now);
     update_one(&c, &s)?;
+    awake_hint(&c);
     Ok(json!({"id": id, "next_run": next}))
+}
+
+const AWAKE_HINT_KEY: &str = "schedules.awake_hint";
+
+/// Once (#194, as Nod v0.10.7): schedules need AIS.ChatCraft running and the computer awake.
+/// Offers what is still off of „Beim Anmelden starten“ and „Rechner wach halten“.
+fn awake_hint(c: &Ctx) {
+    let st = c.state();
+    let (autostart, awake) = (st.settings.autostart, st.settings.keep_awake);
+    let (can_start, can_wake) = (st.background.autostart_available, st.background.keep_awake_available);
+    drop(st);
+    if (autostart || !can_start) && (awake || !can_wake) {
+        return;
+    }
+    if c.store(|st| st.setting(AWAKE_HINT_KEY)).ok().flatten().is_some() {
+        return;
+    }
+    if c.store(|st| st.set_setting(AWAKE_HINT_KEY, &json!(now_ms()))).is_err() {
+        return;
+    }
+    let action = if can_wake && !awake {
+        NoticeAction { label: "Wach halten einschalten".into(), command: "app.keep_awake".into(), params: json!({"on": true}) }
+    } else {
+        NoticeAction { label: "Beim Anmelden starten".into(), command: "app.autostart".into(), params: json!({"on": true}) }
+    };
+    crate::inbox::notify(
+        c,
+        NoticeLevel::Info,
+        "Zeitpläne",
+        "Zeitpläne laufen nur, solange AIS.ChatCraft läuft und der Rechner wach ist. Unter Einstellungen › Zeitpläne lassen sich „Beim Anmelden starten“ und „Rechner wach halten“ einschalten.",
+        Some(action),
+    );
 }
 
 pub(crate) async fn edit(c: Ctx, p: Value) -> Result<Value> {
@@ -625,6 +929,8 @@ mod tests {
             last_run: Some(ms(2026, 3, 28, 1, 30)),
             last_result: None,
             created_at: 0,
+            issue: None,
+            missed_until: None,
         };
         assert!(due_in(&Berlin, &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
         let ran = Schedule { last_run: Some(ms(2026, 10, 25, 0, 30) + 5_000), ..s };
@@ -652,6 +958,116 @@ mod tests {
         }
     }
 
+    fn daily_at_seven(created_at: i64) -> Schedule {
+        Schedule {
+            id: "s".into(),
+            title: "t".into(),
+            prompt: "p".into(),
+            cron: Some("0 7 * * *".into()),
+            run_at: None,
+            backend_id: "b".into(),
+            model_id: "m".into(),
+            conversation_id: None,
+            watch: false,
+            enabled: true,
+            last_run: None,
+            last_result: None,
+            created_at,
+            issue: None,
+            missed_until: None,
+        }
+    }
+
+    /// Ticks every 20 s from `from` to `to` (both included); the runs started on the way.
+    fn ticks(clock: &mut Clock, all: &[Schedule], from: i64, to: i64) -> Vec<(i64, Plan)> {
+        let mut out = Vec::new();
+        let mut t = from;
+        while t <= to {
+            let plan = clock.plan(&Berlin, all, t);
+            if plan != Plan::default() {
+                out.push((t, plan));
+            }
+            t += TICK_MS;
+        }
+        out
+    }
+
+    /// #194: a run time that passed while AIS.ChatCraft was not running is told at the start,
+    /// once per time (`missed_until`), and never started late.
+    #[test]
+    fn missed_runs_are_found_at_the_start() {
+        let s = daily_at_seven(ms(2026, 12, 1, 12, 0));
+        let start = ms(2026, 12, 3, 9, 0);
+        let plan = Clock::default().plan(&Berlin, std::slice::from_ref(&s), start);
+        assert_eq!(plan.run, Vec::<String>::new(), "missed runs are not made up");
+        assert_eq!(plan.missed, vec![("s".to_string(), ms(2026, 12, 3, 6, 0), 2, Missed::NotRunning)], "07:00 Berlin on 2 and 3 December");
+        let told = Schedule { missed_until: Some(ms(2026, 12, 3, 6, 0)), ..s.clone() };
+        assert!(Clock::default().plan(&Berlin, &[told], start).missed.is_empty(), "told once");
+        let ran = Schedule { last_run: Some(ms(2026, 12, 3, 6, 0)), ..s.clone() };
+        assert!(Clock::default().plan(&Berlin, &[ran], start).missed.is_empty());
+        let paused = Schedule { enabled: false, ..s };
+        assert_eq!(Clock::default().plan(&Berlin, &[paused], start), Plan::default());
+    }
+
+    /// #194, as Nod v0.10.7: after a sleep the computer must stay awake for SETTLE_MS before a
+    /// due run starts; the run then starts once. A run time slept through is missed.
+    #[test]
+    fn a_run_waits_until_the_computer_stayed_awake() {
+        let all = [daily_at_seven(ms(2026, 12, 3, 4, 0))];
+        let mut clock = Clock::default();
+        let six = ms(2026, 12, 3, 5, 0); // 06:00 Berlin
+        assert!(ticks(&mut clock, &all, six, six + 40_000).is_empty());
+        // Asleep from 06:00:40 to 07:00:10 (Berlin): the 07:00 run comes due at the wake.
+        let wake = ms(2026, 12, 3, 6, 0) + 10_000;
+        let after = ticks(&mut clock, &all, wake, wake + 5 * 60_000);
+        assert_eq!(after.len(), 1, "one decision after the wake: {after:?}");
+        let (t, plan) = &after[0];
+        assert!(*t >= wake + SETTLE_MS && *t < wake + SETTLE_MS + TICK_MS, "starts once settled, at {}", t - wake);
+        assert_eq!(plan.run, vec!["s".to_string()]);
+        assert!(plan.missed.is_empty());
+
+        // Slept through 07:00 and woke at 07:30: missed, told at the wake, not started.
+        let mut clock = Clock::default();
+        ticks(&mut clock, &all, six, six + 40_000);
+        let late = ms(2026, 12, 3, 6, 30);
+        let plan = clock.plan(&Berlin, &all, late);
+        assert_eq!(plan.missed, vec![("s".to_string(), ms(2026, 12, 3, 6, 0), 1, Missed::Slept)]);
+        assert!(ticks(&mut clock, &all, late + TICK_MS, late + 10 * 60_000).is_empty(), "never started late");
+    }
+
+    /// #194: a computer that wakes for a moment (a dark wake) and sleeps again starts nothing;
+    /// the run it held is told as missed at the next wake.
+    #[test]
+    fn a_short_wake_starts_nothing() {
+        let all = [daily_at_seven(ms(2026, 12, 3, 4, 0))];
+        let mut clock = Clock::default();
+        let six = ms(2026, 12, 3, 5, 0);
+        ticks(&mut clock, &all, six, six + 40_000);
+        let blink = ms(2026, 12, 3, 6, 0) + 10_000;
+        assert!(ticks(&mut clock, &all, blink, blink + 40_000).is_empty(), "held while settling");
+        let morning = ms(2026, 12, 3, 7, 0);
+        let plan = clock.plan(&Berlin, &all, morning);
+        assert!(plan.run.is_empty());
+        assert_eq!(plan.missed, vec![("s".to_string(), ms(2026, 12, 3, 6, 0), 1, Missed::Slept)]);
+    }
+
+    #[test]
+    fn missed_and_failed_runs_read_as_one_sentence() {
+        let now = at(2026, 12, 3, 9, 0).timestamp_millis();
+        let today = at(2026, 12, 3, 7, 0).timestamp_millis();
+        let text = missed_text(today, 1, Missed::Slept, now);
+        assert_eq!(
+            text,
+            "Der Lauf um 07:00 ist ausgefallen: Der Rechner hat zu der Zeit geschlafen. Verpasste Läufe werden nicht nachgeholt; „Jetzt ausführen“ startet ihn sofort."
+        );
+        let older = at(2026, 12, 1, 7, 0).timestamp_millis();
+        assert!(missed_text(older, 3, Missed::NotRunning, now).starts_with("Der Lauf am 01.12. um 07:00 (und 2 frühere) ist ausgefallen: AIS.ChatCraft lief"));
+        assert!(missed_text(at(2026, 12, 2, 7, 0).timestamp_millis(), 2, Missed::Slept, now).starts_with("Der Lauf gestern um 07:00 (und ein früherer)"));
+        assert!(failure_text(&Error::auth("x")).contains("neu anmelden"));
+        assert!(failure_text(&Error::network("x")).contains("nicht erreichbar"));
+        assert!(failure_text(&Error::new(ErrorKind::Busy, "429 Too Many Requests")).contains("429 Too Many Requests"));
+    }
+
     #[test]
     fn due_once_per_minute() {
         let s = Schedule {
@@ -668,6 +1084,8 @@ mod tests {
             last_run: None,
             last_result: None,
             created_at: 0,
+            issue: None,
+            missed_until: None,
         };
         let seven = at(2026, 11, 23, 7, 0).timestamp_millis() + 5_000;
         assert!(due(&s, seven));

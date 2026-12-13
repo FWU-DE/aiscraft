@@ -93,7 +93,7 @@ pub use links::{LINK_CHECK, has_links};
 pub use local_files::LocalFilesState;
 pub use schedule_ideas::ScheduleIdea;
 pub use schedule_templates::{TemplateView, template_views};
-pub use schedules::{Cron, Schedule, next_run as schedule_next_run, parse_when};
+pub use schedules::{Cron, RunIssue, Schedule, for_conversation as schedule_for_conversation, next_run as schedule_next_run, parse_when};
 pub use secrets::Secrets;
 pub use skills::{MAX_SKILLS, MAX_VERSIONS as MAX_SKILL_VERSIONS, Skill};
 pub use state::*;
@@ -878,6 +878,8 @@ mod queue_tests;
 mod sandbox_browser_tests;
 #[cfg(test)]
 mod sandbox_tests;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod tool_images_tests;
 #[cfg(test)]
