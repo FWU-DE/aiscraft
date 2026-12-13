@@ -1269,6 +1269,10 @@ impl AisCraftApp {
                         self.schedule_model_menu(ui, &sch);
                         let next = aiscraft_engine::schedule_next_run(&sch, now).map(fmt_time).unwrap_or_else(|| "–".into());
                         ui.label(small_muted(&t, format!("Nächster Lauf: {next}{}", sch.last_run.map(|l| format!(" · zuletzt {}", fmt_time(l))).unwrap_or_default())));
+                        // #194: why the last run did not happen or failed.
+                        if let Some(issue) = &sch.issue {
+                            ui.add(egui::Label::new(RichText::new(&issue.text).small().color(t.danger)).wrap());
+                        }
                         if let Some(conv) = &sch.conversation_id
                             && ui.small_button("Chat öffnen").clicked()
                         {

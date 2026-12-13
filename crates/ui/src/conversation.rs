@@ -783,6 +783,15 @@ impl AisCraftApp {
                         {
                             self.run("chat.retry", json!({}));
                         }
+                        // #194: at a schedule's failed or missed run, start it again from here.
+                        let schedule = self.state.current.as_deref().and_then(|c| aiscraft_engine::schedule_for_conversation(&self.state.schedules, c)).map(|s| s.id.clone());
+                        if let Some(id) = schedule
+                            && is_last
+                            && !generating
+                            && ui.button("Jetzt ausführen").on_hover_text("Den Zeitplan jetzt einmal ausführen").clicked()
+                        {
+                            self.run("schedule.run", json!({"id": id}));
+                        }
                         if ui
                             .button("Fehlerbericht kopieren")
                             .on_hover_text("Legt einen anonymisierten Bericht (ohne Namen, Adressen und Chat-Texte) in die Zwischenablage, zum Einfügen in ein Issue oder eine Mail")
