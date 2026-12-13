@@ -152,7 +152,14 @@ mod tests {
         for q in ["Was kannst du?", "was kannst du alles", "Hallo, was kannst du denn alles?", "Wobei kannst du mir helfen?", "What can you do?", "Hilfe!"] {
             assert!(asks(q), "{q}");
         }
-        for q in ["Was kannst du über Photosynthese sagen?", "Was kannst du mir zu Brüchen erklären", "Hilfe bei Bruchrechnung", "", "?", &"was kannst du ".repeat(20)] {
+        for q in [
+            "Was kannst du über Photosynthese sagen?",
+            "Was kannst du mir zu Brüchen erklären",
+            "Hilfe bei Bruchrechnung",
+            "",
+            "?",
+            &"was kannst du ".repeat(20),
+        ] {
             assert!(!asks(q), "{q}");
         }
     }

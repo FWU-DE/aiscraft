@@ -208,7 +208,9 @@ fn inline_job(src: &str, size: f32, color: Color32, family: &str, t: &Tokens, wr
 /// right-to-left script (UAX #9 rule P2, as `dir="auto"`). Markdown marks, digits and punctuation
 /// are skipped; text without letters is left to right.
 pub fn is_rtl(text: &str) -> bool {
-    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF))
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF))
 }
 
 /// Draw `add` against the right edge when the text reads right to left.
