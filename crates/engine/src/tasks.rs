@@ -96,8 +96,7 @@ pub fn schedule_status(state: &State, s: &crate::schedules::Schedule) -> Option<
 /// The tasks from disk. Tasks that were running when the app ended are failed now: their work
 /// stopped with the app.
 pub(crate) fn load(c: &Ctx) -> Vec<TaskRecord> {
-    let mut all: Vec<TaskRecord> =
-        c.store(|st| Ok(st.setting(KEY)?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())).unwrap_or_default();
+    let mut all: Vec<TaskRecord> = c.store(|st| Ok(st.setting(KEY)?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())).unwrap_or_default();
     let mut changed = false;
     for t in all.iter_mut().filter(|t| t.finished_at.is_none()) {
         t.finished_at = Some(now_ms());

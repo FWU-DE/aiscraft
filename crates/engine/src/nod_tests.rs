@@ -638,10 +638,8 @@ fn tasks_say_where_they_stand_and_jump_to_their_result() {
     assert!(failed["detail"].as_str().is_some_and(|d| !d.is_empty() && !d.contains('\n')), "{failed}");
     assert!(engine.call("task.open", json!({"id": "gibt-es-nicht"})).is_err());
     // An empty answer is no result either.
-    let empty = engine.call("task.start", json!({"title": "Leer", "instructions": "Sag nichts", "conversation": origin})).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let empty =
+        engine.call("task.start", json!({"title": "Leer", "instructions": "Sag nichts", "conversation": origin})).unwrap()["id"].as_str().unwrap().to_string();
     let e = empty.clone();
     assert!(engine.wait_for(Duration::from_secs(20), move |s| s.tasks.iter().any(|x| x.id == e && x.finished_at.is_some())));
     assert_eq!(status_of(&engine, &empty), "failed", "{:?}", engine.state().tasks);
