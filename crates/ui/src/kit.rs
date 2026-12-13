@@ -238,7 +238,6 @@ pub fn side_chat_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: 
     (resp, Some(more))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Where the sidebar rows of this frame that the list's scrolling hides, wholly or in part, are
 /// kept (for the layout gate: a hidden row lies under the bar below the list, which is fine).
 fn hidden_rows_id() -> egui::Id {
@@ -255,6 +254,7 @@ pub fn hidden_side_rows(ctx: &egui::Context) -> Vec<Rect> {
     ctx.data(|d| d.get_temp::<Vec<Rect>>(hidden_rows_id())).unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_side_item(ui: &Ui, t: &Tokens, icon: Icon, label: &str, active: bool, rect: Rect, resp: &Response, more: bool) {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     if !ui.clip_rect().contains_rect(rect) {
