@@ -1002,6 +1002,9 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     if caps.tools && tools_on && conv.sources.web && caps.web.read == aiscraft_core::WebRead::AppReader {
         tools.push(crate::tools::web_fetch_spec());
     }
+    // A small context gets a short tool list, the fitting tools first (#167).
+    let own: std::collections::HashSet<String> = c.state().connectors.iter().flat_map(|k| k.tools.iter().map(|t| t.llm_name.clone())).collect();
+    let tools = crate::room::fit_tools(tools, crate::room::window(&c, &conv.backend_id, &conv.model_id), &request, |name| own.contains(name));
     // Backends that call tools through MCP themselves get a bridge to the same tools.
     let bridge = if caps.tools_via_mcp && tools_on { crate::bridge::open(&c, &conv_id).await.ok() } else { None };
     let system = if tools.is_empty() {
