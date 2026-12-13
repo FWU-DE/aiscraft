@@ -1385,6 +1385,7 @@ fn every_command_has_a_functional_test() {
         include_str!("trust_tests.rs"),
         include_str!("chatux_tests.rs"),
         include_str!("nod_tests.rs"),
+        include_str!("notice_tests.rs"),
         include_str!("know_tests.rs"),
         include_str!("project_tests.rs"),
         include_str!("local_files_tests.rs"),

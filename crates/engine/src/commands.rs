@@ -248,6 +248,10 @@ static COMMANDS: &[CommandSpec] = &[
         })
     ),
     cmd!("chat.select_model", "Modell wählen", "Chat", None, "backend: string, model: string", false, |c, p| Box::pin(select_model(c, p))),
+    // #195: at a failed last answer, the same request on another model.
+    cmd!("chat.other_model", "Fehlgeschlagene Antwort mit anderem Modell", "Chat", None, "backend: string, model: string", false, |c, p| Box::pin(
+        other_model(c, p)
+    )),
     cmd!(
         "chat.set_sources",
         "Quellen des Chats",
@@ -1214,6 +1218,23 @@ pub(crate) async fn chat_open(c: Ctx, p: Value) -> Result<Value> {
     Ok(json!({"messages": n}))
 }
 
+/// „Anderes Modell wählen“ (#195): the failed last answer of the open chat again, on another
+/// model. The failed answer stays as a version (like „Antwort neu erzeugen“).
+async fn other_model(c: Ctx, p: Value) -> Result<Value> {
+    let state = c.state();
+    let failed = state.messages.last().is_some_and(|m| m.role == Role::Assistant && m.error.is_some());
+    if !failed {
+        return Err(Error::invalid("Die letzte Antwort ist nicht fehlgeschlagen."));
+    }
+    let current = state.current.clone();
+    select_model(c.clone(), p).await?;
+    // An image model opens its own chat: nothing to answer again there.
+    if c.state().current != current {
+        return Ok(json!({}));
+    }
+    chat::regenerate(c).await
+}
+
 async fn select_model(c: Ctx, p: Value) -> Result<Value> {
     let backend = req_str(&p, "backend")?;
     let model = req_str(&p, "model")?;
@@ -1571,6 +1592,7 @@ async fn import_remote_chat(c: &Ctx, backend_id: &str, id: &str, title: Option<S
                 thinking: String::new(),
                 citations: Vec::new(),
                 retry: false,
+                error_info: None,
             })?;
         }
         Ok(())

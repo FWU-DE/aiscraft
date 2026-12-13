@@ -783,45 +783,7 @@ impl AisCraftApp {
                 .stroke(Stroke::new(1.0, t.danger.gamma_multiply(0.5)))
                 .corner_radius(CornerRadius::same(t.radius))
                 .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(err).color(t.danger));
-                    ui.horizontal(|ui| {
-                        // #147: the engine says whether sending again may help (nothing ran yet,
-                        // a cause that may pass); otherwise the error says what to change.
-                        if is_last
-                            && m.retry
-                            && !generating
-                            && ui.button("Erneut versuchen").on_hover_text("Dieselbe Anfrage noch einmal senden; bisher lief noch kein Werkzeug").clicked()
-                        {
-                            self.run("chat.retry", json!({}));
-                        }
-                        // #194: at a schedule's failed or missed run, start it again from here.
-                        let schedule = self.state.current.as_deref().and_then(|c| aiscraft_engine::schedule_for_conversation(&self.state.schedules, c)).map(|s| s.id.clone());
-                        if let Some(id) = schedule
-                            && is_last
-                            && !generating
-                            && ui.button("Jetzt ausführen").on_hover_text("Den Zeitplan jetzt einmal ausführen").clicked()
-                        {
-                            self.run("schedule.run", json!({"id": id}));
-                        }
-                        if ui
-                            .button("Fehlerbericht kopieren")
-                            .on_hover_text("Legt einen anonymisierten Bericht (ohne Namen, Adressen und Chat-Texte) in die Zwischenablage, zum Einfügen in ein Issue oder eine Mail")
-                            .clicked()
-                            && let Ok(v) = self.engine.call("errors.show", json!({}))
-                            && let Some(text) = v.get("text").and_then(|t| t.as_str())
-                        {
-                            ui.ctx().copy_text(text.to_string());
-                        }
-                        let backend = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.backend_id.clone());
-                        if let Some(b) = backend
-                            && self.state.backend(&b).is_some_and(|v| !matches!(v.status, BackendStatus::Ready { .. }))
-                            && ui.button("Anmelden").clicked()
-                        {
-                            self.dialog = Some(Dialog::login(&b));
-                        }
-                    });
-                });
+                .show(ui, |ui| self.error_notice(ui, m, err, is_last, generating));
         }
         // Changes an assistant without tools (AIS.chat) proposed as marked blocks: apply on click.
         if !generating {
@@ -1953,5 +1915,118 @@ mod context_window_tests {
         assert_eq!(known_context_window("models/gemini-2.5-pro"), Some(1_000_000));
         assert_eq!(known_context_window("etwas-ganz-anderes"), None);
         assert_eq!(known_context_window(""), None);
+    }
+}
+
+impl AisCraftApp {
+    /// A failed answer (#195): the cause in one sentence, the one action that helps, the full
+    /// message under „Details“. The engine stores the kind (`Message::error_info`) and decides
+    /// whether sending again may help (`Message::retry`, #147); `aiscraft_core::notice` picks the
+    /// sentence and the action. Errors without a kind (older ones, a schedule's own notice) show
+    /// their text as it is.
+    fn error_notice(&mut self, ui: &mut Ui, m: &Message, err: &str, is_last: bool, generating: bool) {
+        use aiscraft_core::{ErrorAction, notice};
+        let t = self.tokens.clone();
+        let kind = m.error_info.as_ref().map(|i| i.kind);
+        let summary = kind.and_then(notice::summary);
+        match summary {
+            Some(s) => {
+                ui.label(RichText::new(s).color(t.danger).strong());
+            }
+            None => {
+                ui.label(RichText::new(err).color(t.danger));
+            }
+        }
+        if let Some(h) = m.error_info.as_ref().and_then(|i| i.hint.as_deref()) {
+            ui.label(RichText::new(h).color(t.danger));
+        }
+        let schedule = self.state.current.as_deref().and_then(|c| aiscraft_engine::schedule_for_conversation(&self.state.schedules, c)).map(|s| s.id.clone());
+        let backend = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.backend_id.clone());
+        let action = notice::action(kind, m.retry, schedule.is_some());
+        ui.horizontal(|ui| {
+            match action {
+                Some(ErrorAction::Retry)
+                    if is_last
+                        && !generating
+                        && ui.button(ErrorAction::Retry.label()).on_hover_text("Dieselbe Anfrage noch einmal senden; bisher lief noch kein Werkzeug").clicked() =>
+                {
+                    self.run("chat.retry", json!({}));
+                }
+                Some(ErrorAction::RunNow) if is_last && !generating => {
+                    if let Some(id) = &schedule
+                        && ui.button(ErrorAction::RunNow.label()).on_hover_text("Den Zeitplan jetzt einmal ausführen").clicked()
+                    {
+                        self.run("schedule.run", json!({"id": id}));
+                    }
+                }
+                Some(ErrorAction::OtherModel) if is_last && !generating => {
+                    ui.menu_button(ErrorAction::OtherModel.label(), |ui| {
+                        ui.set_min_width(240.0);
+                        let current = (self.state.selection.backend_id.clone(), self.state.selection.model_id.clone());
+                        let mut any = false;
+                        for b in self.state.backends.clone() {
+                            if !matches!(b.status, BackendStatus::Ready { .. }) || b.models.is_empty() {
+                                continue;
+                            }
+                            ui.label(small_muted(&t, b.config.name.to_uppercase()));
+                            for model in &b.models {
+                                if (b.config.id.as_str(), model.id.as_str()) == (current.0.as_str(), current.1.as_str()) {
+                                    continue;
+                                }
+                                any = true;
+                                if ui.button(&model.name).on_hover_text("Dieselbe Anfrage mit diesem Modell; die fehlgeschlagene Antwort bleibt als Fassung").clicked() {
+                                    self.run("chat.other_model", json!({"backend": b.config.id, "model": model.id}));
+                                    ui.close();
+                                }
+                            }
+                        }
+                        if !any {
+                            ui.label(small_muted(&t, "Kein anderes Modell bereit. Unter Einstellungen › Dienste einen Dienst hinzufügen."));
+                        }
+                    });
+                }
+                Some(ErrorAction::SignIn) => {
+                    if let Some(b) = &backend
+                        && ui.button(ErrorAction::SignIn.label()).clicked()
+                    {
+                        self.dialog = Some(Dialog::login(b));
+                    }
+                }
+                Some(ErrorAction::Report)
+                    if ui
+                        .button(ErrorAction::Report.label())
+                        .on_hover_text("Legt einen anonymisierten Bericht (ohne Namen, Adressen und Chat-Texte) in die Zwischenablage, zum Einfügen in ein Issue oder eine Mail")
+                        .clicked() =>
+                {
+                    self.copy_error_report(ui);
+                }
+                _ => {}
+            }
+        });
+        // The full message, and the report for every other error.
+        if summary.is_some() || action != Some(ErrorAction::Report) {
+            egui::CollapsingHeader::new(small_muted(&t, "Details")).id_salt(("error-details", &m.id)).default_open(false).show(ui, |ui| {
+                if summary.is_some() {
+                    ui.add(egui::Label::new(RichText::new(err).small().color(t.text2)).wrap().selectable(true));
+                }
+                if action != Some(ErrorAction::Report)
+                    && ui
+                        .link(RichText::new("Fehlerbericht kopieren").small())
+                        .on_hover_text("Legt einen anonymisierten Bericht (ohne Namen, Adressen und Chat-Texte) in die Zwischenablage")
+                        .clicked()
+                {
+                    self.copy_error_report(ui);
+                }
+            });
+        }
+    }
+
+    /// Copy the anonymised error report (`errors.show`) to the clipboard.
+    fn copy_error_report(&mut self, ui: &Ui) {
+        if let Ok(v) = self.engine.call("errors.show", json!({}))
+            && let Some(text) = v.get("text").and_then(|t| t.as_str())
+        {
+            ui.ctx().copy_text(text.to_string());
+        }
     }
 }

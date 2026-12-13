@@ -41,13 +41,17 @@ pub const CHANGE_REQUEST_HINT: &str = "Noch einmal senden hilft hier nicht: Bitt
 pub struct Error {
     pub kind: ErrorKind,
     pub message: String,
+    /// A sentence the person can act on, shown next to the error's one-sentence summary (#195),
+    /// e.g. a rate limit with how long to wait. Set with [`Error::with_hint`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into() }
+        Self { kind, message: message.into(), hint: None }
     }
     pub fn auth(m: impl Into<String>) -> Self {
         Self::new(ErrorKind::Auth, m)

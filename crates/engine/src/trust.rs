@@ -386,6 +386,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         }
     }
 

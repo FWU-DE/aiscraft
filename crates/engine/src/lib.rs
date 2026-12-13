@@ -878,6 +878,8 @@ mod error_report_tests;
 #[cfg(test)]
 mod nod_tests;
 #[cfg(test)]
+mod notice_tests;
+#[cfg(test)]
 mod queue_tests;
 #[cfg(test)]
 mod sandbox_browser_tests;

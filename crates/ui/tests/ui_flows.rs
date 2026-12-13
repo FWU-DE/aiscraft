@@ -1057,7 +1057,13 @@ fn retry_button_at_an_error_only_when_sending_again_may_help() {
     assert!(engine.call("chat.send", serde_json::json!({"text": "Hallo"})).is_err());
     let mut h = harness(&engine);
     h.run_steps(6);
-    assert!(h.query_by_label_contains("Etwas ging schief").is_some(), "the error is shown");
+    // #195: the cause in one sentence, the service's words under „Details“.
+    assert!(h.query_by_label_contains("Das Modell kann gerade nicht antworten.").is_some(), "the cause in one sentence");
+    assert!(h.query_by_label_contains("Etwas ging schief").is_none(), "the details stay folded");
+    h.get_by_label("Details").click();
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Etwas ging schief").is_some(), "the error is shown under Details");
+    assert!(h.query_by_label("Anderes Modell wählen").is_none(), "one action only");
     click_until(&mut h, "Erneut versuchen", "the request is sent again", |_| {
         engine.state().messages.last().is_some_and(|m| m.content == "Wieder da." && m.error.is_none())
     });
@@ -1070,7 +1076,8 @@ fn retry_button_at_an_error_only_when_sending_again_may_help() {
     assert!(engine.call("chat.send", serde_json::json!({"text": "Hallo"})).is_err());
     let mut h = harness(&engine);
     h.run_steps(6);
-    assert!(h.query_by_label_contains("Etwas ging schief").is_some(), "the error is shown");
+    assert!(h.query_by_label_contains("Der Dienst hat die Anfrage so nicht angenommen.").is_some(), "the cause in one sentence");
     assert!(h.query_by_label_contains("Bitte die Anfrage ändern").is_some(), "it says what to change");
     assert!(h.query_by_label("Erneut versuchen").is_none(), "an invalid request is not sent again");
+    assert!(h.query_by_label("Anderes Modell wählen").is_some(), "#195: another model is the one action");
 }

@@ -109,6 +109,8 @@ struct Extra {
     citations: Vec<aiscraft_core::Citation>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retry: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_info: Option<aiscraft_core::ErrorInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -498,6 +500,7 @@ impl Store {
                     thinking: extra.thinking,
                     citations: extra.citations,
                     retry: extra.retry,
+                    error_info: extra.error_info,
                 },
             ));
         }
@@ -607,6 +610,7 @@ impl Store {
             thinking: m.thinking.clone(),
             citations: m.citations.clone(),
             retry: m.retry,
+            error_info: m.error_info.clone(),
         };
         let exists: Option<bool> =
             self.db.query_row("SELECT active FROM messages WHERE id = ?1", [&m.id], |r| r.get::<_, i64>(0).map(|a| a != 0)).optional().map_err(db_err)?;
@@ -1509,6 +1513,7 @@ mod tests {
             thinking: String::new(),
             citations: Vec::new(),
             retry: false,
+            error_info: None,
         }
     }
 
