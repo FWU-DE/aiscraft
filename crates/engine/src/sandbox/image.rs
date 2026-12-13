@@ -339,6 +339,9 @@ mod tests {
         assert!(LINUX_GUEST_FILES.iter().any(|(p, s, _)| *p == "images/workspace.tar.zst" && *s == LINUX_WORKSPACE_TAR_SHA256));
         assert!(LINUX_GUEST_FILES.iter().any(|(p, s, _)| *p == "images/browser.tar.zst" && *s == LINUX_BROWSER_TAR_SHA256));
         let parts = linux_parts();
-        assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["lima-2.2.0-Linux-x86_64.tar.gz", "nod-Runtime-darwin-x64-f1e9db832de9.tar.gz"]);
+        // The archive's name comes from the pinned URL, so nod-runtime.yml's pin update keeps this test green.
+        let archive = NOD_ARCHIVE_URL.rsplit('/').next().unwrap_or_default();
+        assert!(archive.starts_with("nod-Runtime-darwin-x64-") && archive.ends_with(".tar.gz"), "{archive}");
+        assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [format!("lima-{LIMA_VERSION}-Linux-x86_64.tar.gz").as_str(), archive]);
     }
 }
