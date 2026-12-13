@@ -57,7 +57,7 @@ fn scripted_openai(engine: &Engine) -> String {
     })
 }
 
-fn engine_with_backend() -> (Engine, String) {
+pub(crate) fn engine_with_backend() -> (Engine, String) {
     let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
     let url = scripted_openai(&engine);
     let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url, "name": "Test"})).unwrap()["id"].as_str().unwrap().to_string();

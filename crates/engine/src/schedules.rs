@@ -52,6 +52,9 @@ pub struct Schedule {
     /// The latest missed run time already reported, so a missed run is told once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed_until: Option<i64>,
+    /// Tokens a run took so far (#197), averaged over the runs: the cost shown next to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_tokens: Option<u64>,
 }
 
 /// A run that did not happen or failed (#194), as Nod says it: what and why, in one sentence.
@@ -130,6 +133,16 @@ impl Cron {
     /// restricted, as in classic cron.
     pub fn matches<T: Datelike + Timelike>(&self, t: &T) -> bool {
         self.minutes.contains(&t.minute()) && self.hours.contains(&t.hour()) && self.on_day(t)
+    }
+
+    /// Does the rule fire on this day (#197: the runs of a month)?
+    pub(crate) fn fires_on(&self, day: &chrono::NaiveDate) -> bool {
+        self.on_day(day)
+    }
+
+    /// How often the rule fires on a day it fires on.
+    pub(crate) fn runs_per_day(&self) -> u64 {
+        (self.minutes.len() as u64).saturating_mul(self.hours.len() as u64)
     }
 
     /// Does the rule fire on this day (month, day of month, weekday)?
@@ -568,6 +581,13 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
         Err(e) => format!("Fehler: {}", e.message),
     };
     let unchanged = out.is_ok() && s.watch && text.trim() == NO_CHANGE;
+    // What the run took, for the cost shown next to the schedule (#197).
+    if let Some(t) = out.as_ref().ok().and_then(|v| v.get("user_message_id").and_then(Value::as_str)).and_then(|mid| run_tokens(c, &conv_id, mid)) {
+        s.run_tokens = Some(match s.run_tokens {
+            Some(old) if old > 0 => (old + t) / 2,
+            _ => t,
+        });
+    }
     if unchanged {
         s.issue = None;
         update_one(c, &s)?;
@@ -615,6 +635,15 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
         );
     }
     out
+}
+
+/// The tokens of the answer to the run's message: every round after it, tool rounds included.
+/// `None` when the service reports none.
+fn run_tokens(c: &Ctx, conv: &str, user_message_id: &str) -> Option<u64> {
+    let msgs = c.store(|st| st.messages(conv)).ok()?;
+    let from = msgs.iter().position(|m| m.id == user_message_id)?;
+    let total: u64 = msgs.iter().skip(from + 1).filter_map(|m| m.usage).map(|u| u.input_tokens.saturating_add(u.output_tokens)).sum();
+    (total > 0).then_some(total)
 }
 
 fn update_one(c: &Ctx, s: &Schedule) -> Result<()> {
@@ -740,6 +769,7 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         created_at: now,
         issue: None,
         missed_until: None,
+        run_tokens: None,
     };
     if c.state().backend(&s.backend_id).is_none() {
         return Err(Error::not_found("Backend nicht gefunden"));
@@ -941,6 +971,7 @@ mod tests {
             created_at: 0,
             issue: None,
             missed_until: None,
+            run_tokens: None,
         };
         assert!(due_in(&Berlin, &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
         let ran = Schedule { last_run: Some(ms(2026, 10, 25, 0, 30) + 5_000), ..s };
@@ -985,6 +1016,7 @@ mod tests {
             created_at,
             issue: None,
             missed_until: None,
+            run_tokens: None,
         }
     }
 
@@ -1096,6 +1128,7 @@ mod tests {
             created_at: 0,
             issue: None,
             missed_until: None,
+            run_tokens: None,
         };
         let seven = at(2026, 11, 23, 7, 0).timestamp_millis() + 5_000;
         assert!(due(&s, seven));

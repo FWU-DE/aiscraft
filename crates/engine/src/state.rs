@@ -340,6 +340,9 @@ pub struct Approval {
     /// trust check saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// What the yes allows, in plain words, for the card (#197: a schedule reads and drafts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<String>,
     /// The top-level values the owner may change before the yes (#145): text, numbers, yes/no.
     /// Empty where an edit is not offered (computer use, the own computer, schedules).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -121,3 +121,90 @@ fn the_hint_about_an_awake_computer_comes_once() {
     let action = hints[0].action.clone().unwrap();
     assert_eq!((action.command.as_str(), &action.params), ("app.keep_awake", &json!({"on": true})));
 }
+
+/// #197 (as Nod v0.10.11): a schedule the model plans asks in plain words, with what one run
+/// and the month cost and what the yes allows; the confirmation is a short message.
+#[test]
+fn a_planned_schedule_asks_in_plain_words_with_its_cost() {
+    use std::time::Duration;
+    let (engine, _) = engine_with_recording("ok");
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let call = aiscraft_core::ToolCall {
+        id: "t".into(),
+        name: "schedule_create".into(),
+        arguments: json!({"title": "Wochenüberblick", "prompt": "Fasse meine Woche zusammen", "cron": "0 7 * * 1-5"}),
+        outcome: None,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (e2, c2, conv2) = (engine.clone(), call.clone(), conv.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(e2.block_on(crate::tools::run(e2.ctx(), &conv2, &c2, &Default::default(), true)));
+    });
+    assert!(engine.wait_for(Duration::from_secs(30), |s| !s.approvals.is_empty()));
+    let a = engine.state().approvals[0].clone();
+    let pairs: Vec<(String, String)> = a.highlights.iter().map(|h| (h.label.clone(), h.value.clone())).collect();
+    assert_eq!(pairs[0], ("Titel".to_string(), "Wochenüberblick".to_string()));
+    assert_eq!(pairs[1], ("Wann".to_string(), "Werktags um 7:00".to_string()));
+    assert_eq!(pairs[2].0, "Kosten");
+    assert!(pairs[2].1.starts_with("≈ ") && pairs[2].1.contains("Tokens pro Lauf") && pairs[2].1.contains("Tokens im Monat"), "{}", pairs[2].1);
+    assert!(!pairs.iter().any(|(_, v)| v.contains("0 7 * * 1-5")), "no raw rule in the sentence");
+    assert_eq!(a.info.as_deref(), Some(crate::schedule_text::APPROVAL_SCOPE));
+    // The yes covers exactly the arguments, as before.
+    assert_eq!(a.arguments, call.arguments);
+    engine.call("tool.answer", json!({"id": a.id, "allow": true})).unwrap();
+    let (text, err, _) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(!err && text.starts_with("Geplant für") && text.ends_with("(Werktags um 7:00)."), "{text}");
+    assert!(engine.state().notices.iter().any(|n| n.text == "Geplant: Wochenüberblick, Werktags um 7:00"), "the short confirmation");
+
+    // A one-time check-in reads as a date.
+    let once = crate::schedule_text::once_text(crate::schedules::parse_when("2026-12-14 07:30", now_ms()).unwrap());
+    assert_eq!(once, "Einmalig am Mo, 14.12.2026 um 7:30");
+}
+
+/// #197: the approval allows reading and drafting only. In a schedule's run (nobody there) a
+/// draft is written, but planning more work is refused, and so is every action that needs a yes
+/// (`trust_tests::action_log_says_what_ran_and_why`, own rules in `own_rules_allow_forbid_and_prohibitions_win`).
+#[test]
+fn a_schedule_run_reads_and_drafts_but_plans_nothing() {
+    let (engine, _) = engine_with_recording("ok");
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let call = |name: &str, args: serde_json::Value| aiscraft_core::ToolCall { id: "c".into(), name: name.into(), arguments: args, outcome: None };
+    let draft = engine.block_on(crate::tools::run(
+        engine.ctx(),
+        &conv,
+        &call("document_create", json!({"title": "Entwurf", "markdown": "# Brief"})),
+        &Default::default(),
+        false,
+    ));
+    assert_eq!(draft.2, "ok", "{}", draft.0);
+    let plan = engine.block_on(crate::tools::run(
+        engine.ctx(),
+        &conv,
+        &call("schedule_create", json!({"title": "Noch einer", "prompt": "x", "cron": "0 7 * * *"})),
+        &Default::default(),
+        false,
+    ));
+    assert_eq!(plan.2, "denied", "{}", plan.0);
+    assert!(engine.state().schedules.is_empty());
+}
+
+/// #197: the cost shown next to a schedule comes from its runs once there are some.
+#[test]
+fn a_schedules_cost_is_measured_from_its_runs() {
+    let (engine, _) = crate::tests::engine_with_backend();
+    let id =
+        engine.call("schedule.create", json!({"title": "Morgen", "prompt": "Guten Morgen", "cron": "0 7 * * *"})).unwrap()["id"].as_str().unwrap().to_string();
+    let s = load(engine.ctx()).into_iter().find(|s| s.id == id).unwrap();
+    let before = crate::schedule_text::estimate(&engine.state(), &s, now_ms());
+    assert!(!before.measured && before.tokens_per_run > 1000, "{before:?}");
+    assert!(before.runs_per_month.is_some_and(|n| (29..=31).contains(&n)), "{before:?}");
+    engine.call("schedule.run", json!({"id": id})).unwrap();
+    let s = load(engine.ctx()).into_iter().find(|s| s.id == id).unwrap();
+    // The test server reports 5 + 2 tokens.
+    assert_eq!(s.run_tokens, Some(7));
+    let after = crate::schedule_text::estimate(&engine.state(), &s, now_ms());
+    assert!(after.measured && after.tokens_per_run == 7 && after.text().starts_with("≈ 7 Tokens pro Lauf"), "{after:?}");
+    assert!(!after.text().contains("geschätzt"));
+}
