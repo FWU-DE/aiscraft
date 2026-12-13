@@ -3,6 +3,23 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.8.0 (2026-12-13)
+
+- **Aufgebrauchtes Kontingent klar benannt:** Ist das Kontingent eines Modells aufgebraucht,
+  sagt AIS.ChatCraft das in einem Satz und bietet „Anderes Modell wählen“ an statt „Erneut
+  versuchen“, das erst nach dem Auffüllen hilft. Bei AIS.chat wird es zum Monatsanfang wieder
+  aufgefüllt. Ersatzmodelle springen wie bisher ein.
+- **Anmeldung im Flatpak:** Die Flatpak-Version startet für die AIS.chat-Anmeldung jetzt den
+  Browser des Rechners. Unter Linux werden auch Browser gefunden, die selbst als Flatpak
+  installiert sind (Chrome, Chromium, Edge, Brave, Vivaldi, Firefox).
+- **Kleine Modelle mit Werkzeugen:** Hat ein Modell wenig Kontext, zum Beispiel 4.000 Token,
+  belegt die Liste der Werkzeuge höchstens ein Viertel davon. Passende Werkzeuge behalten ihre
+  volle Beschreibung, so bleiben auch kleine lokale Modelle nutzbar.
+- **Freigabe in Ruhe bearbeiten:** Solange du auf einer Freigabe-Karte „Werte ändern“ offen hast,
+  verfällt die Frage nicht.
+- **Sicherheit:** AIS.ChatCraft nutzt für Datum und Uhrzeit eine gepflegte Bibliothek statt einer,
+  die nicht mehr gepflegt wird. Zeitpläne verhalten sich wie bisher, auch bei der Zeitumstellung.
+
 ## 0.7.0 (2026-12-13)
 
 - **Bots für getrennte Aufgaben:** Über „+“ im neuen Abschnitt „Bots“ der Seitenleiste legst du
