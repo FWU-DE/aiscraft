@@ -98,7 +98,7 @@ pub use schedules::{Cron, RunIssue, Schedule, for_conversation as schedule_for_c
 pub use secrets::Secrets;
 pub use skills::{MAX_SKILLS, MAX_VERSIONS as MAX_SKILL_VERSIONS, Skill};
 pub use state::*;
-pub use tasks::{TASK_RESULT, TaskCard, running_summary, task_card};
+pub use tasks::{ENDED_WITH_APP, MAX_TASKS, TASK_RESULT, TaskCard, TaskRecord, TaskStatus, running_summary, schedule_status, task_card, task_status};
 pub use tools::{obsidian_vaults, presets as connector_presets};
 pub use update::{CURRENT_VERSION, finish_update_helper};
 pub use vault::{EntryInfo as VaultEntry, totp_at};
@@ -379,6 +379,7 @@ impl Engine {
             ext::load(&engine.ctx);
             let schedules = schedules::load(&engine.ctx);
             let skills = skills::load(&engine.ctx);
+            let tasks = tasks::load(&engine.ctx);
             let inbox = inbox::load(&engine.ctx);
             let templates = templates::load(&engine.ctx);
             let project_files = knowledge::load(&engine.ctx);
@@ -389,6 +390,7 @@ impl Engine {
                 s.project_files = project_files;
                 s.schedules = schedules;
                 s.skills = skills;
+                s.tasks = tasks;
                 s.inbox = inbox;
             });
             schedules::start(&engine.ctx);

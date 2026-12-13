@@ -91,6 +91,8 @@ pub struct AisCraftApp {
     pub(crate) focus_find: bool,
     /// The hit last scrolled to (query, index), so the view jumps once per step.
     pub(crate) find_scrolled: Option<(String, usize)>,
+    /// The message `task.open` asked to show (#196), once scrolled to.
+    pub(crate) focus_scrolled: Option<String>,
     /// The example text being written for a custom answer style (#31).
     pub(crate) style_draft: Option<String>,
     /// „Namen schützen“: the person's choices in the preview for the next message (#55).
@@ -307,6 +309,7 @@ impl AisCraftApp {
             find: None,
             focus_find: false,
             find_scrolled: None,
+            focus_scrolled: None,
             style_draft: None,
             privacy: Default::default(),
             sidebar_open: true,
@@ -865,6 +868,7 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 impl eframe::App for AisCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::kit::clear_hidden_side_rows(&ctx);
         self.state = self.engine.state();
         if let Some(id) = self.windows.as_window.clone() {
             // A content's own window as the whole screen (tests; see `show_as_window`).

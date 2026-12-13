@@ -815,6 +815,16 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(crate::tasks::start(c, p))
     ),
+    cmd!("task.list", "Aufgaben und Zeitpläne mit Stand", "Aufgaben", None, "", true, |c, p| Box::pin(async move { crate::tasks::list(&c, &p) })),
+    cmd!(
+        "task.open",
+        "Aufgabe öffnen (fertige: beim Ergebnis im Chat)",
+        "Aufgaben",
+        None,
+        "id: string (Chat der Aufgabe)",
+        false,
+        |c, p| Box::pin(crate::tasks::open(c, p))
+    ),
     cmd!("skill.create", "Vorgehen anlegen", "Fähigkeiten", None, "title: string, when?: string, steps: string", false, |c, p| Box::pin(
         crate::skills::create(c, p)
     )),
@@ -1192,6 +1202,7 @@ pub(crate) async fn chat_open(c: Ctx, p: Value) -> Result<Value> {
         s.current = Some(id.clone());
         s.find = None;
         s.citation = None;
+        s.focus_message = None;
         s.messages = messages;
         s.variants = variants;
         s.selection = Selection {

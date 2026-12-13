@@ -149,8 +149,11 @@ struct Control {
 
 /// The panels plus every control's name and rect: what must not move once a view has settled.
 fn snapshot(h: &Harness) -> (PanelLayout, Vec<Control>) {
+    // Sidebar rows the list's scrolling hides lie under the bar below the list: no control there.
+    let hidden = aiscraft_ui::hidden_side_rows(&h.ctx);
     let controls = h
         .query_all(By::new().predicate(|n| interactive(n.role())))
+        .filter(|n| !hidden.iter().any(|row| row.expand(0.5).contains_rect(n.rect())))
         .map(|n| {
             let a = n.accesskit_node();
             let field = matches!(a.role(), Role::TextInput | Role::MultilineTextInput | Role::SearchInput);

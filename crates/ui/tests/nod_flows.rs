@@ -107,6 +107,8 @@ fn running_task_in_the_status_line_and_result_card() {
         engine.call("task.start", json!({"title": "Elternbrief prüfen", "instructions": "Prüfe den Elternbrief"})).unwrap()["id"].as_str().unwrap().to_string();
     let line = "1 Aufgabe läuft · Elternbrief prüfen …";
     step_until(&mut h, "the task shows in the status line", |h| h.query_by_label(line).is_some());
+    // #196: under „Aufgaben“ in the sidebar with where it stands.
+    step_until(&mut h, "the task in the sidebar", |h| h.query_by_label("Elternbrief prüfen · arbeitet").is_some());
     let t = task.clone();
     click_until(&mut h, line, "the status line opens the task's chat", |_| engine.state().current.as_deref() == Some(t.as_str()));
     engine.call("chat.open", json!({"id": origin})).unwrap();
@@ -117,6 +119,15 @@ fn running_task_in_the_status_line_and_result_card() {
     assert!(h.query_by_label_contains("zwei Tippfehler").is_some(), "one line of the result");
     let t = task.clone();
     click_until(&mut h, "Details", "Details opens the task's chat", |_| engine.state().current.as_deref() == Some(t.as_str()));
+
+    // #196: finished, it is folded up under „Erledigt“; a click jumps to its result in the chat it came from.
+    step_until(&mut h, "finished tasks folded up", |h| h.query_by_label("Erledigt (1)").is_some() && h.query_by_label("Elternbrief prüfen · fertig").is_none());
+    click_until(&mut h, "Erledigt (1)", "the finished tasks unfold", |h| h.query_by_label("Elternbrief prüfen · fertig").is_some());
+    let o = origin.clone();
+    click_until(&mut h, "Elternbrief prüfen · fertig", "a finished task opens its result", |_| {
+        let s = engine.state();
+        s.current.as_deref() == Some(o.as_str()) && s.focus_message.is_some()
+    });
 }
 
 /// #148: a skill's card on „Fähigkeiten“ opens „Frühere Fassungen“; „Wiederherstellen“ brings an

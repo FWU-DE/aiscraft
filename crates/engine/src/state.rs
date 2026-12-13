@@ -86,6 +86,13 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedule_ideas: Vec<crate::schedule_ideas::ScheduleIdea>,
     pub skills: Vec<crate::skills::Skill>,
+    /// Tasks started with `task.start` (#196), newest first: working, waiting, failed or done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::tasks::TaskRecord>,
+    /// A message of the open chat to show (`task.open` jumps to a task's result); the UI scrolls
+    /// to it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_message: Option<String>,
     /// Dictation is recording.
     pub recording: bool,
     /// The voice mode (#40), while it runs.
