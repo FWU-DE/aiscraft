@@ -571,6 +571,11 @@ pub struct Settings {
     pub keep_awake: bool,
     /// „Beim Anmelden starten“, in the tray (off by default); changed with `app.autostart`.
     pub autostart: bool,
+    /// The model for background work (#198, Nod 0.10.12): schedules, check-ins and tasks the app
+    /// or the model starts. Empty: the model of the chat they come from. Changed with
+    /// `background.model`.
+    pub background_backend: String,
+    pub background_model: String,
 }
 
 /// What a rule does: let matching actions run without asking, or never let them run.
@@ -632,6 +637,8 @@ impl Default for Settings {
             tray_hint_shown: false,
             keep_awake: false,
             autostart: false,
+            background_backend: String::new(),
+            background_model: String::new(),
         }
     }
 }
@@ -673,6 +680,11 @@ impl State {
     /// What a backend lists about a persona (description, greeting, suggestions), if loaded.
     pub fn persona_info(&self, backend: &str, p: &aiscraft_core::Persona) -> Option<&aiscraft_core::PersonaInfo> {
         self.backend(backend)?.personas.as_ref()?.iter().find(|x| x.kind == p.kind && x.id == p.id)
+    }
+    /// The model for background work (#198), when one is set and its service is still there.
+    pub fn background_model(&self) -> Option<(String, String)> {
+        let s = &self.settings;
+        (!s.background_model.is_empty() && self.backend(&s.background_backend).is_some()).then(|| (s.background_backend.clone(), s.background_model.clone()))
     }
     pub fn model_name(&self, backend: &str, model: &str) -> String {
         self.backend(backend)

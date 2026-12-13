@@ -236,6 +236,18 @@ pub(crate) async fn send_full(
     if running && kind == ConversationKind::Image {
         return Err(Error::invalid("Die vorige Antwort läuft noch"));
     }
+    // „Was kannst du?“ (#198): answered here from what is set up, without a model call. Not in
+    // a chat with an AIS.chat assistant, character or scenario: that one answers for itself.
+    let persona = state.current.as_ref().and_then(|id| state.conversation(id)).map(|x| x.persona.is_some()).unwrap_or(state.selection.persona.is_some());
+    if !running && kind == ConversationKind::Chat && !persona && paths.is_empty() && links.is_empty() && artifact.is_none() && crate::abilities::asks(&text) {
+        let conv = ensure_conversation(&c, &text)?;
+        let user = plain_message(&conv, Role::User, &text);
+        put_message(&c, &conv, &user);
+        let mut answer = plain_message(&conv, Role::Assistant, &crate::abilities::answer(&c.state()));
+        answer.model = Some(crate::abilities::AUTHOR.into());
+        put_message(&c, &conv, &answer);
+        return Ok(json!({"conversation_id": conv, "message_id": answer.id, "text": answer.content, "local": true}));
+    }
     // „Namen schützen“ (#55): the message keeps what leaves the device; the names stay in the
     // chat's mapping, the title too (the UI shows it with the names). `raw` is the person's own
     // text, for memory notes.

@@ -713,15 +713,25 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         (None, Some(_)) => {}
         _ => return Err(Error::invalid("Entweder cron (wiederkehrend) oder at (einmalig) angeben")),
     }
+    // Without a model of its own: the model for background work (#198), else the chat's.
     let sel = c.state().selection.clone();
+    let (dflt_backend, dflt_model) = c.state().background_model().unwrap_or_else(|| (sel.backend_id.clone(), sel.model_id.clone()));
+    let (backend_id, model_id) = match (opt_str(&p, "backend"), opt_str(&p, "model")) {
+        (Some(b), Some(m)) => (b, m),
+        // A service without a model: its background model, else the chat's model as before.
+        (Some(b), None) if b == dflt_backend => (b, dflt_model),
+        (Some(b), None) => (b, sel.model_id),
+        (None, Some(m)) => (sel.backend_id, m),
+        (None, None) => (dflt_backend, dflt_model),
+    };
     let s = Schedule {
         id: new_id(),
         title,
         prompt,
         cron,
         run_at,
-        backend_id: opt_str(&p, "backend").unwrap_or(sel.backend_id),
-        model_id: opt_str(&p, "model").unwrap_or(sel.model_id),
+        backend_id,
+        model_id,
         conversation_id: opt_str(&p, "conversation"),
         watch: p.get("watch").and_then(Value::as_bool).unwrap_or(false),
         enabled: true,

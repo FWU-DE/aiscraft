@@ -528,6 +528,9 @@ static COMMANDS: &[CommandSpec] = &[
             if key == "fallback_models" || key == "fallback_other_services" {
                 return Err(Error::invalid("Ersatzmodelle ändert fallback.set"));
             }
+            if key == "background_backend" || key == "background_model" {
+                return Err(Error::invalid("Das Modell für Hintergrundarbeit ändert background.model"));
+            }
             if key == "autostart" {
                 return Err(Error::invalid("„Beim Anmelden starten“ ändert app.autostart"));
             }
@@ -949,6 +952,16 @@ static COMMANDS: &[CommandSpec] = &[
         |c, p| Box::pin(crate::background::quit(c, p))
     ),
     cmd!("app.window_closed", "Fenster in den Infobereich", "App", None, "", false, |c, _| Box::pin(crate::background::window_closed(c))),
+    cmd!("app.abilities", "Was AIS.ChatCraft hier kann", "App", None, "", false, |c, _| Box::pin(crate::abilities::list(c))),
+    cmd!(
+        "background.model",
+        "Modell für Hintergrundarbeit",
+        "Einstellungen",
+        None,
+        "backend: string, model: string (beide leer: wie der Chat, aus dem die Arbeit kommt)",
+        false,
+        |c, p| Box::pin(crate::background::set_model(c, p))
+    ),
     cmd!("app.autostart", "Beim Anmelden starten", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::autostart(c, p))),
     cmd!("app.keep_awake", "Rechner wach halten, solange er am Strom hängt", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::keep_awake(
         c, p

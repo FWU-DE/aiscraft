@@ -14,7 +14,7 @@
 //! `["dispatch:chat.send", {"text": "Geduld bitte"}]` shows the waiting animation,
 //! "Arbeitsblatt Bruchrechnung" a worksheet block, "Lern-App" an html
 //! block; `worksheet.request`/`learning_app.request` go through the tools; "Linkliste" one working and one dead link;
-//! "Stundenablauf" answer cards with a choice, #150). `--demo-ais` adds a local stand-in for
+//! "Stundenablauf" answer cards with a choice, #150; "Arabisch" right-to-left paragraphs, #198). `--demo-ais` adds a local stand-in for
 //! AIS.chat (assistants, characters, learning scenarios, image generation, a plot answer for
 //! prompts with "Parabel"), with a catalogue of placeholder portraits for the "Entdecken" page, with
 //! dates, popularity, sharing and filter values for „Filter und Sortierung“ (`explore.filter`,
@@ -45,6 +45,9 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 }
 
 const ANSWER: &str = "Die **Photosynthese** ist der Vorgang, mit dem Pflanzen aus Licht Energie gewinnen.\n\n## Was passiert?\n\n1. Blätter nehmen **Kohlenstoffdioxid** aus der Luft auf.\n2. Die Wurzeln liefern **Wasser**.\n3. Mit Sonnenlicht entsteht daraus **Traubenzucker** und **Sauerstoff**.\n\n> 6 CO₂ + 6 H₂O → C₆H₁₂O₆ + 6 O₂\n\n| Stoff | Rolle |\n|---|---|\n| Chlorophyll | fängt das Licht ein |\n| Wasser | liefert Elektronen |\n\n```python\n# Sauerstoff pro Stunde (vereinfacht)\nblaetter = 120\nprint(blaetter * 0.5, \"ml\")\n```\n\nSoll ich daraus ein Arbeitsblatt für Klasse 7 machen?";
+
+/// The answer for prompts with "Arabisch": right-to-left paragraphs (#198) between German ones.
+const RTL_ANSWER: &str = "Gern, hier ist der Elternbrief auf Arabisch und Hebräisch:\n\n## رسالة إلى أولياء الأمور\n\nأعزائي أولياء الأمور، نود دعوتكم إلى اجتماع أولياء الأمور يوم الخميس في الساعة السابعة مساءً في قاعة المدرسة.\n\nشكرًا.\n\n## מכתב להורים\n\nהורים יקרים, אנו מזמינים אתכם לאסיפת הורים ביום חמישי בשעה 19:00 באולם בית הספר.\n\n- תודה רבה\n- הנהלת בית הספר\n\nSoll ich ihn auch auf Türkisch übersetzen?";
 
 /// The answer for prompts with "Formel": formulas in the text and on their own line, a Mermaid
 /// flowchart and a mind map.
@@ -190,6 +193,8 @@ fn demo_server(engine: &Engine) -> String {
                         MATH_ANSWER
                     } else if user_text.contains("Stundenablauf") {
                         CARD_ANSWER
+                    } else if user_text.contains("Arabisch") {
+                        RTL_ANSWER
                     } else {
                         ANSWER
                     };

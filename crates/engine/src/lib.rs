@@ -2,6 +2,7 @@
 //! and exposes one registry of commands. The egui shell, the CLI and the JSON control channel
 //! all dispatch the same commands by id, so everything a person can do, an agent can do.
 
+mod abilities;
 mod accounts;
 mod action_log;
 pub mod ai_badge;
@@ -845,6 +846,8 @@ mod tests;
 #[cfg(test)]
 mod trust_tests;
 
+#[cfg(test)]
+mod abilities_tests;
 #[cfg(test)]
 mod accounts_tests;
 #[cfg(test)]
