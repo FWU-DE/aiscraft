@@ -238,9 +238,28 @@ pub fn side_chat_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: 
     (resp, Some(more))
 }
 
+/// Where the sidebar rows of this frame that the list's scrolling hides, wholly or in part, are
+/// kept (for the layout gate: a hidden row lies under the bar below the list, which is fine).
+fn hidden_rows_id() -> egui::Id {
+    egui::Id::unique("aiscraft-hidden-side-rows")
+}
+
+/// Forget last frame's hidden rows; called at the start of each frame.
+pub(crate) fn clear_hidden_side_rows(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Vec<Rect>>(hidden_rows_id()));
+}
+
+/// The sidebar rows of the last frame that the list's scrolling hides, wholly or in part.
+pub fn hidden_side_rows(ctx: &egui::Context) -> Vec<Rect> {
+    ctx.data(|d| d.get_temp::<Vec<Rect>>(hidden_rows_id())).unwrap_or_default()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_side_item(ui: &Ui, t: &Tokens, icon: Icon, label: &str, active: bool, rect: Rect, resp: &Response, more: bool) {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+    if !ui.clip_rect().contains_rect(rect) {
+        ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(hidden_rows_id()).push(rect));
+    }
     let p = ui.painter();
     let r = CornerRadius::same(12);
     if active {

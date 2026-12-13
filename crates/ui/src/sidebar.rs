@@ -35,6 +35,7 @@ impl AisCraftApp {
                 self.artifacts_section(ui);
                 ui.add_space(4.0);
                 self.schedules_section(ui);
+                self.tasks_section(ui);
                 ui.add_space(4.0);
                 self.personas_section(ui);
                 self.chat_list(ui);
@@ -477,8 +478,15 @@ impl AisCraftApp {
                 (true, Some(n)) => format!("nächster Lauf {}", aiscraft_engine::format_local(*n)),
                 (true, None) => "kein weiterer Lauf".to_string(),
             };
-            let label = if s.enabled { s.title.clone() } else { format!("{} (pausiert)", s.title) };
-            let r = self.entry(ui, Icon::Calendar, &label, active).on_hover_text(format!("{} · {when}", s.title));
+            // Where its run stands (#196): only what needs a look, a run that went well says nothing.
+            let status = aiscraft_engine::schedule_status(&self.state, s).filter(|st| *st != aiscraft_engine::TaskStatus::Done);
+            let label = match (s.enabled, status) {
+                (false, _) => format!("{} (pausiert)", s.title),
+                (true, Some(st)) => format!("{} · {}", s.title, st.label()),
+                (true, None) => s.title.clone(),
+            };
+            let issue = s.issue.as_ref().map(|i| format!("\n{}", i.text)).unwrap_or_default();
+            let r = self.entry(ui, Icon::Calendar, &label, active).on_hover_text(format!("{} · {when}{issue}", s.title));
             if r.clicked() {
                 self.explore = None;
                 match &s.conversation_id {
@@ -512,6 +520,58 @@ impl AisCraftApp {
         let label = if list.len() > SHOWN { format!("Alle Zeitpläne ({})", list.len()) } else { "Alle Zeitpläne".to_string() };
         if self.entry(ui, Icon::Sliders, &label, false).on_hover_text("Zeitpläne verwalten").clicked() {
             self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Schedules, new_note: String::new() });
+        }
+    }
+
+    /// Tasks in the background (#196, Nod 0.10.8), below the schedules: those still working or
+    /// waiting for the person first, the finished ones folded up. A click on a finished task
+    /// jumps to its result in the chat it came from.
+    fn tasks_section(&mut self, ui: &mut Ui) {
+        use aiscraft_engine::TaskStatus;
+        if self.state.tasks.is_empty() {
+            return;
+        }
+        let t = self.tokens.clone();
+        let entries: Vec<_> = self.state.tasks.iter().map(|x| (x.clone(), aiscraft_engine::task_status(&self.state, x))).collect();
+        let (open, finished): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(_, st)| !st.finished());
+        ui.add_space(4.0);
+        self.heading(ui, "Aufgaben", None);
+        let icon = |st: TaskStatus| match st {
+            TaskStatus::Working => Icon::Refresh,
+            TaskStatus::Waiting => Icon::Bell,
+            TaskStatus::Failed | TaskStatus::Done => Icon::Note,
+        };
+        let mut open_task = None;
+        for (task, st) in &open {
+            let active = self.state.current.as_deref() == Some(task.id.as_str());
+            let r = self.entry(ui, icon(*st), &format!("{} · {}", task.title, st.label()), active).on_hover_text(match st {
+                TaskStatus::Waiting => "Wartet auf deine Freigabe im Chat der Aufgabe",
+                _ => "Öffnet den Chat der Aufgabe",
+            });
+            if r.clicked() {
+                open_task = Some(task.id.clone());
+            }
+        }
+        if !finished.is_empty() {
+            let failed = finished.iter().filter(|(_, st)| *st == TaskStatus::Failed).count();
+            let head = if failed > 0 { format!("Erledigt ({}, {failed} gescheitert)", finished.len()) } else { format!("Erledigt ({})", finished.len()) };
+            egui::CollapsingHeader::new(RichText::new(head).size(12.5).color(t.muted)).id_salt("tasks-finished").default_open(false).show(ui, |ui| {
+                for (task, st) in finished.iter().take(30) {
+                    let label = format!("{} · {}", task.title, st.label());
+                    let hover = match (&task.error, task.result.is_some()) {
+                        (Some(e), _) => e.clone(),
+                        (None, true) => "Springt zum Ergebnis im Chat".to_string(),
+                        (None, false) => "Öffnet den Chat der Aufgabe".to_string(),
+                    };
+                    if self.entry(ui, icon(*st), &label, false).on_hover_text(hover).clicked() {
+                        open_task = Some(task.id.clone());
+                    }
+                }
+            });
+        }
+        if let Some(id) = open_task {
+            self.explore = None;
+            self.run("task.open", json!({"id": id}));
         }
     }
 

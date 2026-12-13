@@ -548,3 +548,123 @@ fn retry_only_when_nothing_ran_and_the_cause_may_pass() {
     assert!(engine.call("chat.retry", json!({})).is_err());
     assert_eq!(seen.lock().unwrap().len(), before);
 }
+
+/// #196 (Nod 0.10.8, 0.10.9): a task says whether it works, waits for the person, failed or is
+/// done; a finished one opens the chat it came from at its result; it answers in the language the
+/// person wrote last; schedules come first in `task.list`; a purged chat leaves no task behind;
+/// tasks that ran when the app ended are failed after the restart.
+#[test]
+fn tasks_say_where_they_stand_and_jump_to_their_result() {
+    use crate::TaskStatus;
+    let release = Arc::new(AtomicBool::new(false));
+    let r2 = release.clone();
+    let (engine, _, seen) = engine_with(r#"{"data":[{"id":"m"}]}"#, move |body| {
+        if body.contains("Aufgabe „Leer“") {
+            Reply::Text("")
+        } else if body.contains("Aufgabe „Kaputt“") {
+            Reply::Status(400, r#"{"error":{"message":"Das Modell kennt diese Anfrage nicht"}}"#)
+        } else if body.contains("Aufgabe „Brief“") {
+            Reply::After(r2.clone(), "**Result**\nThe letter is fine.")
+        } else {
+            Reply::Text("ok")
+        }
+    });
+    let entries = |engine: &Engine| engine.call("task.list", json!({})).unwrap()["entries"].as_array().cloned().unwrap();
+    let status_of = |engine: &Engine, id: &str| {
+        entries(engine).into_iter().find(|e| e["id"] == id).map(|e| e["status"].as_str().unwrap_or("").to_string()).unwrap_or_default()
+    };
+    assert!(entries(&engine).is_empty());
+    let sched = engine.call("schedule.create", json!({"title": "Tagesüberblick", "prompt": "Was steht an?", "cron": "0 7 * * *"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    engine.call("chat.send", json!({"text": "Check the letter to the parents, please"})).unwrap();
+    let origin = engine.state().current.clone().unwrap();
+    let task = engine.call("task.start", json!({"title": "Brief", "instructions": "Prüfe den Brief"})).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(status_of(&engine, &task), "working");
+    let list = entries(&engine);
+    assert_eq!((list[0]["kind"].as_str(), list[0]["id"].as_str()), (Some("schedule"), Some(sched.as_str())), "schedules first");
+    assert_eq!(list[0]["status"], serde_json::Value::Null, "a schedule before its first run has no status");
+    assert_eq!(list[1]["kind"], "task");
+    // The language of the person's last words goes along, although the frame is German.
+    let mut body = None;
+    for _ in 0..2000 {
+        body = seen.lock().unwrap().iter().find(|b| b.contains("Aufgabe „Brief“")).cloned();
+        if body.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let body = body.expect("the task's request reached the service");
+    assert!(body.contains("Antworte in der Sprache, in der die Person zuletzt geschrieben hat") && body.contains("Check the letter to the parents"), "{body}");
+
+    // An open approval in the task's chat: it waits for the person.
+    let approval: crate::Approval = serde_json::from_value(json!({
+        "id": "a1", "conversation_id": task, "tool": "x", "label": "X", "arguments": {}, "destructive": false
+    }))
+    .unwrap();
+    engine.ctx().update(|s| s.approvals.push(approval));
+    assert_eq!(status_of(&engine, &task), "waiting");
+    assert_eq!(crate::task_status(&engine.state(), &engine.state().tasks[0]), TaskStatus::Waiting);
+    engine.ctx().update(|s| s.approvals.clear());
+
+    // Done: „task.open“ opens the chat it came from, at the result.
+    release.store(true, Ordering::SeqCst);
+    let t = task.clone();
+    assert!(engine.wait_for(Duration::from_secs(20), move |s| s.tasks.iter().any(|x| x.id == t && x.finished_at.is_some()) && s.running.is_empty()));
+    assert_eq!(status_of(&engine, &task), "done");
+    let result = engine.state().tasks[0].result.clone().expect("the result message is kept");
+    engine.call("chat.new", json!({})).unwrap();
+    let out = engine.call("task.open", json!({"id": task})).unwrap();
+    assert_eq!((out["conversation"].as_str(), out["message"].as_str()), (Some(origin.as_str()), Some(result.as_str())));
+    let s = engine.state();
+    assert_eq!(s.current.as_deref(), Some(origin.as_str()));
+    assert_eq!(s.focus_message.as_deref(), Some(result.as_str()));
+    assert!(s.messages.iter().any(|m| m.id == result && m.activity.iter().any(|a| a.label == crate::TASK_RESULT)));
+    // Opening another chat forgets the jump.
+    engine.call("chat.open", json!({"id": task})).unwrap();
+    assert_eq!(engine.state().focus_message, None);
+
+    // Failed: the reason in one sentence; finished tasks come after unfinished ones.
+    let broken = engine.call("task.start", json!({"title": "Kaputt", "instructions": "Geht nicht", "conversation": origin})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let b = broken.clone();
+    assert!(engine.wait_for(Duration::from_secs(20), move |s| s.tasks.iter().any(|x| x.id == b && x.finished_at.is_some())));
+    assert_eq!(status_of(&engine, &broken), "failed", "a failed answer fails the task: {:?}", engine.state().tasks);
+    let failed = entries(&engine).into_iter().find(|e| e["id"] == broken.as_str()).unwrap();
+    assert!(failed["detail"].as_str().is_some_and(|d| !d.is_empty() && !d.contains('\n')), "{failed}");
+    assert!(engine.call("task.open", json!({"id": "gibt-es-nicht"})).is_err());
+    // An empty answer is no result either.
+    let empty =
+        engine.call("task.start", json!({"title": "Leer", "instructions": "Sag nichts", "conversation": origin})).unwrap()["id"].as_str().unwrap().to_string();
+    let e = empty.clone();
+    assert!(engine.wait_for(Duration::from_secs(20), move |s| s.tasks.iter().any(|x| x.id == e && x.finished_at.is_some())));
+    assert_eq!(status_of(&engine, &empty), "failed", "{:?}", engine.state().tasks);
+    let list = entries(&engine);
+    let pos = |id: &str| list.iter().position(|e| e["id"] == id).unwrap();
+    assert!(pos(&sched) < pos(&empty) && pos(&empty) < pos(&broken), "schedules, then the newest finished task first");
+
+    // A schedule's run: failed with an issue (#194), done after a run that went well.
+    let mut sch = engine.state().schedules.iter().find(|x| x.id == sched).cloned().unwrap();
+    sch.last_run = Some(crate::now_ms());
+    assert_eq!(crate::schedule_status(&engine.state(), &sch), Some(TaskStatus::Done));
+    sch.issue = Some(crate::RunIssue { at: crate::now_ms(), text: "Der Lauf ist ausgefallen.".into() });
+    assert_eq!(crate::schedule_status(&engine.state(), &sch), Some(TaskStatus::Failed));
+
+    // Deleted for good: the task's chat takes its entry along.
+    engine.call("chat.delete", json!({"id": task})).unwrap();
+    engine.call("chat.purge", json!({"id": task})).unwrap();
+    assert!(!engine.state().tasks.iter().any(|x| x.id == task));
+    assert!(crate::tasks::load(engine.ctx()).iter().all(|x| x.id != task), "gone from disk too");
+
+    // After a restart, a task that was running is failed: its work ended with the app.
+    let mut saved = crate::tasks::load(engine.ctx());
+    saved.iter_mut().for_each(|x| x.finished_at = None);
+    engine.ctx().store(|st| st.set_setting("tasks", &serde_json::to_value(&saved)?)).unwrap();
+    let loaded = crate::tasks::load(engine.ctx());
+    assert!(!loaded.is_empty() && loaded.iter().all(|x| x.failed && x.error.as_deref() == Some(crate::ENDED_WITH_APP)));
+    assert!(crate::tasks::load(engine.ctx()).iter().all(|x| x.finished_at.is_some()), "saved as failed");
+}

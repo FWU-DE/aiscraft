@@ -56,3 +56,4 @@ mod windows;
 pub mod worksheet;
 
 pub use app::{AisCraftApp, PanelLayout, UiRequest};
+pub use kit::hidden_side_rows;

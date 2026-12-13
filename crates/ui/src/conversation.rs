@@ -37,6 +37,9 @@ impl AisCraftApp {
             centered(ui, |ui| {
                 ui.add_space(12.0);
                 // Placeholders of „Namen schützen“ shown, copied and edited as the names (#55).
+                if self.state.focus_message.is_none() {
+                    self.focus_scrolled = None;
+                }
                 let msgs = self.engine.shown_messages(&self.state);
                 let last_assistant = msgs.iter().rposition(|m| m.role == Role::Assistant);
                 // The message with the current hit of Strg+F (#41): marked, and scrolled to once per step.
@@ -53,6 +56,15 @@ impl AisCraftApp {
                         Role::Tool if m.tool_result.as_ref().is_some_and(|r| r.from_view.is_some()) => self.view_entry(ui, m),
                         Role::Tool => continue,
                         _ => self.assistant_message(ui, m, Some(i) == last_assistant),
+                    }
+                    // A task's result that „Aufgaben“ jumped to (#196): marked, scrolled to once.
+                    if self.state.focus_message.as_deref() == Some(m.id.as_str()) {
+                        let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().min.y).expand2(egui::vec2(6.0, 4.0));
+                        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, self.tokens.accent), egui::StrokeKind::Outside);
+                        if self.focus_scrolled.as_deref() != Some(m.id.as_str()) {
+                            ui.scroll_to_rect(rect, Some(Align::Center));
+                            self.focus_scrolled = Some(m.id.clone());
+                        }
                     }
                     if let Some((q, n, id)) = &hit
                         && *id == m.id
