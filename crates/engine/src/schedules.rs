@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use aiscraft_core::{Conversation, Error, ErrorKind, Result, Role};
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use jiff::civil::{Date, DateTime as Wall, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -131,13 +133,13 @@ impl Cron {
 
     /// Does the rule fire in this minute? Day of month and weekday combine with OR when both are
     /// restricted, as in classic cron.
-    pub fn matches<T: Datelike + Timelike>(&self, t: &T) -> bool {
-        self.minutes.contains(&t.minute()) && self.hours.contains(&t.hour()) && self.on_day(t)
+    pub fn matches(&self, t: &Wall) -> bool {
+        self.minutes.contains(&(t.minute() as u32)) && self.hours.contains(&(t.hour() as u32)) && self.on_day(t.date())
     }
 
     /// Does the rule fire on this day (#197: the runs of a month)?
-    pub(crate) fn fires_on(&self, day: &chrono::NaiveDate) -> bool {
-        self.on_day(day)
+    pub(crate) fn fires_on(&self, day: &Date) -> bool {
+        self.on_day(*day)
     }
 
     /// How often the rule fires on a day it fires on.
@@ -146,22 +148,22 @@ impl Cron {
     }
 
     /// Does the rule fire on this day (month, day of month, weekday)?
-    fn on_day<T: Datelike>(&self, t: &T) -> bool {
-        let dom = self.days.contains(&t.day());
-        let dow = self.weekdays.contains(&t.weekday().num_days_from_sunday());
+    fn on_day(&self, t: Date) -> bool {
+        let dom = self.days.contains(&(t.day() as u32));
+        let dow = self.weekdays.contains(&(t.weekday().to_sunday_zero_offset() as u32));
         let day = match (self.any_day, self.any_weekday) {
             (true, true) => true,
             (false, true) => dom,
             (true, false) => dow,
             (false, false) => dom || dow,
         };
-        self.months.contains(&t.month()) && day
+        self.months.contains(&(t.month() as u32)) && day
     }
 
     /// The next time after `after` (ms) the rule fires, in local time; `None` when it never does
     /// within [`HORIZON_DAYS`] (a 30 February).
     pub fn next_after(&self, after_ms: i64) -> Option<i64> {
-        self.next_after_in(&Local, after_ms)
+        self.next_after_in(&TimeZone::system(), after_ms)
     }
 
     /// [`Cron::next_after`] in a given time zone. Walks day by day, not minute by minute, so a
@@ -171,10 +173,10 @@ impl Cron {
     /// Clock changes: a time the clock skips (02:30 on the spring-forward night) runs at the
     /// first minute after the gap, once; a time that happens twice (autumn) runs the first time
     /// only. So a daily schedule runs exactly once on both nights.
-    pub fn next_after_in<Tz: TimeZone>(&self, tz: &Tz, after_ms: i64) -> Option<i64> {
-        let mut day = tz.timestamp_millis_opt(after_ms).single()?.date_naive();
+    pub fn next_after_in(&self, tz: &TimeZone, after_ms: i64) -> Option<i64> {
+        let mut day = local_day(tz, after_ms)?;
         for _ in 0..=HORIZON_DAYS {
-            if self.on_day(&day) {
+            if self.on_day(day) {
                 let first = self
                     .hours
                     .iter()
@@ -186,7 +188,7 @@ impl Cron {
                     return first;
                 }
             }
-            day = day.succ_opt()?;
+            day = day.tomorrow().ok()?;
         }
         None
     }
@@ -197,13 +199,18 @@ pub const HORIZON_DAYS: u32 = 8 * 366;
 
 /// The instant of `h:m` local time on `day`: the earlier one when the clock goes back, the first
 /// minute after the gap when the clock skips it.
-fn local_run<Tz: TimeZone>(tz: &Tz, day: chrono::NaiveDate, h: u32, m: u32) -> Option<i64> {
-    let naive = day.and_hms_opt(h, m, 0)?;
-    if let Some(t) = tz.from_local_datetime(&naive).earliest() {
-        return Some(t.timestamp_millis());
+fn local_run(tz: &TimeZone, day: Date, h: u32, m: u32) -> Option<i64> {
+    let wall = day.to_datetime(Time::new(i8::try_from(h).ok()?, i8::try_from(m).ok()?, 0, 0).ok()?);
+    if let Some(t) = crate::earliest(tz, wall) {
+        return Some(t.as_millisecond());
     }
     // In the gap: the first local minute that exists (gaps are at most a few hours).
-    (1..=24 * 60).find_map(|k| tz.from_local_datetime(&(naive + chrono::Duration::minutes(k))).earliest()).map(|t| t.timestamp_millis())
+    (1..=24 * 60).find_map(|k| wall.checked_add(SignedDuration::from_mins(k)).ok().and_then(|w| crate::earliest(tz, w))).map(|t| t.as_millisecond())
+}
+
+/// The local day of a moment (ms) in `tz`; `None` outside the years jiff knows.
+fn local_day(tz: &TimeZone, ms: i64) -> Option<Date> {
+    Some(tz.to_datetime(Timestamp::from_millisecond(ms).ok()?).date())
 }
 
 // ---- storage --------------------------------------------------------------------------------
@@ -302,7 +309,7 @@ pub(crate) struct Clock {
 
 impl Clock {
     /// Decide what happens at `now`, in time zone `tz`. Pure, so tests can pass any time.
-    pub(crate) fn plan<Tz: TimeZone>(&mut self, tz: &Tz, all: &[Schedule], now: i64) -> Plan {
+    pub(crate) fn plan(&mut self, tz: &TimeZone, all: &[Schedule], now: i64) -> Plan {
         let mut plan = Plan::default();
         let active: Vec<&Schedule> = all.iter().filter(|s| s.enabled).collect();
         let woke = match self.last_tick {
@@ -354,7 +361,7 @@ impl Clock {
 /// One tick of the clock: report missed runs, start what is due.
 pub(crate) fn tick(c: &Ctx, clock: &mut Clock, now: i64) {
     let all = load(c);
-    let plan = clock.plan(&Local, &all, now);
+    let plan = clock.plan(&TimeZone::system(), &all, now);
     for (id, at, n, why) in plan.missed {
         if let Some(s) = all.iter().find(|s| s.id == id) {
             report_missed(c, s.clone(), at, n, why, now);
@@ -374,18 +381,18 @@ pub(crate) fn tick(c: &Ctx, clock: &mut Clock, now: i64) {
 /// `due` still looks back), and how many there were (counted up to [`MAX_COUNT`], within
 /// [`LOOK_BACK_MS`]). Not yet reported ones only. One-off schedules are never missed: they run
 /// late. Goes back day by day from the newest, so a rule every minute costs one day.
-fn missed_in<Tz: TimeZone>(tz: &Tz, s: &Schedule, now: i64) -> Option<(i64, usize)> {
+fn missed_in(tz: &TimeZone, s: &Schedule, now: i64) -> Option<(i64, usize)> {
     let rule = Cron::parse(s.cron.as_deref()?).ok()?;
     let until = now.saturating_sub(60_000);
     let from = s.last_run.unwrap_or(i64::MIN).max(s.created_at).max(s.missed_until.unwrap_or(i64::MIN)).max(until.saturating_sub(LOOK_BACK_MS));
     if from >= until {
         return None;
     }
-    let first = tz.timestamp_millis_opt(from).single()?.date_naive();
-    let mut day = tz.timestamp_millis_opt(until).single()?.date_naive();
+    let first = local_day(tz, from)?;
+    let mut day = local_day(tz, until)?;
     let (mut latest, mut n) = (None::<i64>, 0usize);
     while day >= first && n < MAX_COUNT {
-        if rule.on_day(&day) {
+        if rule.on_day(day) {
             for h in &rule.hours {
                 for m in &rule.minutes {
                     if let Some(t) = local_run(tz, day, *h, *m).filter(|t| *t > from && *t <= until) {
@@ -395,7 +402,7 @@ fn missed_in<Tz: TimeZone>(tz: &Tz, s: &Schedule, now: i64) -> Option<(i64, usiz
                 }
             }
         }
-        let Some(prev) = day.pred_opt() else { break };
+        let Ok(prev) = day.yesterday() else { break };
         day = prev;
     }
     latest.map(|t| (t, n))
@@ -418,15 +425,16 @@ pub(crate) fn missed_text(at: i64, n: usize, why: Missed, now: i64) -> String {
 }
 
 fn when_text(at: i64, now: i64) -> String {
-    let (Some(t), Some(n)) = (Local.timestamp_millis_opt(at).single(), Local.timestamp_millis_opt(now).single()) else {
+    let (Some(t), Some(n)) = (crate::local_at(at), crate::local_at(now)) else {
         return String::new();
     };
-    if t.date_naive() == n.date_naive() {
-        format!("um {}", t.format("%H:%M"))
-    } else if n.date_naive().pred_opt() == Some(t.date_naive()) {
-        format!("gestern um {}", t.format("%H:%M"))
+    let time = crate::strftime("%H:%M", &t);
+    if t.date() == n.date() {
+        format!("um {time}")
+    } else if n.date().yesterday().ok() == Some(t.date()) {
+        format!("gestern um {time}")
     } else {
-        format!("am {} um {}", t.format("%d.%m."), t.format("%H:%M"))
+        format!("am {} um {time}", crate::strftime("%d.%m.", &t))
     }
 }
 
@@ -524,10 +532,10 @@ pub fn for_conversation<'a>(all: &'a [Schedule], conv: &str) -> Option<&'a Sched
 /// `due_in` through [`Clock::plan`].
 #[cfg(test)]
 fn due(s: &Schedule, now: i64) -> bool {
-    due_in(&Local, s, now)
+    due_in(&TimeZone::system(), s, now)
 }
 
-fn due_in<Tz: TimeZone>(tz: &Tz, s: &Schedule, now: i64) -> bool {
+fn due_in(tz: &TimeZone, s: &Schedule, now: i64) -> bool {
     if let Some(at) = s.run_at {
         return s.last_run.is_none() && now >= at;
     }
@@ -691,22 +699,23 @@ pub fn parse_when(s: &str, now: i64) -> Option<i64> {
         };
         return now.checked_add(mins.checked_mul(60_000)?);
     }
-    let base = Local.timestamp_millis_opt(now).single()?;
+    let tz = TimeZone::system();
+    let base = local_day(&tz, now)?;
     let (day, time) = if let Some(rest) = t.strip_prefix("morgen") {
-        (base.date_naive().succ_opt()?, rest.trim())
+        (base.tomorrow().ok()?, rest.trim())
     } else if let Some(rest) = t.strip_prefix("heute") {
-        (base.date_naive(), rest.trim())
-    } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s.trim()) {
-        return Some(dt.timestamp_millis());
-    } else if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M") {
-        return Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp_millis());
-    } else if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%dT%H:%M") {
-        return Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp_millis());
+        (base, rest.trim())
+    } else if let Ok(dt) = s.trim().parse::<Timestamp>() {
+        return Some(dt.as_millisecond());
+    } else if let Ok(dt) = Wall::strptime("%Y-%m-%d %H:%M", s.trim()) {
+        return crate::earliest(&tz, dt).map(|d| d.as_millisecond());
+    } else if let Ok(dt) = Wall::strptime("%Y-%m-%dT%H:%M", s.trim()) {
+        return crate::earliest(&tz, dt).map(|d| d.as_millisecond());
     } else {
         return None;
     };
     let time = time.trim_start_matches("um").trim().trim_end_matches("uhr").trim();
-    let (h, m) = if time.is_empty() {
+    let (h, m): (u32, u32) = if time.is_empty() {
         (8, 0)
     } else {
         time.split_once(':')
@@ -714,8 +723,8 @@ pub fn parse_when(s: &str, now: i64) -> Option<i64> {
             .map(|(a, b)| (a.unwrap_or(99), b.unwrap_or(99)))
             .unwrap_or((time.parse().unwrap_or(99), 0))
     };
-    let dt = day.and_hms_opt(h, m, 0)?;
-    Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp_millis())
+    let dt = day.to_datetime(Time::new(i8::try_from(h).ok()?, i8::try_from(m).ok()?, 0, 0).ok()?);
+    crate::earliest(&tz, dt).map(|d| d.as_millisecond())
 }
 
 // ---- commands -------------------------------------------------------------------------------
@@ -879,50 +888,20 @@ pub(crate) async fn run_now(c: Ctx, p: Value) -> Result<Value> {
 mod tests {
     use super::*;
 
-    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> chrono::DateTime<Local> {
-        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).single().unwrap()
+    /// A local time in the machine's zone, as the app uses it.
+    fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> jiff::ZonedDateTime {
+        jiff::civil::date(y, mo, d).at(h, mi, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap()
     }
 
-    /// Berlin in 2026, independent of the machine's zone: summer time from 29 March 01:00 UTC
-    /// to 25 October 01:00 UTC.
-    #[derive(Debug, Clone, Copy)]
-    struct Berlin;
-
-    fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> chrono::NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(y, mo, d).unwrap().and_hms_opt(h, mi, 0).unwrap()
+    /// Berlin, independent of the machine's zone and of a time-zone database: summer time from
+    /// the last Sunday in March 01:00 UTC to the last Sunday in October 01:00 UTC (in 2026:
+    /// 29 March and 25 October).
+    fn berlin() -> TimeZone {
+        TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap()
     }
 
-    fn ms(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
-        utc(y, mo, d, h, mi).and_utc().timestamp_millis()
-    }
-
-    impl TimeZone for Berlin {
-        type Offset = chrono::FixedOffset;
-        fn from_offset(_: &chrono::FixedOffset) -> Self {
-            Berlin
-        }
-        fn offset_from_local_date(&self, d: &chrono::NaiveDate) -> chrono::LocalResult<chrono::FixedOffset> {
-            self.offset_from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap())
-        }
-        fn offset_from_local_datetime(&self, local: &chrono::NaiveDateTime) -> chrono::LocalResult<chrono::FixedOffset> {
-            let fits: Vec<chrono::FixedOffset> = [2, 1]
-                .into_iter()
-                .map(|h| chrono::FixedOffset::east_opt(h * 3600).unwrap())
-                .filter(|o| self.offset_from_utc_datetime(&(*local - chrono::Duration::seconds(o.local_minus_utc().into()))) == *o)
-                .collect();
-            match fits.as_slice() {
-                [one] => chrono::LocalResult::Single(*one),
-                [a, b] => chrono::LocalResult::Ambiguous(*a, *b),
-                _ => chrono::LocalResult::None,
-            }
-        }
-        fn offset_from_utc_date(&self, d: &chrono::NaiveDate) -> chrono::FixedOffset {
-            self.offset_from_utc_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
-        }
-        fn offset_from_utc_datetime(&self, t: &chrono::NaiveDateTime) -> chrono::FixedOffset {
-            let summer = *t >= utc(2026, 3, 29, 1, 0) && *t < utc(2026, 10, 25, 1, 0);
-            chrono::FixedOffset::east_opt(if summer { 7200 } else { 3600 }).unwrap()
-        }
+    fn ms(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> i64 {
+        jiff::tz::Offset::UTC.to_timestamp(jiff::civil::date(y, mo, d).at(h, mi, 0, 0)).unwrap().as_millisecond()
     }
 
     /// Nod #1315: monthly and rare rules. The 31st skips short months, 29 February comes round
@@ -931,20 +910,21 @@ mod tests {
     fn monthly_and_rare_rules() {
         let on_31 = Cron::parse("0 8 31 * *").unwrap();
         // 31 Jan 09:00 Berlin (08:00 UTC): next is 31 March 08:00 Berlin, summer time (06:00 UTC).
-        assert_eq!(on_31.next_after_in(&Berlin, ms(2026, 1, 31, 8, 0)), Some(ms(2026, 3, 31, 6, 0)));
-        assert_eq!(on_31.next_after_in(&Berlin, ms(2026, 4, 1, 0, 0)), Some(ms(2026, 5, 31, 6, 0)), "not in April");
+        assert_eq!(on_31.next_after_in(&berlin(), ms(2026, 1, 31, 8, 0)), Some(ms(2026, 3, 31, 6, 0)));
+        assert_eq!(on_31.next_after_in(&berlin(), ms(2026, 4, 1, 0, 0)), Some(ms(2026, 5, 31, 6, 0)), "not in April");
         let leap = Cron::parse("0 0 29 2 *").unwrap();
-        assert_eq!(leap.next_after_in(&Berlin, ms(2026, 3, 1, 0, 0)), Some(ms(2028, 2, 28, 23, 0)));
-        assert_eq!(leap.next_after(at(2026, 3, 1, 0, 0).timestamp_millis()), Some(at(2028, 2, 29, 0, 0).timestamp_millis()));
+        assert_eq!(leap.next_after_in(&berlin(), ms(2026, 3, 1, 0, 0)), Some(ms(2028, 2, 28, 23, 0)));
+        assert_eq!(leap.next_after(at(2026, 3, 1, 0, 0).timestamp().as_millisecond()), Some(at(2028, 2, 29, 0, 0).timestamp().as_millisecond()));
         let yearly = Cron::parse("0 7 1 9 *").unwrap();
-        assert_eq!(yearly.next_after_in(&Berlin, ms(2026, 9, 1, 6, 0)), Some(ms(2027, 9, 1, 6, 0)));
+        // 07:00 Berlin on 1 September 2027 is summer time, 05:00 UTC.
+        assert_eq!(yearly.next_after_in(&berlin(), ms(2026, 9, 1, 6, 0)), Some(ms(2027, 9, 1, 5, 0)));
         let never = Cron::parse("0 9 30 2 *").unwrap();
         assert_eq!(never.next_after(now_ms()), None);
         assert!(check_rule("0 9 30 2 *").is_err() && check_rule("0 0 29 2 *").is_ok() && check_rule("0 8 31 * *").is_ok());
         // Every first Monday-or-1st (cron's OR) and the last days of the month by list.
         let ends = Cron::parse("0 18 28-31 * *").unwrap();
-        assert_eq!(ends.next_after_in(&Berlin, ms(2026, 2, 27, 0, 0)), Some(ms(2026, 2, 28, 17, 0)));
-        assert_eq!(ends.next_after_in(&Berlin, ms(2026, 2, 28, 18, 0)), Some(ms(2026, 3, 28, 17, 0)));
+        assert_eq!(ends.next_after_in(&berlin(), ms(2026, 2, 27, 0, 0)), Some(ms(2026, 2, 28, 17, 0)));
+        assert_eq!(ends.next_after_in(&berlin(), ms(2026, 2, 28, 18, 0)), Some(ms(2026, 3, 28, 17, 0)));
     }
 
     /// Clock changes: 02:30 on the spring night (skipped) runs once at 03:00; on the autumn night
@@ -953,11 +933,11 @@ mod tests {
     fn clock_changes_run_once() {
         let rule = Cron::parse("30 2 * * *").unwrap();
         // Spring: 29 March, 02:00–03:00 does not exist; 03:00 local is 01:00 UTC.
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 3, 28, 12, 0)), Some(ms(2026, 3, 29, 1, 0)));
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 3, 29, 1, 0)), Some(ms(2026, 3, 30, 0, 30)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 3, 28, 12, 0)), Some(ms(2026, 3, 29, 1, 0)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 3, 29, 1, 0)), Some(ms(2026, 3, 30, 0, 30)));
         // Autumn: 25 October, 02:30 happens at 00:30 and 01:30 UTC; only the first counts.
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 10, 24, 12, 0)), Some(ms(2026, 10, 25, 0, 30)));
-        assert_eq!(rule.next_after_in(&Berlin, ms(2026, 10, 25, 0, 30)), Some(ms(2026, 10, 26, 1, 30)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 10, 24, 12, 0)), Some(ms(2026, 10, 25, 0, 30)));
+        assert_eq!(rule.next_after_in(&berlin(), ms(2026, 10, 25, 0, 30)), Some(ms(2026, 10, 26, 1, 30)));
         // The daily run in the skipped hour is due once after the gap, and not again in the repeated hour.
         let s = Schedule {
             id: "s".into(),
@@ -977,27 +957,56 @@ mod tests {
             missed_until: None,
             run_tokens: None,
         };
-        assert!(due_in(&Berlin, &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
+        assert!(due_in(&berlin(), &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
         let ran = Schedule { last_run: Some(ms(2026, 10, 25, 0, 30) + 5_000), ..s };
-        assert!(due_in(&Berlin, &Schedule { last_run: Some(ms(2026, 10, 24, 0, 30)), ..ran.clone() }, ms(2026, 10, 25, 0, 30) + 5_000));
-        assert!(!due_in(&Berlin, &ran, ms(2026, 10, 25, 1, 30) + 5_000), "02:30 again an hour later does not run again");
+        assert!(due_in(&berlin(), &Schedule { last_run: Some(ms(2026, 10, 24, 0, 30)), ..ran.clone() }, ms(2026, 10, 25, 0, 30) + 5_000));
+        assert!(!due_in(&berlin(), &ran, ms(2026, 10, 25, 1, 30) + 5_000), "02:30 again an hour later does not run again");
+    }
+
+    /// `local_run` itself (#109): a wall-clock time the clock skips becomes the first minute
+    /// after the gap, one it shows twice the earlier instant, any other time its one instant.
+    #[test]
+    fn local_run_in_the_gap_and_the_fold() {
+        let tz = berlin();
+        let day = |m: i8, d: i8| jiff::civil::date(2026, m, d);
+        // Spring, 29 March: 02:00–02:59 do not exist; each runs at 03:00 local (01:00 UTC).
+        for m in [0, 1, 30, 59] {
+            assert_eq!(local_run(&tz, day(3, 29), 2, m), Some(ms(2026, 3, 29, 1, 0)), "02:{m:02}");
+        }
+        assert_eq!(local_run(&tz, day(3, 29), 1, 59), Some(ms(2026, 3, 29, 0, 59)), "before the gap");
+        assert_eq!(local_run(&tz, day(3, 29), 3, 1), Some(ms(2026, 3, 29, 1, 1)), "after the gap");
+        // Autumn, 25 October: 02:00–02:59 happen twice (00:xx and 01:xx UTC); the first counts.
+        assert_eq!(local_run(&tz, day(10, 25), 2, 0), Some(ms(2026, 10, 25, 0, 0)));
+        assert_eq!(local_run(&tz, day(10, 25), 2, 30), Some(ms(2026, 10, 25, 0, 30)));
+        assert_eq!(local_run(&tz, day(10, 25), 2, 59), Some(ms(2026, 10, 25, 0, 59)));
+        assert_eq!(local_run(&tz, day(10, 25), 1, 59), Some(ms(2026, 10, 24, 23, 59)), "before the fold");
+        assert_eq!(local_run(&tz, day(10, 25), 3, 0), Some(ms(2026, 10, 25, 2, 0)), "after the fold");
+        // Ordinary days and times that do not exist at all.
+        assert_eq!(local_run(&tz, day(1, 15), 7, 0), Some(ms(2026, 1, 15, 6, 0)));
+        assert_eq!(local_run(&tz, day(7, 15), 7, 0), Some(ms(2026, 7, 15, 5, 0)));
+        assert_eq!(local_run(&tz, day(7, 15), 24, 0), None);
+        assert_eq!(local_run(&tz, day(7, 15), 7, 60), None);
+        assert_eq!(local_run(&tz, day(7, 15), 300, 0), None);
+        // `earliest` alone (parse_when, connected calendars): nothing in the gap, the first in the fold.
+        assert_eq!(crate::earliest(&tz, day(3, 29).at(2, 30, 0, 0)), None);
+        assert_eq!(crate::earliest(&tz, day(10, 25).at(2, 30, 0, 0)).map(|t| t.as_millisecond()), Some(ms(2026, 10, 25, 0, 30)));
     }
 
     #[test]
     fn cron_rules() {
         let weekdays_7 = Cron::parse("0 7 * * 1-5").unwrap();
-        assert!(weekdays_7.matches(&at(2026, 11, 23, 7, 0))); // Monday
-        assert!(!weekdays_7.matches(&at(2026, 11, 22, 7, 0))); // Sunday
-        assert!(!weekdays_7.matches(&at(2026, 11, 23, 7, 1)));
+        assert!(weekdays_7.matches(&at(2026, 11, 23, 7, 0).datetime())); // Monday
+        assert!(!weekdays_7.matches(&at(2026, 11, 22, 7, 0).datetime())); // Sunday
+        assert!(!weekdays_7.matches(&at(2026, 11, 23, 7, 1).datetime()));
         let every_15 = Cron::parse("*/15 * * * *").unwrap();
-        assert!(every_15.matches(&at(2026, 1, 1, 3, 45)) && !every_15.matches(&at(2026, 1, 1, 3, 46)));
+        assert!(every_15.matches(&at(2026, 1, 1, 3, 45).datetime()) && !every_15.matches(&at(2026, 1, 1, 3, 46).datetime()));
         let sunday = Cron::parse("30 18 * * 7").unwrap();
-        assert!(sunday.matches(&at(2026, 11, 22, 18, 30)));
+        assert!(sunday.matches(&at(2026, 11, 22, 18, 30).datetime()));
         // Day of month OR weekday when both are given.
         let either = Cron::parse("0 9 1 * 1").unwrap();
-        assert!(either.matches(&at(2026, 12, 1, 9, 0)) && either.matches(&at(2026, 11, 23, 9, 0)));
-        let next = weekdays_7.next_after(at(2026, 11, 21, 12, 0).timestamp_millis()).unwrap();
-        assert_eq!(next, at(2026, 11, 23, 7, 0).timestamp_millis());
+        assert!(either.matches(&at(2026, 12, 1, 9, 0).datetime()) && either.matches(&at(2026, 11, 23, 9, 0).datetime()));
+        let next = weekdays_7.next_after(at(2026, 11, 21, 12, 0).timestamp().as_millisecond()).unwrap();
+        assert_eq!(next, at(2026, 11, 23, 7, 0).timestamp().as_millisecond());
         for bad in ["", "* * * *", "61 * * * *", "* * * * 8", "*/0 * * * *", "a b c d e", "5-1 * * * *"] {
             assert!(Cron::parse(bad).is_err(), "{bad}");
         }
@@ -1027,9 +1036,9 @@ mod tests {
     /// Ticks every 20 s from `from` to `to` (both included); the runs started on the way.
     fn ticks(clock: &mut Clock, all: &[Schedule], from: i64, to: i64) -> Vec<(i64, Plan)> {
         let mut out = Vec::new();
-        let mut t = from;
+        let (tz, mut t) = (berlin(), from);
         while t <= to {
-            let plan = clock.plan(&Berlin, all, t);
+            let plan = clock.plan(&tz, all, t);
             if plan != Plan::default() {
                 out.push((t, plan));
             }
@@ -1044,15 +1053,15 @@ mod tests {
     fn missed_runs_are_found_at_the_start() {
         let s = daily_at_seven(ms(2026, 12, 1, 12, 0));
         let start = ms(2026, 12, 3, 9, 0);
-        let plan = Clock::default().plan(&Berlin, std::slice::from_ref(&s), start);
+        let plan = Clock::default().plan(&berlin(), std::slice::from_ref(&s), start);
         assert_eq!(plan.run, Vec::<String>::new(), "missed runs are not made up");
         assert_eq!(plan.missed, vec![("s".to_string(), ms(2026, 12, 3, 6, 0), 2, Missed::NotRunning)], "07:00 Berlin on 2 and 3 December");
         let told = Schedule { missed_until: Some(ms(2026, 12, 3, 6, 0)), ..s.clone() };
-        assert!(Clock::default().plan(&Berlin, &[told], start).missed.is_empty(), "told once");
+        assert!(Clock::default().plan(&berlin(), &[told], start).missed.is_empty(), "told once");
         let ran = Schedule { last_run: Some(ms(2026, 12, 3, 6, 0)), ..s.clone() };
-        assert!(Clock::default().plan(&Berlin, &[ran], start).missed.is_empty());
+        assert!(Clock::default().plan(&berlin(), &[ran], start).missed.is_empty());
         let paused = Schedule { enabled: false, ..s };
-        assert_eq!(Clock::default().plan(&Berlin, &[paused], start), Plan::default());
+        assert_eq!(Clock::default().plan(&berlin(), &[paused], start), Plan::default());
     }
 
     /// #194, as Nod v0.10.7: after a sleep the computer must stay awake for SETTLE_MS before a
@@ -1076,7 +1085,7 @@ mod tests {
         let mut clock = Clock::default();
         ticks(&mut clock, &all, six, six + 40_000);
         let late = ms(2026, 12, 3, 6, 30);
-        let plan = clock.plan(&Berlin, &all, late);
+        let plan = clock.plan(&berlin(), &all, late);
         assert_eq!(plan.missed, vec![("s".to_string(), ms(2026, 12, 3, 6, 0), 1, Missed::Slept)]);
         assert!(ticks(&mut clock, &all, late + TICK_MS, late + 10 * 60_000).is_empty(), "never started late");
     }
@@ -1092,23 +1101,25 @@ mod tests {
         let blink = ms(2026, 12, 3, 6, 0) + 10_000;
         assert!(ticks(&mut clock, &all, blink, blink + 40_000).is_empty(), "held while settling");
         let morning = ms(2026, 12, 3, 7, 0);
-        let plan = clock.plan(&Berlin, &all, morning);
+        let plan = clock.plan(&berlin(), &all, morning);
         assert!(plan.run.is_empty());
         assert_eq!(plan.missed, vec![("s".to_string(), ms(2026, 12, 3, 6, 0), 1, Missed::Slept)]);
     }
 
     #[test]
     fn missed_and_failed_runs_read_as_one_sentence() {
-        let now = at(2026, 12, 3, 9, 0).timestamp_millis();
-        let today = at(2026, 12, 3, 7, 0).timestamp_millis();
+        let now = at(2026, 12, 3, 9, 0).timestamp().as_millisecond();
+        let today = at(2026, 12, 3, 7, 0).timestamp().as_millisecond();
         let text = missed_text(today, 1, Missed::Slept, now);
         assert_eq!(
             text,
             "Der Lauf um 07:00 ist ausgefallen: Der Rechner hat zu der Zeit geschlafen. Verpasste Läufe werden nicht nachgeholt; „Jetzt ausführen“ startet ihn sofort."
         );
-        let older = at(2026, 12, 1, 7, 0).timestamp_millis();
+        let older = at(2026, 12, 1, 7, 0).timestamp().as_millisecond();
         assert!(missed_text(older, 3, Missed::NotRunning, now).starts_with("Der Lauf am 01.12. um 07:00 (und 2 frühere) ist ausgefallen: AIS.ChatCraft lief"));
-        assert!(missed_text(at(2026, 12, 2, 7, 0).timestamp_millis(), 2, Missed::Slept, now).starts_with("Der Lauf gestern um 07:00 (und ein früherer)"));
+        assert!(
+            missed_text(at(2026, 12, 2, 7, 0).timestamp().as_millisecond(), 2, Missed::Slept, now).starts_with("Der Lauf gestern um 07:00 (und ein früherer)")
+        );
         assert!(failure_text(&Error::auth("x")).contains("neu anmelden"));
         assert!(failure_text(&Error::network("x")).contains("nicht erreichbar"));
         assert!(failure_text(&Error::new(ErrorKind::Busy, "429 Too Many Requests")).contains("429 Too Many Requests"));
@@ -1134,7 +1145,7 @@ mod tests {
             missed_until: None,
             run_tokens: None,
         };
-        let seven = at(2026, 11, 23, 7, 0).timestamp_millis() + 5_000;
+        let seven = at(2026, 11, 23, 7, 0).timestamp().as_millisecond() + 5_000;
         assert!(due(&s, seven));
         let ran = Schedule { last_run: Some(seven), ..s.clone() };
         assert!(!due(&ran, seven + 20_000), "not twice in the same minute");
@@ -1145,12 +1156,12 @@ mod tests {
 
     #[test]
     fn when_phrases() {
-        let now = at(2026, 11, 23, 12, 0).timestamp_millis();
+        let now = at(2026, 11, 23, 12, 0).timestamp().as_millisecond();
         assert_eq!(parse_when("in 30 min", now), Some(now + 30 * 60_000));
         assert_eq!(parse_when("in 2 Tagen", now), Some(now + 2 * 86_400_000));
-        assert_eq!(parse_when("morgen 7:30", now), Some(at(2026, 11, 24, 7, 30).timestamp_millis()));
-        assert_eq!(parse_when("morgen", now), Some(at(2026, 11, 24, 8, 0).timestamp_millis()));
-        assert_eq!(parse_when("2026-12-04 08:00", now), Some(at(2026, 12, 4, 8, 0).timestamp_millis()));
+        assert_eq!(parse_when("morgen 7:30", now), Some(at(2026, 11, 24, 7, 30).timestamp().as_millisecond()));
+        assert_eq!(parse_when("morgen", now), Some(at(2026, 11, 24, 8, 0).timestamp().as_millisecond()));
+        assert_eq!(parse_when("2026-12-04 08:00", now), Some(at(2026, 12, 4, 8, 0).timestamp().as_millisecond()));
         assert_eq!(parse_when("heute um 25:00", now), None);
         assert_eq!(parse_when("irgendwann", now), None);
         assert_eq!(parse_when("in 99999999999999 Wochen", now), None);

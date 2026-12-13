@@ -3,8 +3,6 @@
 //! shows the expected tokens (and dollars, where the price is known) of one run next to the
 //! month. Everything here is deterministic: no model call, nothing guessed from text.
 
-use chrono::{Datelike, Local, TimeZone};
-
 use crate::State;
 use crate::schedules::{Cron, Schedule};
 
@@ -150,12 +148,12 @@ fn capitalize(s: &str) -> String {
 
 /// A time once, in plain words: „Einmalig am Mo, 14.12.2026 um 7:30“.
 pub fn once_text(at_ms: i64) -> String {
-    match Local.timestamp_millis_opt(at_ms).single() {
+    match crate::local_at(at_ms) {
         Some(t) => format!(
             "Einmalig am {}, {} um {}",
-            WEEKDAYS_SHORT.get(t.weekday().num_days_from_sunday() as usize).copied().unwrap_or(""),
-            t.format("%d.%m.%Y"),
-            t.format("%-H:%M")
+            WEEKDAYS_SHORT.get(t.weekday().to_sunday_zero_offset() as usize).copied().unwrap_or(""),
+            crate::strftime("%d.%m.%Y", &t),
+            crate::strftime("%-H:%M", &t)
         ),
         None => "Einmalig".into(),
     }
@@ -229,8 +227,8 @@ fn dollars(usd: f64) -> String {
 /// Runs of a cron rule in the 30 days from `from_ms`: runs per day times the days it fires on.
 pub fn runs_in_30_days(rule: &str, from_ms: i64) -> Option<u64> {
     let cron = Cron::parse(rule).ok()?;
-    let start = Local.timestamp_millis_opt(from_ms).single()?.date_naive();
-    let days = (0..30).filter_map(|i| start.checked_add_days(chrono::Days::new(i))).filter(|d| cron.fires_on(d)).count() as u64;
+    let start = crate::local_at(from_ms)?.date();
+    let days = (0..30_i64).filter_map(|i| start.checked_add(jiff::Span::new().days(i)).ok()).filter(|d| cron.fires_on(d)).count() as u64;
     Some(days.saturating_mul(cron.runs_per_day()))
 }
 
@@ -343,7 +341,11 @@ mod tests {
 
     #[test]
     fn runs_per_month_and_the_cost_text() {
-        let now = Local.with_ymd_and_hms(2026, 12, 14, 6, 0, 0).single().map(|t| t.timestamp_millis()).unwrap_or_default();
+        let now = jiff::civil::date(2026, 12, 14)
+            .at(6, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .map(|t| t.timestamp().as_millisecond())
+            .unwrap_or_default();
         // 14 Dec 2026 is a Monday: 30 days hold 22 weekdays (incl. the holidays; cron knows none).
         assert_eq!(runs_in_30_days("0 7 * * 1-5", now), Some(22));
         assert_eq!(runs_in_30_days("*/30 * * * *", now), Some(30 * 48));

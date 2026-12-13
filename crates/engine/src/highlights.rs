@@ -152,19 +152,20 @@ const MONTHS: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Jul
 
 /// `2026-12-12T19:00:00+01:00` → „Sa, 12. Dez. 2026, 19:00“; anything else stays as it is.
 fn readable_date(s: &str) -> Option<String> {
-    use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
+    use jiff::civil::{Date, DateTime};
     let t = s.trim();
-    let (date, time): (NaiveDate, Option<(u32, u32)>) = if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(t) {
-        (dt.date_naive(), Some((dt.hour(), dt.minute())))
-    } else if let Some(dt) =
-        ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"].iter().find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
-    {
+    let (date, time): (Date, Option<(i8, i8)>) = if let Ok(ts) = t.parse::<jiff::Timestamp>() {
+        // The wall clock in the offset the text gives, as written.
+        let offset = jiff::fmt::temporal::Pieces::parse(t).ok().and_then(|p| p.to_numeric_offset()).unwrap_or(jiff::tz::Offset::UTC);
+        let dt = offset.to_datetime(ts);
+        (dt.date(), Some((dt.hour(), dt.minute())))
+    } else if let Some(dt) = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"].iter().find_map(|f| DateTime::strptime(f, t).ok()) {
         (dt.date(), Some((dt.hour(), dt.minute())))
     } else {
-        (NaiveDate::parse_from_str(t, "%Y-%m-%d").ok()?, None)
+        (Date::strptime("%Y-%m-%d", t).ok()?, None)
     };
-    let wd = WEEKDAYS.get(date.weekday().num_days_from_monday() as usize)?;
-    let mon = MONTHS.get(date.month0() as usize)?;
+    let wd = WEEKDAYS.get(date.weekday().to_monday_zero_offset() as usize)?;
+    let mon = MONTHS.get(usize::try_from(date.month() - 1).ok()?)?;
     let mut out = format!("{wd}, {}. {mon} {}", date.day(), date.year());
     if let Some((h, m)) = time {
         out.push_str(&format!(", {h:02}:{m:02}"));
