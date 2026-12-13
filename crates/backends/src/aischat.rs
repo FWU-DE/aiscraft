@@ -1156,7 +1156,7 @@ mod tests {
         );
         let err = map_action_event(ActionEvent::Result(json!({"success":false,"error":{"name":"TokenPointsExceededError","message":"x","statusCode":429}})))
             .unwrap_err();
-        assert_eq!(err.kind, aiscraft_core::ErrorKind::Busy);
+        assert_eq!(err.kind, aiscraft_core::ErrorKind::Quota, "also inside the wrapper (#168)");
         let err = map_action_event(ActionEvent::Result(json!({"success":false,"error":"$Z"}))).unwrap_err();
         assert!(err.message.contains("Unerwarteter Fehler"), "{}", err.message);
     }
