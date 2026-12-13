@@ -1,6 +1,6 @@
 //! Backup models (#66, Nod 0.9.5 "Continue on the owner's backup models when a model request
 //! fails"): when a model request fails because of the model (overloaded, a server error, a
-//! timeout, the quota used up: `ErrorKind::Busy`), the answer continues on the next model of the
+//! timeout: `ErrorKind::Busy`; the quota used up: `ErrorKind::Quota`, #168), the answer continues on the next model of the
 //! owner's ordered list, and says which one stepped in and why. Errors about the content (a
 //! content filter, `ResponsibleAIError`, invalid input) never switch.
 //!
@@ -38,7 +38,7 @@ pub(crate) struct Next {
 
 /// Whether this error is the model's (and another model may do better).
 pub(crate) fn switches(e: &Error) -> bool {
-    e.kind == ErrorKind::Busy
+    matches!(e.kind, ErrorKind::Busy | ErrorKind::Quota)
 }
 
 /// The backup models a chat may continue on, in the owner's order.

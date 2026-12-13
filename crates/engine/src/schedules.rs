@@ -451,6 +451,9 @@ pub(crate) fn failure_text(e: &Error) -> String {
         ErrorKind::Busy => format!(
             "Der Lauf ist fehlgeschlagen: Das Modell konnte gerade nicht antworten ({detail}). „Jetzt ausführen“ versucht es noch einmal, sonst ein anderes Modell wählen."
         ),
+        ErrorKind::Quota => format!(
+            "Der Lauf ist fehlgeschlagen: Das Kontingent für dieses Modell ist aufgebraucht ({detail}). Erst nach dem Auffüllen wieder ausführen oder ein anderes Modell wählen."
+        ),
         ErrorKind::Cancelled => "Der Lauf wurde abgebrochen, bevor die Antwort fertig war.".into(),
         ErrorKind::Refused => format!("Der Lauf wurde abgelehnt: {detail}"),
         _ => format!("Der Lauf ist fehlgeschlagen: {detail}"),
@@ -1123,6 +1126,7 @@ mod tests {
         assert!(failure_text(&Error::auth("x")).contains("neu anmelden"));
         assert!(failure_text(&Error::network("x")).contains("nicht erreichbar"));
         assert!(failure_text(&Error::new(ErrorKind::Busy, "429 Too Many Requests")).contains("429 Too Many Requests"));
+        assert!(failure_text(&Error::new(ErrorKind::Quota, "402")).contains("Kontingent"));
     }
 
     #[test]

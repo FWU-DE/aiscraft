@@ -82,7 +82,9 @@ pub fn action(kind: Option<ErrorKind>, retry: bool, schedule: bool) -> Option<Er
         ErrorKind::Busy if schedule => Some(ErrorAction::RunNow),
         ErrorKind::Busy | ErrorKind::NotFound | ErrorKind::Invalid => Some(ErrorAction::OtherModel),
         ErrorKind::Protocol | ErrorKind::Unsupported => Some(ErrorAction::Report),
-        // Kinds added later (e.g. a used-up quota): the model's, so another may answer (#66).
+        // Sending again does not help until the quota is refilled, also for a schedule (#168).
+        ErrorKind::Quota => Some(ErrorAction::OtherModel),
+        // Kinds added later: the model's, so another may answer (#66).
         #[allow(unreachable_patterns)]
         _ => Some(ErrorAction::OtherModel),
     }
@@ -97,6 +99,7 @@ pub fn summary(kind: ErrorKind) -> Option<&'static str> {
         ErrorKind::Protocol => "Der Dienst hat etwas geantwortet, das AIS.ChatCraft nicht versteht.",
         ErrorKind::Refused => "Der Dienst hat die Anfrage abgelehnt.",
         ErrorKind::Busy => "Das Modell kann gerade nicht antworten.",
+        ErrorKind::Quota => "Das Kontingent für dieses Modell ist aufgebraucht.",
         ErrorKind::NotFound => "Das Modell oder der Chat ist beim Dienst nicht (mehr) da.",
         ErrorKind::Invalid => "Der Dienst hat die Anfrage so nicht angenommen.",
         ErrorKind::Cancelled => "Abgebrochen.",
@@ -167,6 +170,10 @@ mod tests {
         assert_eq!(action(None, false, false), None);
         assert_eq!(action(None, false, true), Some(RunNow), "a schedule's own notice");
         assert!(summary(K::Busy).is_some() && summary(K::Storage).is_none());
+        // A used-up quota (#168): no retry, not even „Jetzt ausführen“, but another model may answer.
+        assert_eq!(action(Some(K::Quota), false, false), Some(ErrorAction::OtherModel));
+        assert_eq!(action(Some(K::Quota), false, true), Some(ErrorAction::OtherModel));
+        assert!(summary(K::Quota).is_some_and(|s| s.contains("Kontingent")));
     }
 
     #[test]

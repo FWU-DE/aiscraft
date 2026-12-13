@@ -426,8 +426,10 @@ fn running_tasks_show_in_the_status_line_and_end_as_a_card() {
 /// at another service without the owner's consent.
 #[test]
 fn a_backup_model_steps_in_when_the_model_fails() {
-    let (engine, first, seen) = engine_with(r#"{"data":[{"id":"m"},{"id":"b"},{"id":"f"}]}"#, |body| {
-        if body.contains(r#""model":"m""#) {
+    let (engine, first, seen) = engine_with(r#"{"data":[{"id":"m"},{"id":"b"},{"id":"f"},{"id":"q"}]}"#, |body| {
+        if body.contains(r#""model":"q""#) {
+            Reply::Status(402, r#"{"error":{"message":"Guthaben aufgebraucht"}}"#)
+        } else if body.contains(r#""model":"m""#) {
             Reply::Status(503, r#"{"error":{"message":"Das Modell ist überlastet"}}"#)
         } else if body.contains(r#""model":"f""#) {
             Reply::Status(400, r#"{"error":{"message":"Vom Inhaltsfilter blockiert"}}"#)
@@ -450,6 +452,14 @@ fn a_backup_model_steps_in_when_the_model_fails() {
     assert!(note.contains("Ersatzmodell b") && note.contains("überlastet"), "{note}");
     let models: Vec<&str> = seen.lock().unwrap().iter().rev().take(2).map(|r| if r.contains(r#""model":"b""#) { "b" } else { "m" }).collect();
     assert_eq!(models, ["b", "m"], "first the chosen model, then the backup");
+
+    // A used-up quota (402, #168) switches too.
+    engine.call("chat.select_model", json!({"backend": first, "model": "q"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let a = last(&engine);
+    assert_eq!(a.content, "Antwort vom Ersatzmodell");
+    assert!(a.activity.iter().any(|s| s.label == crate::FALLBACK && s.detail.as_deref().is_some_and(|d| d.contains("Kontingent"))), "{:?}", a.activity);
 
     // A content error never switches.
     engine.call("chat.select_model", json!({"backend": first, "model": "f"})).unwrap();
@@ -490,6 +500,8 @@ fn retry_only_when_nothing_ran_and_the_cause_may_pass() {
     let (engine, _, seen) = engine_with(r#"{"data":[{"id":"m"}]}"#, move |body| {
         if body.contains("Netzprobe") {
             if up2.load(Ordering::SeqCst) { Reply::Text("Jetzt klappt es") } else { Reply::Status(503, r#"{"error":{"message":"Server überlastet"}}"#) }
+        } else if body.contains("Kein Guthaben") {
+            Reply::Status(402, r#"{"error":{"message":"Guthaben aufgebraucht"}}"#)
         } else if body.contains("Zu lang") {
             Reply::Status(400, r#"{"error":{"message":"Die Nachricht ist zu lang"}}"#)
         } else if body.contains("Fotosynthese") {
@@ -535,6 +547,13 @@ fn retry_only_when_nothing_ran_and_the_cause_may_pass() {
     let before = seen.lock().unwrap().len();
     assert!(engine.call("chat.retry", json!({})).is_err());
     assert_eq!(seen.lock().unwrap().len(), before, "no request for a refused retry");
+
+    // A used-up quota (402, #168): no retry, the error says it.
+    engine.call("chat.new", json!({})).unwrap();
+    assert!(engine.call("chat.send", json!({"text": "Kein Guthaben"})).is_err());
+    let quota = last(&engine);
+    assert!(!quota.retry, "sending again fails until the quota is refilled");
+    assert!(quota.error.as_deref().is_some_and(|e| e.contains("Kontingent") && e.contains("wieder aufgefüllt")), "{:?}", quota.error);
 
     // After a tool step: never offered, also when the server failed only afterwards.
     engine.call("chat.new", json!({})).unwrap();

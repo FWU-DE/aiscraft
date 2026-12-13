@@ -196,6 +196,7 @@ fn kind_name(k: ErrorKind) -> &'static str {
         ErrorKind::Protocol => "Antwort des Dienstes",
         ErrorKind::Refused => "Vom Dienst abgelehnt",
         ErrorKind::Busy => "Dienst ausgelastet",
+        ErrorKind::Quota => "Kontingent aufgebraucht",
         ErrorKind::NotFound => "Nicht gefunden",
         ErrorKind::Invalid => "Anfrage ungültig",
         ErrorKind::Unsupported => "Nicht unterstützt",
