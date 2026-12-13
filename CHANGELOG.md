@@ -3,6 +3,47 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.7.0 (2026-12-13)
+
+- **Bots für getrennte Aufgaben:** Über „+“ im neuen Abschnitt „Bots“ der Seitenleiste legst du
+  Helfer für eine Aufgabe an, zum Beispiel für Elternbriefe oder die Klassenfahrt. Jeder Bot hat
+  Namen, Farbe, Modell, eigene Anweisungen und einen eigenen Chat. Mit „Senden an“ gibst du
+  einen Text an einen anderen Bot weiter; „Namen schützen“ gilt dabei. Die AIS.chat-Assistenten
+  bleiben, wie sie sind.
+- **Alle Dokumente an einem Ort:** Die neue Seite „Dokumente“ zeigt alles, was AIS.ChatCraft für
+  dich erstellt hat. Du kannst suchen, nach Art filtern, sortieren, frühere Fassungen
+  wiederherstellen und in den Formaten herunterladen, die das Dokument wirklich hergibt.
+- **Aufgaben zeigen, wo sie stehen:** In der Seitenleiste siehst du, ob eine Aufgabe läuft, auf
+  dich wartet, gescheitert oder fertig ist. Ein Klick auf eine fertige Aufgabe springt zum
+  Ergebnis. Eine Aufgabe antwortet in der Sprache deiner letzten Nachricht.
+- **Zeitpläne sagen, was los ist:** Fällt ein Lauf aus, weil der Rechner schlief oder AIS.ChatCraft
+  nicht lief, oder scheitert er, steht im Chat des Zeitplans in einem Satz, warum, mit „Jetzt
+  ausführen“. Wacht der Rechner nur kurz auf, startet kein Lauf. Über der Monatsgrenze laufen
+  Zeitpläne nicht mehr und sagen das.
+- **Zeitpläne in Klartext und mit Kosten:** Schlägt AIS.ChatCraft einen Zeitplan vor, liest du
+  „Werktags um 7:00“ statt einer Regel, dazu die Kosten pro Lauf und für 30 Tage. Ein Zeitplan
+  darf lesen und Entwürfe schreiben; Senden braucht weiter deine Anweisung oder Regel.
+- **Fehler in einem Satz:** Scheitert eine Antwort, steht die Ursache in einem Satz da, mit einem
+  passenden Knopf: „Erneut versuchen“, „Anderes Modell wählen“, „Neu anmelden“ oder „Fehler
+  melden“. Bei zu vielen Anfragen nennt AIS.ChatCraft das Limit und die Wartezeit. Unter
+  Einstellungen › Dienste ist eine Verbindung mit Problem als „Braucht Aufmerksamkeit“ markiert.
+- **Fähigkeiten gehen nicht mehr verloren:** Ab 40 gelernten Vorgehen wird das am längsten
+  ungenutzte zurückgelegt statt gelöscht und lässt sich zurückholen. Selbst geschriebene oder
+  bearbeitete Vorgehen bleiben immer und werden nicht vom Modell geändert. Unter Einstellungen ›
+  Fähigkeiten kannst du ein Vorgehen einfügen, auch eines für einen anderen Assistenten, und
+  siehst vorher, wie es gespeichert wird.
+- **„Was kannst du?“:** AIS.ChatCraft antwortet mit einer kurzen Liste dessen, was bei dir
+  eingerichtet ist, ohne das Modell zu fragen.
+- **Ein Modell für Hintergrundarbeit:** Unter Einstellungen › Dienste wählst du, welches Modell
+  Zeitpläne und Aufgaben nutzen.
+- **Arabisch und Hebräisch:** Antworten in Schriften, die von rechts nach links laufen, stehen
+  rechtsbündig und mit passender Schrift.
+- **Weniger unnötige Rückfragen:** Die Sicherheitsprüfung hält eine Aktion nur noch auf, wenn ein
+  abweichender Wert wirklich in der Aktion steht.
+- **Weniger Schlüsselbund-Abfragen auf dem Mac:** Zugangsdaten liegen jetzt in einem Eintrag statt
+  in mehreren, dadurch fragt macOS seltener nach.
+- **Eigener Rechner:** Aktuelle Laufzeit von n8n Nod (v0.10.15).
+
 ## 0.6.2 (2026-12-10)
 
 - **AIS.chat antwortet wieder:** Seit Ende November kam bei AIS.chat oft nur „Der Dienst
