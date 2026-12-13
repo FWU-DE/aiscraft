@@ -26,6 +26,11 @@ finish-args:
   - --socket=pulseaudio
   # Session cookies and API keys live in the desktop's keychain (Secret Service).
   - --talk-name=org.freedesktop.secrets
+  # The AIS.chat sign-in starts the system's browser (or a browser Flatpak) on the host with
+  # `flatpak-spawn --host` and reads the session cookie over its local DevTools/BiDi port (#174).
+  # This lets the app run programs on the host, i.e. it leaves the sandbox; the owner decided so
+  # on 2026-12-13. Without it the sign-in would need the cookie pasted by hand.
+  - --talk-name=org.freedesktop.Flatpak
   # Exports land in Downloads; other files go through the file-chooser portal.
   - --filesystem=xdg-download
 modules:

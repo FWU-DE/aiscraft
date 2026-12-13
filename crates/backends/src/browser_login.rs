@@ -17,20 +17,44 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::aischat::SESSION_COOKIE;
+use crate::browser_host::{self, Probe};
 
-/// Browsers to try, most common first, per platform. `AISCRAFT_BROWSER` overrides.
+/// Browsers to try, most common first, per platform. `AISCRAFT_BROWSER` overrides. In the
+/// Flatpak they are looked for on the host (#174).
 pub fn candidates() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let mut seen = std::collections::HashSet::new();
+    // Chromium-based browsers first, wherever they were found.
+    let mut found: Vec<PathBuf> = browser_host::find(&probes(home.as_deref())).into_iter().filter(|p| seen.insert(p.clone())).collect();
+    found.sort_by_key(|p| engine_of(p) == Engine::Firefox && std::env::var_os("AISCRAFT_BROWSER").is_none_or(|b| Path::new(&b) != p));
+    found
+}
+
+/// Browser Flatpaks, by their application ID: the host starts them through
+/// `<installation>/exports/bin/<id>` (#174).
+const BROWSER_FLATPAKS: [&str; 7] = [
+    "com.google.Chrome",
+    "org.chromium.Chromium",
+    "com.microsoft.Edge",
+    "com.brave.Browser",
+    "com.vivaldi.Vivaldi",
+    "org.mozilla.firefox",
+    "io.gitlab.librewolf-community",
+];
+
+/// What [`candidates`] looks for, in order.
+fn probes(home: Option<&Path>) -> Vec<Probe> {
     let mut out = Vec::new();
     if let Ok(b) = std::env::var("AISCRAFT_BROWSER")
         && !b.is_empty()
     {
-        out.push(PathBuf::from(b));
+        out.push(Probe::Path(PathBuf::from(b)));
     }
     if cfg!(target_os = "macos") {
         for app in ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser", "Vivaldi"] {
-            out.push(PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}")));
+            out.push(Probe::Path(PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}"))));
         }
-        out.push(PathBuf::from("/Applications/Firefox.app/Contents/MacOS/firefox"));
+        out.push(Probe::Path(PathBuf::from("/Applications/Firefox.app/Contents/MacOS/firefox")));
     } else if cfg!(windows) {
         let roots: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"].iter().filter_map(|v| std::env::var(v).ok()).collect();
         for r in roots {
@@ -41,35 +65,37 @@ pub fn candidates() -> Vec<PathBuf> {
                 r"Chromium\Application\chrome.exe",
                 r"Mozilla Firefox\firefox.exe",
             ] {
-                out.push(Path::new(&r).join(rel));
+                out.push(Probe::Path(Path::new(&r).join(rel)));
             }
         }
     } else {
         for name in
             ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave-browser", "brave", "microsoft-edge-stable", "vivaldi-stable"]
         {
-            if let Some(p) = which(name) {
-                out.push(p);
-            }
+            out.push(Probe::Name(name));
         }
         // Snaps (Ubuntu's only Chromium) also when /snap/bin is not in PATH (started from a
         // launcher with a short PATH).
         for name in ["chromium", "brave"] {
-            out.push(Path::new("/snap/bin").join(name));
+            out.push(Probe::Path(Path::new("/snap/bin").join(name)));
         }
         // Firefox last: Ubuntu's default browser, the fallback when no Chromium is installed.
         for name in ["firefox", "firefox-esr"] {
-            if let Some(p) = which(name) {
-                out.push(p);
+            out.push(Probe::Name(name));
+        }
+        out.push(Probe::Path(PathBuf::from("/snap/bin/firefox")));
+        // Browser Flatpaks (Fedora Silverblue, Steam Deck, Endless), system-wide and per user.
+        let mut installs = vec![PathBuf::from("/var/lib/flatpak")];
+        if let Some(home) = home {
+            installs.push(home.join(".local/share/flatpak"));
+        }
+        for install in &installs {
+            for id in BROWSER_FLATPAKS {
+                out.push(Probe::Path(install.join("exports/bin").join(id)));
             }
         }
-        out.push(PathBuf::from("/snap/bin/firefox"));
     }
-    let mut seen = std::collections::HashSet::new();
-    // Chromium-based browsers first, wherever they were found.
-    let mut found: Vec<PathBuf> = out.into_iter().filter(|p| p.is_file() && seen.insert(p.clone())).collect();
-    found.sort_by_key(|p| engine_of(p) == Engine::Firefox && std::env::var_os("AISCRAFT_BROWSER").is_none_or(|b| Path::new(&b) != p));
-    found
+    out
 }
 
 /// How AIS.ChatCraft talks to a browser.
@@ -81,13 +107,14 @@ pub enum Engine {
     Firefox,
 }
 
-/// Firefox by its program name (also Ubuntu's `/usr/bin/firefox` launcher and LibreWolf), every
-/// other browser is Chromium-based.
+/// Firefox by its program name (also Ubuntu's `/usr/bin/firefox` launcher, LibreWolf and the
+/// Flatpak `org.mozilla.firefox`), every other browser is Chromium-based.
 pub fn engine_of(browser: &Path) -> Engine {
-    let name = browser.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = browser.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     if name.contains("firefox") || name.contains("librewolf") { Engine::Firefox } else { Engine::Chromium }
 }
 
+#[cfg(test)]
 fn which(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
 }
@@ -125,13 +152,34 @@ fn snap_name_of(browser: &Path, canonical: Option<&Path>, script: Option<&str>) 
 
 /// The snap of an installed browser (reads at most a small launcher script).
 fn snap_name(browser: &Path) -> Option<String> {
-    let canonical = std::fs::canonicalize(browser).ok();
-    let script = std::fs::metadata(browser)
-        .ok()
-        .filter(|m| m.len() <= 16 * 1024)
-        .and_then(|_| std::fs::read(browser).ok())
-        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    let canonical = browser_host::canonicalize(browser);
+    let script = browser_host::read_small(browser, 16 * 1024).map(|b| String::from_utf8_lossy(&b).into_owned());
     snap_name_of(browser, canonical.as_deref(), script.as_deref())
+}
+
+/// The application ID of a browser Flatpak started through its exported launcher
+/// (`…/flatpak/exports/bin/<id>`), if it is one.
+fn flatpak_id_of(browser: &Path) -> Option<String> {
+    let dir = browser.parent()?;
+    if !dir.ends_with("flatpak/exports/bin") {
+        return None;
+    }
+    let id = browser.file_name()?.to_str()?;
+    let valid = id.len() <= 255
+        && id.split('.').count() >= 3
+        && id.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+    valid.then(|| id.to_string())
+}
+
+/// A browser Flatpak may only write its own folders: the profile goes to its
+/// `~/.var/app/<id>/data`, named after the app's profile like for a snap.
+fn flatpak_profile_in(home: &Path, id: &str, profile: &Path) -> PathBuf {
+    home.join(".var").join("app").join(id).join("data").join(format!("aiscraft-browser-{:08x}", profile_hash(profile)))
+}
+
+/// FNV-1a of the app's profile path: stable across runs and Rust versions, unlike the std hasher.
+fn profile_hash(profile: &Path) -> u32 {
+    profile.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) as u32
 }
 
 /// Where the sign-in profile lives for this browser. A snap may not write hidden folders at the
@@ -141,11 +189,7 @@ fn snap_name(browser: &Path) -> Option<String> {
 /// app profiles keep two browser profiles.
 fn profile_in(home: Option<&Path>, snap: Option<&str>, profile: &Path) -> PathBuf {
     match (home, snap) {
-        (Some(home), Some(snap)) => {
-            // FNV-1a: stable across runs and Rust versions, unlike the std hasher.
-            let hash = profile.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-            home.join("snap").join(snap).join("common").join(format!("aiscraft-browser-{:08x}", hash as u32))
-        }
+        (Some(home), Some(snap)) => home.join("snap").join(snap).join("common").join(format!("aiscraft-browser-{:08x}", profile_hash(profile))),
         _ => profile.to_path_buf(),
     }
 }
@@ -154,10 +198,14 @@ fn profile_in(home: Option<&Path>, snap: Option<&str>, profile: &Path) -> PathBu
 /// app's profile folder `profile`.
 pub fn profile_for(browser: Option<&Path>, profile: &Path) -> PathBuf {
     let browser = browser.map(Path::to_path_buf).or_else(|| candidates().into_iter().next());
-    let snap = browser.as_deref().and_then(snap_name);
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     let engine = browser.as_deref().map_or(Engine::Chromium, engine_of);
-    profile_in(home.as_deref(), snap.as_deref(), &engine_profile(engine, profile))
+    let profile = engine_profile(engine, profile);
+    if let (Some(home), Some(id)) = (home.as_deref(), browser.as_deref().and_then(flatpak_id_of)) {
+        return flatpak_profile_in(home, &id, &profile);
+    }
+    let snap = browser.as_deref().and_then(snap_name);
+    profile_in(home.as_deref(), snap.as_deref(), &profile)
 }
 
 /// Firefox keeps its own profile next to the Chromium one: the two formats never share a folder,
@@ -336,7 +384,7 @@ fn port_file(engine: Engine) -> &'static str {
 }
 
 fn read_port(profile: &Path, engine: Engine) -> Option<u16> {
-    let text = std::fs::read_to_string(profile.join(port_file(engine))).ok()?;
+    let text = String::from_utf8(browser_host::read_small(&profile.join(port_file(engine)), 4096)?).ok()?;
     match engine {
         Engine::Chromium => text.lines().next()?.trim().parse().ok(),
         // {"ws_host": "127.0.0.1", "ws_port": 12345}; only a local host counts.
@@ -415,6 +463,10 @@ fn end_profile_processes(profile: &Path) -> usize {
 
 /// Browser processes that use the app's profile; with `kill`, ends them and counts the ended ones.
 fn profile_processes(profile: &Path, kill: bool) -> usize {
+    // The Flatpak sees only its own processes; the browser runs on the host (#174).
+    if browser_host::sandboxed() {
+        return browser_host::host_processes(|cmd| uses_profile(cmd, profile), kill);
+    }
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
@@ -476,12 +528,7 @@ pub async fn login(opts: LoginOptions) -> Result<String> {
     let host =
         reqwest::Url::parse(&opts.base_url).ok().and_then(|u| u.host_str().map(str::to_string)).ok_or_else(|| Error::invalid("Ungültige AIS.chat-Adresse"))?;
     let profile = profile_for(Some(&browser), &opts.profile_dir);
-    std::fs::create_dir_all(&profile).map_err(|e| Error::storage(format!("Browser-Profil: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700));
-    }
+    browser_host::create_private_dir(&profile).map_err(|e| Error::storage(format!("Browser-Profil: {e}")))?;
     if engine == Engine::Firefox {
         write_firefox_prefs(&profile);
     }
@@ -519,13 +566,14 @@ async fn free_profile(profile: &Path, engine: Engine) {
         // The profile lock goes a moment after the processes.
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
-    let _ = std::fs::remove_file(profile.join(port_file(engine)));
+    browser_host::remove(&profile.join(port_file(engine)));
 }
 
-/// Without a browser: in the Flatpak the sandbox cannot see the system's browsers (#174).
+/// Without a browser. The Flatpak looks on the host (#174); one that cannot (an older bundle
+/// without the permission) finds nothing there either.
 fn no_browser_message() -> String {
-    if std::env::var_os("FLATPAK_ID").is_some() {
-        "Die Flatpak-Version von AIS.ChatCraft kann den Browser des Systems für die Anmeldung noch nicht starten (#174). Bitte das AppImage oder das deb/rpm-Paket verwenden oder den Cookie von Hand einfügen.".into()
+    if browser_host::sandboxed() {
+        "Auf diesem Rechner wurde kein passender Browser gefunden (Chrome, Chromium, Edge, Brave, Vivaldi oder Firefox, auch als Flatpak). Einen davon installieren, den Cookie von Hand einfügen oder AISCRAFT_BROWSER setzen.".into()
     } else {
         "Kein passender Browser gefunden (Chrome, Chromium, Edge, Brave, Vivaldi oder Firefox). Einen davon installieren, den Cookie von Hand einfügen oder AISCRAFT_BROWSER setzen.".into()
     }
@@ -547,7 +595,7 @@ user_pref("browser.sessionstore.resume_from_crash", false);
 "#;
 
 fn write_firefox_prefs(profile: &Path) {
-    let _ = craft_atomic::WriteOptions::default().atomic_write(&profile.join("user.js"), FIREFOX_PREFS.as_bytes());
+    browser_host::write(&profile.join("user.js"), FIREFOX_PREFS.as_bytes());
 }
 
 /// The program arguments for one start: hidden or as a small window on the login page.
@@ -590,12 +638,10 @@ fn launch_args(engine: Engine, profile: &Path, login_url: &str, headless: bool) 
 /// session cookie as soon as it is there.
 async fn run(browser: &Path, engine: Engine, profile: &Path, base_url: &str, host: &str, headless: bool, timeout: Duration) -> Result<String> {
     let login_url = format!("{}/login", base_url.trim_end_matches('/'));
-    let mut cmd = tokio::process::Command::new(browser);
-    cmd.args(launch_args(engine, profile, &login_url, headless))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
+    // In the Flatpak the browser starts on the host through `flatpak-spawn --host` (#174).
+    let (program, args) = browser_host::wrap(browser_host::sandboxed(), browser.as_os_str(), launch_args(engine, profile, &login_url, headless));
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| Error::not_found(format!("Browser {} lässt sich nicht starten: {e}", browser.display())))?;
     let result = async {
         let mut started = || matches!(child.try_wait(), Ok(None));
@@ -611,6 +657,13 @@ async fn run(browser: &Path, engine: Engine, profile: &Path, base_url: &str, hos
     .await;
     // A relaunched browser is not our child: close it over DevTools as well.
     close_leftover_browser(profile, engine).await;
+    if browser_host::sandboxed()
+        && let Some(pid) = child.id()
+    {
+        // flatpak-spawn passes SIGTERM on to the browser on the host, a hard kill would not.
+        browser_host::terminate(pid);
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
     let _ = child.start_kill();
     let _ = child.wait().await;
     match result {
@@ -687,6 +740,44 @@ mod tests {
         assert!(!uses_profile(&os(&["chrome", r"--user-data-dir=C:\Users\x\AppData\Roaming\uds\aiscraft\data\browser-profile-2"]), profile));
         assert!(!uses_profile(&os(&["chrome", r"--profile-directory=browser-profile"]), profile));
         assert!(!uses_profile(&os(&["chrome", "--user-data-dir="]), Path::new("")));
+    }
+
+    /// Browser Flatpaks start through their exported launcher and may only write their own
+    /// `~/.var/app/<id>` (#174); Firefox is recognized by its ID too.
+    #[test]
+    fn a_browser_flatpak_gets_a_profile_in_its_own_folder() {
+        let sys = Path::new("/var/lib/flatpak/exports/bin/org.chromium.Chromium");
+        let user = Path::new("/home/l/.local/share/flatpak/exports/bin/org.mozilla.firefox");
+        assert_eq!(flatpak_id_of(sys).as_deref(), Some("org.chromium.Chromium"));
+        assert_eq!(flatpak_id_of(user).as_deref(), Some("org.mozilla.firefox"));
+        assert_eq!(flatpak_id_of(Path::new("/usr/bin/chromium")), None);
+        assert_eq!(flatpak_id_of(Path::new("/var/lib/flatpak/exports/bin/..")), None);
+        assert_eq!(flatpak_id_of(Path::new("/var/lib/flatpak/exports/bin/no-id")), None);
+        assert_eq!(engine_of(user), Engine::Firefox);
+        assert_eq!(engine_of(Path::new("/var/lib/flatpak/exports/bin/io.gitlab.librewolf-community")), Engine::Firefox);
+        assert_eq!(engine_of(sys), Engine::Chromium);
+        assert_eq!(engine_of(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe")), Engine::Firefox);
+
+        let app = Path::new("/home/l/.var/app/ai.uds.aischatcraft/data/aiscraft/browser-profile");
+        let p = flatpak_profile_in(Path::new("/home/l"), "org.chromium.Chromium", app);
+        assert!(p.starts_with("/home/l/.var/app/org.chromium.Chromium/data"), "{}", p.display());
+        assert_eq!(p, flatpak_profile_in(Path::new("/home/l"), "org.chromium.Chromium", app), "stable across runs");
+        assert_ne!(p, flatpak_profile_in(Path::new("/home/l"), "org.chromium.Chromium", Path::new("/other")));
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            assert!(profile_for(Some(sys), app).starts_with(Path::new(&home).join(".var/app/org.chromium.Chromium/data")));
+        }
+    }
+
+    /// Linux also looks for browser Flatpaks, system-wide and per user, after the native ones.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_looks_for_browser_flatpaks_too() {
+        let probes = probes(Some(Path::new("/home/l")));
+        assert!(probes.contains(&Probe::Path(PathBuf::from("/var/lib/flatpak/exports/bin/org.chromium.Chromium"))));
+        assert!(probes.contains(&Probe::Path(PathBuf::from("/home/l/.local/share/flatpak/exports/bin/org.mozilla.firefox"))));
+        let native = probes.iter().position(|p| *p == Probe::Name("chromium"));
+        let flatpak = probes.iter().position(|p| *p == Probe::Path(PathBuf::from("/var/lib/flatpak/exports/bin/com.google.Chrome")));
+        assert!(native < flatpak);
     }
 
     /// Ubuntu's Chromium is a snap, which may not write `~/.local/share/…` (#172): the profile
