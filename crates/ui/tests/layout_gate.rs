@@ -648,6 +648,11 @@ Igel, Winterschlaf und Fotosynthese.",
         check(&mut h, &at(view));
     }
 
+    // „Dokumente“ (#200): every artifact made above, with long titles, the filter and the sort.
+    show(&mut h, &tx, "documents");
+    settle(&mut h, &at("Dokumente"), |h| h.query_by_label_contains("Alle (").is_some() && h.query_all_by_label("Herunterladen").count() > 0);
+    check(&mut h, &at("Dokumente"));
+
     // Entdecken (nobody signed in to AIS.chat: the page explains it).
     show(&mut h, &tx, "personas");
     settle(&mut h, &at("Entdecken"), |h| label(h, "Nicht bei AIS.chat angemeldet"));

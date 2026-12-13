@@ -46,6 +46,7 @@ const PAGE_WIDTH: f32 = 760.0;
 impl AisCraftApp {
     pub(crate) fn open_archive(&mut self, trash: bool) {
         self.explore = None;
+        self.documents = None;
         self.archive = Some(ArchiveView { trash, query: String::new(), focus_search: true });
     }
 
@@ -419,7 +420,7 @@ impl AisCraftApp {
 }
 
 /// A centred column at most [`PAGE_WIDTH`] wide.
-fn column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let w = ui.available_width().min(PAGE_WIDTH);
     let pad = ((ui.available_width() - w) / 2.0).max(0.0);
     ui.horizontal(|ui| {

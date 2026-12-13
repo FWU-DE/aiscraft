@@ -647,6 +647,15 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| { Box::pin(crate::artifacts::export_paths_cmd(c, p)) }
     ),
+    cmd!(
+        "artifact.list",
+        "Alle Dokumente",
+        "Artefakte",
+        None,
+        "query?: string (Wörter im Titel), kind?: document|board|app|worksheet|h5p, sort?: updated|created|title, project?: string",
+        false,
+        |c, p| Box::pin(crate::artifacts::list(c, p))
+    ),
     cmd!("artifact.versions", "Versionen", "Artefakte", None, "id: string", false, |c, p| Box::pin(crate::artifacts::versions(c, p))),
     cmd!("artifact.restore", "Version wiederherstellen", "Artefakte", None, "id: string, version: number", false, |c, p| Box::pin(crate::artifacts::restore(
         c, p

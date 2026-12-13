@@ -42,6 +42,7 @@ enum UiAction {
     Join,
     Archive,
     Trash,
+    Documents,
     ArchiveChat,
     DeleteChat,
     PinChat,
@@ -111,6 +112,7 @@ impl AisCraftApp {
             Item::Ui { label: "Chats aus claude.ai oder ChatGPT übernehmen", group: "Chat", action: UiAction::ImportChats },
             Item::Ui { label: "Archiv öffnen", group: "Chat", action: UiAction::Archive },
             Item::Ui { label: "Papierkorb öffnen", group: "Chat", action: UiAction::Trash },
+            Item::Ui { label: "Alle Dokumente", group: "Dokumente", action: UiAction::Documents },
         ]);
         // The open chat's menu entries (#123).
         if let Some(c) = self.current_chat() {
@@ -257,6 +259,7 @@ impl AisCraftApp {
                 UiAction::Join => self.dialog = Some(Dialog::Join { code: String::new() }),
                 UiAction::Archive => self.open_archive(false),
                 UiAction::Trash => self.open_archive(true),
+                UiAction::Documents => self.open_documents(),
                 UiAction::ArchiveChat => {
                     if let Some(c) = self.current_chat() {
                         self.archive_chats(vec![c.id]);

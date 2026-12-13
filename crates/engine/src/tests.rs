@@ -510,6 +510,84 @@ fn document_flow_end_to_end() {
     assert!(engine.call("artifact.get", json!({"id": b})).is_err());
 }
 
+/// „Dokumente“ (#200): every artifact in one list, searched by the words of its title, filtered
+/// by kind, sorted; with its version count and only the formats the export really makes.
+#[test]
+fn artifact_list_searches_filters_and_sorts() {
+    let (engine, _) = engine_with_recording("Antwort");
+    let id_of = |v: Value| v["id"].as_str().unwrap().to_string();
+    let brief = id_of(engine.call("artifact.create", json!({"kind": "document", "title": "Elternbrief Klassenfahrt 7b", "content": "Liebe Eltern"})).unwrap());
+    let plan = id_of(engine.call("artifact.create", json!({"kind": "document", "title": "Arbeitsplan Brüche", "content": "Plan"})).unwrap());
+    let board =
+        id_of(engine.call("artifact.create", json!({"kind": "board", "title": "Wald & Wiese: „Ökosystem“ <Klasse 5>", "content": "# Wald\n- Bäume"})).unwrap());
+    engine.call("artifact.save", json!({"id": brief, "text": "Liebe Eltern, die Fahrt geht nach Berlin.", "version": "Manuell"})).unwrap();
+    engine.call("artifact.save", json!({"id": brief, "text": "Liebe Eltern, die Fahrt geht nach Hamburg.", "version": "Manuell"})).unwrap();
+
+    let all = engine.call("artifact.list", json!({})).unwrap();
+    let items = all["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(all["counts"]["all"], 3);
+    assert_eq!(all["counts"]["document"], 2);
+    assert_eq!(all["counts"]["board"], 1);
+    assert_eq!(all["counts"]["worksheet"], 0);
+    // Newest change first.
+    let updated: Vec<i64> = items.iter().map(|i| i["updated_at"].as_i64().unwrap()).collect();
+    assert!(updated.windows(2).all(|w| w[0] >= w[1]), "{updated:?}");
+    let entry = |list: &Value, id: &str| list["items"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap();
+    let versions = engine.call("artifact.versions", json!({"id": brief})).unwrap().as_array().unwrap().len() as i64;
+    assert!(versions >= 2, "{versions}");
+    assert_eq!(entry(&all, &brief)["versions"], versions);
+    assert_eq!(entry(&all, &brief)["kind_label"], "Dokument");
+    // The formats are exactly those of „Bereitstellen“, so each one exports.
+    for id in [&brief, &board] {
+        let formats = entry(&all, id)["formats"].clone();
+        assert_eq!(formats, engine.call("artifact.export_paths", json!({"id": id})).unwrap());
+        for f in formats.as_array().unwrap() {
+            let mut p = json!({"id": id, "format": f["format"]});
+            if let Some(v) = f["variant"].as_str() {
+                p["variant"] = json!(v);
+            }
+            assert!(engine.call("artifact.export", p).is_ok(), "{f}");
+        }
+    }
+    let board_entry = entry(&all, &board);
+    let board_formats: Vec<&str> = board_entry["formats"].as_array().unwrap().iter().map(|f| f["format"].as_str().unwrap()).collect();
+    assert_eq!(board_formats, ["png", "pdf"]);
+
+    // Every word, any case; special characters stay in the title.
+    let found = engine.call("artifact.list", json!({"query": "  KLASSENFAHRT eltern "})).unwrap();
+    assert_eq!(found["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), [brief.as_str()]);
+    assert_eq!(found["counts"]["all"], 1);
+    assert_eq!(found["counts"]["board"], 0);
+    let found = engine.call("artifact.list", json!({"query": "„ökosystem“"})).unwrap();
+    assert_eq!(found["items"][0]["title"], "Wald & Wiese: „Ökosystem“ <Klasse 5>");
+    assert_eq!(engine.call("artifact.list", json!({"query": "Klassenfahrt Hamburg"})).unwrap()["items"].as_array().unwrap().len(), 0);
+
+    // One kind; the counts still show the other kinds for the filter.
+    let boards = engine.call("artifact.list", json!({"kind": "board"})).unwrap();
+    assert_eq!(boards["items"].as_array().unwrap().len(), 1);
+    assert_eq!(boards["counts"]["document"], 2);
+    assert_eq!(engine.call("artifact.list", json!({"kind": "all"})).unwrap()["items"].as_array().unwrap().len(), 3);
+
+    // A–Z, any case.
+    let by_title = engine.call("artifact.list", json!({"sort": "title"})).unwrap();
+    let ids: Vec<&str> = by_title["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [plan.as_str(), brief.as_str(), board.as_str()]);
+    assert_eq!(engine.call("artifact.list", json!({"sort": "created"})).unwrap()["items"].as_array().unwrap().len(), 3);
+
+    // Wrong values say what is allowed.
+    let e = engine.call("artifact.list", json!({"kind": "folie"})).unwrap_err();
+    assert!(e.message.contains("document, board"), "{}", e.message);
+    let e = engine.call("artifact.list", json!({"sort": "größe"})).unwrap_err();
+    assert!(e.message.contains("updated, created oder title"), "{}", e.message);
+    // A very long search is cut, not refused.
+    assert!(engine.call("artifact.list", json!({"query": "x".repeat(100_000)})).is_ok());
+
+    // Gone after deleting.
+    engine.call("artifact.delete", json!({"id": board})).unwrap();
+    assert_eq!(engine.call("artifact.list", json!({})).unwrap()["counts"]["board"], 0);
+}
+
 /// An outline indented without bullets keeps its three levels on the board (#78).
 #[test]
 fn board_from_an_indented_outline_without_bullets() {

@@ -342,6 +342,8 @@ impl AisCraftApp {
                 }
             });
         }
+        // All of them, searchable, beyond the twelve shown here (#200).
+        self.documents_link(ui);
     }
 
     fn chat_list(&mut self, ui: &mut Ui) {
