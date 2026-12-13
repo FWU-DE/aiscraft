@@ -176,6 +176,10 @@ pub fn section(ui: &mut Ui, t: &Tokens, label: &str, plus: Option<&str>) -> Opti
     let b = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(24.0, 24.0));
     let resp = ui.interact(b, ui.scope_id().with(("section-plus", label)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    // Its „+“ scrolled under the bottom bar like a row (#199): the layout gate skips it.
+    if !ui.clip_rect().contains_rect(b) {
+        ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(hidden_rows_id()).push(b));
+    }
     if resp.hovered() {
         ui.painter().circle_filled(b.center(), 12.0, t.side_text.gamma_multiply(0.12));
     }

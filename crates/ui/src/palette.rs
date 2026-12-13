@@ -30,6 +30,7 @@ enum UiAction {
     Memory,
     AddBackend,
     NewProject,
+    NewBot,
     ToggleSidebar,
     Manual,
     Export,
@@ -90,7 +91,7 @@ fn shortcut_label(s: &str) -> String {
 impl AisCraftApp {
     fn palette_items(&self) -> Vec<Item> {
         // Commands that need params get a UI action instead of a bare dispatch.
-        let ui_handled = ["chat.export", "project.create", "search"];
+        let ui_handled = ["chat.export", "project.create", "bot.create", "search"];
         let mut items: Vec<Item> = commands()
             .iter()
             .filter(|c| c.palette && !ui_handled.contains(&c.id))
@@ -102,6 +103,7 @@ impl AisCraftApp {
             Item::Ui { label: "Gedächtnis öffnen", group: "Gedächtnis", action: UiAction::Memory },
             Item::Ui { label: "Dienst hinzufügen", group: "Dienste", action: UiAction::AddBackend },
             Item::Ui { label: "Neues Projekt", group: "Projekte", action: UiAction::NewProject },
+            Item::Ui { label: "Neuer Bot", group: "Bots", action: UiAction::NewBot },
             Item::Ui { label: "Seitenleiste ein/aus", group: "Ansicht", action: UiAction::ToggleSidebar },
             Item::Ui { label: "Chat exportieren", group: "Chat", action: UiAction::Export },
             Item::Ui { label: "Alle Chats durchsuchen", group: "Suche", action: UiAction::Search },
@@ -245,6 +247,7 @@ impl AisCraftApp {
                 UiAction::Memory => self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Memory, new_note: String::new() }),
                 UiAction::AddBackend => self.dialog = Some(Dialog::add_backend()),
                 UiAction::NewProject => self.dialog = Some(Dialog::project(None)),
+                UiAction::NewBot => self.dialog = Some(crate::bots_view::bot_dialog(None, &self.state)),
                 UiAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
                 UiAction::Manual => self.manual = Some(Default::default()),
                 UiAction::Export => self.export_dialog(),

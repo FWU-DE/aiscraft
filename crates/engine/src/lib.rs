@@ -13,6 +13,7 @@ mod archive;
 mod artifacts;
 mod attach;
 pub mod background;
+mod bots;
 mod bridge;
 pub mod cards;
 mod chat;
@@ -84,6 +85,7 @@ pub use aiscraft_backends::SESSION_COOKIE;
 pub use artifacts::{change_blocks, doc_replace, doc_text, markdown_html, merge_states};
 pub use attach::{AIS_ACCEPTS, AttachmentPreview, RangeKind};
 pub use background::{BackgroundState, System as BackgroundSystem, TRAY_HINT, keep_awake_wanted, what_stops};
+pub use bots::{Bot, COLORS as BOT_COLORS, MAX_IDEAS as MAX_BOT_IDEAS, for_conversation as bot_for_conversation, status as bot_status};
 pub use chat::{LEFT_OUT, SENT_ALONG};
 pub use commands::{CommandSpec, commands};
 pub use computer::ComputerState;
@@ -381,6 +383,7 @@ impl Engine {
             ext::load(&engine.ctx);
             let schedules = schedules::load(&engine.ctx);
             let skills = skills::load(&engine.ctx);
+            let bots = bots::load(&engine.ctx);
             let tasks = tasks::load(&engine.ctx);
             let inbox = inbox::load(&engine.ctx);
             let templates = templates::load(&engine.ctx);
@@ -392,6 +395,7 @@ impl Engine {
                 s.project_files = project_files;
                 s.schedules = schedules;
                 s.skills = skills;
+                s.bots = bots;
                 s.tasks = tasks;
                 s.inbox = inbox;
             });
@@ -862,6 +866,8 @@ mod apps_tests;
 mod archive_tests;
 #[cfg(test)]
 mod background_tests;
+#[cfg(test)]
+mod bot_tests;
 #[cfg(test)]
 mod cards_tests;
 #[cfg(test)]

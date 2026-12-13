@@ -761,7 +761,11 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         run_at,
         backend_id,
         model_id,
-        conversation_id: opt_str(&p, "conversation"),
+        // Planned in a bot's chat (#199): the bot's schedule answers there.
+        conversation_id: opt_str(&p, "conversation").or_else(|| {
+            let st = c.state();
+            st.current.clone().filter(|cur| crate::bots::for_conversation(&st.bots, cur).is_some())
+        }),
         watch: p.get("watch").and_then(Value::as_bool).unwrap_or(false),
         enabled: true,
         last_run: None,

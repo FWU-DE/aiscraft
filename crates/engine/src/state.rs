@@ -86,6 +86,9 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedule_ideas: Vec<crate::schedule_ideas::ScheduleIdea>,
     pub skills: Vec<crate::skills::Skill>,
+    /// Bots for separate jobs (#199), each with a chat of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bots: Vec<crate::bots::Bot>,
     /// Tasks started with `task.start` (#196), newest first: working, waiting, failed or done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<crate::tasks::TaskRecord>,

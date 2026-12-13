@@ -611,12 +611,16 @@ pub(crate) fn inline_context(c: &Ctx, conv: &Conversation, takes_system: bool, r
     let mut parts = Vec::new();
     let mut labels = Vec::new();
     let mut print = None;
+    let bot = crate::bots::for_conversation(&state.bots, &conv.id).filter(|b| !b.instructions.trim().is_empty()).is_some();
     if conv.sources.inline
-        && (conv.sources.memory || conv.sources.project)
+        && (conv.sources.memory || conv.sources.project || bot)
         && let Some(stable) = system_prompt_for(c, conv, true, true, "")
     {
         let p = fingerprint(&stable);
         if conv.sources.inline_sent.as_deref() != Some(p.as_str()) {
+            if bot {
+                labels.push("Bot-Anweisungen".to_string());
+            }
             if state.settings.memory && conv.sources.memory && memory_prompt(&state.memory).is_some() {
                 labels.push("Gedächtnis".to_string());
             }
@@ -714,6 +718,10 @@ fn system_prompt_for(c: &Ctx, conv: &Conversation, send_context: bool, takes_sys
     }
     let state = c.state();
     let mut parts = Vec::new();
+    // A bot's chat (#199): the bot's instructions first, they say who answers here.
+    if let Some(b) = crate::bots::for_conversation(&state.bots, &conv.id).filter(|b| !b.instructions.trim().is_empty()) {
+        parts.push(b.instructions.trim().to_string());
+    }
     if conv.sources.project
         && let Some(p) = conv.project_id.as_ref().and_then(|pid| state.projects.iter().find(|p| &p.id == pid))
         && !p.instructions.trim().is_empty()
@@ -876,6 +884,23 @@ pub(crate) fn put_message(c: &Ctx, conv_id: &str, m: &Message) {
             }
         }
     });
+}
+
+/// A message in the owner's name into a chat that need not be open (#199, „Senden an“ a bot):
+/// owner words for the trust check, as if typed there. Waits while an answer runs there (#142),
+/// else the chat answers in the background; returns the message's id.
+pub(crate) fn send_as_owner(c: &Ctx, conv: &str, text: &str) -> Result<String> {
+    let user = plain_message(conv, Role::User, text);
+    let id = user.id.clone();
+    if c.state().is_generating(conv) && queue(c, conv, &user)? {
+        return Ok(id);
+    }
+    put_message(c, conv, &user);
+    let (ctx, conv) = (c.clone(), conv.to_string());
+    c.spawn(async move {
+        let _ = generate_with(ctx, conv, None, true).await;
+    });
+    Ok(id)
 }
 
 /// At most this many messages wait for one running answer (#142).

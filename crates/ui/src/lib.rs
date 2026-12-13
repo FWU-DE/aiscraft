@@ -11,6 +11,7 @@ mod archive_view;
 mod artifact_panel;
 mod backdrop;
 mod background;
+mod bots_view;
 mod browser_panel;
 mod cards;
 mod chat_import;

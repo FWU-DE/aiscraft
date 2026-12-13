@@ -96,6 +96,15 @@ pub enum Dialog {
         /// The class lists the project names (#146), as chosen in the dialog.
         class_lists: Vec<String>,
     },
+    /// A bot to create or edit (#199).
+    Bot {
+        id: Option<String>,
+        name: String,
+        instructions: String,
+        color: String,
+        backend: String,
+        model: String,
+    },
     Rename {
         id: String,
         title: String,
@@ -500,6 +509,10 @@ impl AisCraftApp {
                     }
                 });
                 keep
+            }
+            Dialog::Bot { id, name, instructions, color, backend, model } => {
+                let id = id.clone();
+                self.bot_dialog_body(ui, &id, name, instructions, color, backend, model)
             }
             Dialog::Rename { id, title } => {
                 ui.heading("Chat umbenennen");
