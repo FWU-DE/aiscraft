@@ -82,7 +82,7 @@ Aus dem Quellcode (auch macOS):
 
 ```sh
 git clone https://github.com/FWU-DE/aiscraft && cd aiscraft
-packaging/install.sh      # Linux: baut und installiert für den eigenen Benutzer, ohne sudo
+packaging/install.sh      # Linux, macOS: baut und installiert für den eigenen Benutzer, ohne sudo
 cargo run --release -p aiscraft   # oder direkt starten (alle Systeme)
 ```
 
