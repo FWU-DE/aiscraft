@@ -80,6 +80,9 @@ pub struct ActivityStep {
     /// A document the server generated (AIS.chat `generateDocument`), offered for saving.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<GeneratedDocument>,
+    /// The file id of an image the server generated in the chat (AIS.chat `generate_image`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1093,6 +1096,13 @@ pub enum StreamEvent {
     /// Passages that back the text just streamed (#39).
     Citations {
         citations: Vec<Citation>,
+    },
+    /// An image the server generated within the answer (AIS.chat `generate_image`), shown under it.
+    Image {
+        /// The server's file id, so the same image is kept once.
+        remote_id: String,
+        mime: String,
+        bytes: Vec<u8>,
     },
     Done,
 }

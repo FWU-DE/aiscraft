@@ -660,9 +660,55 @@ pub fn show_paragraph(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.add_space(body * 0.5);
 }
 
+/// The text without Markdown images that point at `attachment://<id>`: AIS.chat writes those for
+/// images it generated in the answer (since 17 Dec 2026). The image itself is shown under the
+/// answer; the reference would only show as a broken image.
+pub fn without_attachment_images(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("](attachment://") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        let (before, from) = rest.split_at(start);
+        out.push_str(before);
+        let image = from.find("](attachment://").and_then(|mid| {
+            // The alt text stays on one line and holds no other image or link.
+            let alt = from.get(2..mid)?;
+            if alt.contains(['\n', '[', ']']) {
+                return None;
+            }
+            let close = from.get(mid..)?.find(')')? + mid;
+            let target = from.get(mid + 2..close)?;
+            (!target.contains(char::is_whitespace)).then_some(close + 1)
+        });
+        match image {
+            Some(end) => rest = from.get(end..).unwrap_or(""),
+            None => {
+                out.push_str("![");
+                rest = from.get(2..).unwrap_or("");
+            }
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_images_are_left_out() {
+        let text = "Hier ist dein Bild:\n\n![Ein Fuchs im Schnee](attachment://3f2a-91) \n\nGefällt es dir?";
+        assert_eq!(without_attachment_images(text), "Hier ist dein Bild:\n\n \n\nGefällt es dir?");
+        // Other images, links and stray brackets stay as they are.
+        for keep in ["![Logo](https://example.org/a.png)", "[Datei](attachment://x)", "a ![ b", "![x](attachment://a b)", "![a\nb](attachment://c)"] {
+            assert_eq!(without_attachment_images(keep), keep);
+        }
+        assert_eq!(without_attachment_images("![](attachment://a)![b](attachment://c)Ende"), "Ende");
+        assert_eq!(without_attachment_images("![x](attachment://"), "![x](attachment://");
+    }
 
     fn md(s: &str) -> Segment<'_> {
         Segment::Markdown(Cow::Borrowed(s))

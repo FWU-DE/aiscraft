@@ -88,7 +88,7 @@ async fn check_message(c: &Ctx, m: &Message, timeout: Duration) -> Result<Value>
     if skipped > 0 {
         detail.push_str(&format!(", {skipped} nicht geprüft (lokales Netz oder ungültig)"));
     }
-    let step = ActivityStep { label: LINK_CHECK.into(), detail: Some(detail), done: true, failed: dead > 0, links, document: None };
+    let step = ActivityStep { label: LINK_CHECK.into(), detail: Some(detail), done: true, failed: dead > 0, links, ..Default::default() };
     // The message as it is now (it may have moved on while the pages were asked).
     let conv = m.conversation_id.clone();
     let mut current = c.store(|st| st.messages(&conv))?.into_iter().find(|x| x.id == m.id).ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?;

@@ -903,6 +903,8 @@ fn scripted_ais(engine: &Engine) -> (String, std::sync::Arc<std::sync::Mutex<Vec
                         ("200 OK", "text/html", "<html>kein Bild</html>".to_string())
                     } else if req.starts_with("GET /avatars/riesig.png") {
                         ("200 OK", "image/gif", format!("GIF89a{}", "x".repeat(3 * 1024 * 1024)))
+                    } else if req.starts_with("GET /api/files/img-1/scaled-image?") {
+                        ("200 OK", "image/png", "\u{89}PNG-fuchs".to_string())
                     } else if req.starts_with("GET /files/bild.png") {
                         ("200 OK", "image/png", "\u{89}PNG-bytes".to_string())
                     } else if req.starts_with("GET /assistants ") {
@@ -960,7 +962,18 @@ fn scripted_ais(engine: &Engine) -> (String, std::sync::Arc<std::sync::Mutex<Vec
                         } else if action == id(0x7f) {
                             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                             let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{{\"stream\":\"$2\",\"messageId\":\"srv-{n}\"}}\n2:R\n2:\"Ich bin Goethe.\"\n2:C\n")
+                            if req.contains("Mal einen Fuchs") {
+                                // generate_image in the chat (ais-chat 3e3e2a0, 17 Dec 2026).
+                                let step = serde_json::to_string(&format!(
+                                    "\u{1e}{}",
+                                    json!({"type": "ai_activity", "steps": [{"kind": "tool", "id": "t1", "tool": "generate_image", "detail": "Fuchs im Schnee", "generatedImageId": "img-1"}]})
+                                ))
+                                .unwrap();
+                                let text = serde_json::to_string("Hier ist dein Fuchs:\n\n![Fuchs](attachment://img-1)").unwrap();
+                                format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{{\"stream\":\"$2\",\"messageId\":\"srv-{n}\"}}\n2:R\n2:{step}\n2:{text}\n2:C\n")
+                            } else {
+                                format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{{\"stream\":\"$2\",\"messageId\":\"srv-{n}\"}}\n2:R\n2:\"Ich bin Goethe.\"\n2:C\n")
+                            }
                         } else {
                             String::new()
                         };
@@ -984,6 +997,28 @@ pub(crate) fn ais_engine() -> (Engine, std::sync::Arc<std::sync::Mutex<Vec<Strin
     engine.call("backend.login", json!({"id": "ais-chat", "secret": "good"})).unwrap();
     engine.call("chat.select_model", json!({"backend": "ais-chat", "model": "m-uuid"})).unwrap();
     (engine, posted)
+}
+
+/// An image AIS.chat generates within a normal chat answer (`generate_image`, since 17 Dec 2026)
+/// is loaded, kept under the attachments and listed on the answer; the step reads „Bild erstellen“.
+#[test]
+fn ais_chat_images_in_the_answer_are_kept() {
+    let (engine, _posted) = ais_engine();
+    engine.call("chat.send", json!({"text": "Mal einen Fuchs im Schnee"})).unwrap();
+    let answer = engine.state().messages.last().cloned().unwrap();
+    assert!(answer.content.contains("attachment://img-1"), "the text stays as the server sent it: {}", answer.content);
+    assert_eq!(answer.activity.len(), 1);
+    assert_eq!(answer.activity[0].label, "Bild erstellen");
+    assert!(answer.activity[0].done);
+    assert_eq!(answer.attachments.len(), 1, "{:?}", answer.attachments);
+    let a = &answer.attachments[0];
+    assert_eq!((a.mime.as_str(), a.remote_id.as_deref(), a.name.as_str()), ("image/png", Some("img-1"), "bild-1.png"));
+    let path = a.local_path.clone().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), "\u{89}PNG-fuchs".as_bytes());
+    // An ordinary answer (in a fresh chat, the scripted server reads the whole history) gets no image.
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Wer bist du?"})).unwrap();
+    assert!(engine.state().messages.last().unwrap().attachments.is_empty());
 }
 
 /// Quality gate (start-up speed): the persona list and AIS.chat's action ids survive a restart,

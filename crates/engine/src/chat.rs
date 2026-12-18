@@ -807,11 +807,13 @@ async fn stream_round(
     let mut usage = answer.usage.unwrap_or_default();
     let flush = |answer: &Message| {
         let (content, activity, thinking, citations) = (answer.content.clone(), answer.activity.clone(), answer.thinking.clone(), answer.citations.clone());
+        let attachments = answer.attachments.clone();
         patch_message(c, conv_id, &answer.id, |m| {
             m.content = content;
             m.activity = activity;
             m.thinking = thinking;
             m.citations = citations;
+            m.attachments = attachments;
         });
     };
     loop {
@@ -861,6 +863,12 @@ async fn stream_round(
                 answer.citations.extend(citations.into_iter().take(room));
                 dirty = true;
             }
+            // An image AIS.chat generated in the answer: kept like one from an image chat.
+            StreamEvent::Image { remote_id, mime, bytes } => {
+                if keep_answer_image(c, answer, remote_id, &mime, &bytes) {
+                    dirty = true;
+                }
+            }
             StreamEvent::Done => break,
         }
         if dirty && last_flush.elapsed() >= FLUSH_EVERY {
@@ -871,6 +879,26 @@ async fn stream_round(
     }
     flush(answer);
     Ok(calls)
+}
+
+/// Store a generated image of an answer under `<data>/attachments` and list it on the answer,
+/// once per server file id. False when it was already there or could not be saved.
+fn keep_answer_image(c: &Ctx, answer: &mut Message, remote_id: String, mime: &str, bytes: &[u8]) -> bool {
+    if bytes.is_empty() || !mime.starts_with("image/") || answer.attachments.iter().any(|a| a.remote_id.as_deref() == Some(remote_id.as_str())) {
+        return false;
+    }
+    let ext = image_ext(mime);
+    let Ok(path) = files::keep_copy(&c.0.attachments_dir, Path::new(&format!("bild.{ext}")), bytes) else { return false };
+    let n = answer.attachments.iter().filter(|a| a.mime.starts_with("image/")).count() + 1;
+    answer.attachments.push(aiscraft_core::Attachment {
+        name: format!("bild-{n}.{ext}"),
+        mime: mime.to_string(),
+        size: bytes.len() as u64,
+        local_path: Some(path.display().to_string()),
+        remote_id: Some(remote_id),
+        ..Default::default()
+    });
+    true
 }
 
 pub(crate) fn put_message(c: &Ctx, conv_id: &str, m: &Message) {
