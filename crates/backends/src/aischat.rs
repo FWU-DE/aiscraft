@@ -614,6 +614,8 @@ fn tool_label(tool: &str) -> &'static str {
         "Diagramm erstellen"
     } else if t.contains("document") {
         "Dokument erstellen"
+    } else if t.contains("image") {
+        "Bild erstellen"
     } else {
         "Werkzeug"
     }
@@ -634,7 +636,9 @@ pub fn activity_steps(v: &Value) -> Vec<ActivityStep> {
                 "tool" => ActivityStep {
                     label: tool_label(st.get("tool").and_then(Value::as_str).unwrap_or("")).into(),
                     detail: s(st, "detail").or_else(|| s(st, "result")),
-                    done: st.get("result").is_some() || st.get("document").is_some(),
+                    // Since ais-chat 3e3e2a0 (17 Dec 2026) only finished tool steps are sent;
+                    // a generated image carries its file id instead of a result.
+                    done: st.get("result").is_some() || st.get("document").is_some() || st.get("generatedImageId").is_some(),
                     failed: st.get("failed").and_then(Value::as_bool).unwrap_or(false),
                     links: st
                         .get("links")
@@ -657,6 +661,7 @@ pub fn activity_steps(v: &Value) -> Vec<ActivityStep> {
                             title: s(d, "title").unwrap_or_default(),
                         })
                     }),
+                    image_id: s(st, "generatedImageId").filter(|id| valid_file_id(id)),
                 },
                 _ => return None,
             })
@@ -695,14 +700,63 @@ pub fn map_action_event(ev: ActionEvent) -> Result<Vec<StreamEvent>> {
     })
 }
 
-fn action_stream(resp: Response) -> EventStream {
+/// A file id AIS.chat hands out (a UUID); anything else never goes into a request path.
+fn valid_file_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Images in a chat answer are only reachable as a scaled copy, at most this many pixels a side.
+const CHAT_IMAGE_SIDE: u32 = 1000;
+/// At most this many generated images per answer (AIS.chat allows one per run).
+const MAX_CHAT_IMAGES: usize = 4;
+
+/// Loads the images AIS.chat generates within a chat answer (`generate_image`, since 17 Dec 2026).
+struct ChatImages {
+    http: reqwest::Client,
+    base: String,
+    cookie: String,
+}
+
+impl ChatImages {
+    async fn fetch(&self, id: &str) -> Result<StreamEvent> {
+        let url = format!("{}/api/files/{id}/scaled-image?width={CHAT_IMAGE_SIDE}&height={CHAT_IMAGE_SIDE}", self.base);
+        let resp = self.http.get(url).header("Cookie", &self.cookie).send().await.map_err(net_err)?;
+        if !resp.status().is_success() {
+            return Err(status_error(resp, "Bild laden").await);
+        }
+        let mime = resp
+            .headers()
+            .get("content-type")
+            .and_then(|c| c.to_str().ok())
+            .map(|c| c.split(';').next().unwrap_or("").trim().to_string())
+            .filter(|c| c.starts_with("image/"))
+            .ok_or_else(|| Error::protocol("AIS.chat hat statt eines Bildes etwas anderes geliefert"))?;
+        let bytes = crate::http::read_bytes_capped(resp, IMAGE_CAP, "Das Bild").await?;
+        if bytes.is_empty() {
+            return Err(Error::protocol("AIS.chat hat ein leeres Bild geliefert"));
+        }
+        Ok(StreamEvent::Image { remote_id: id.to_string(), mime, bytes })
+    }
+}
+
+fn action_stream(resp: Response, images: Option<ChatImages>) -> EventStream {
     struct St {
         body: futures::stream::BoxStream<'static, reqwest::Result<bytes::Bytes>>,
         decoder: ActionDecoder,
         queue: std::collections::VecDeque<Result<StreamEvent>>,
         finished: bool,
+        images: Option<ChatImages>,
+        /// Image ids already fetched (or tried): each activity update repeats the whole list.
+        seen: HashSet<String>,
     }
-    let st = St { body: resp.bytes_stream().boxed(), decoder: ActionDecoder::new("stream"), queue: Default::default(), finished: false };
+    let st = St {
+        body: resp.bytes_stream().boxed(),
+        decoder: ActionDecoder::new("stream"),
+        queue: Default::default(),
+        finished: false,
+        images,
+        seen: HashSet::new(),
+    };
     let push = |st: &mut St, evs: Vec<ActionEvent>| {
         for ev in evs {
             match map_action_event(ev) {
@@ -717,6 +771,22 @@ fn action_stream(resp: Response) -> EventStream {
                 if matches!(item, Ok(StreamEvent::Done) | Err(_)) {
                     st.finished = true;
                     st.queue.clear();
+                }
+                // A generated image follows the step that announced it. A failed load leaves
+                // the answer intact; the step still says an image was made.
+                if let (Ok(StreamEvent::Activity { steps }), Some(images)) = (&item, &st.images) {
+                    let mut fetched = Vec::new();
+                    for id in steps.iter().filter(|s| !s.failed).filter_map(|s| s.image_id.as_deref()) {
+                        if st.seen.len() >= MAX_CHAT_IMAGES || !st.seen.insert(id.to_string()) {
+                            continue;
+                        }
+                        if let Ok(ev) = images.fetch(id).await {
+                            fetched.push(ev);
+                        }
+                    }
+                    for ev in fetched.into_iter().rev() {
+                        st.queue.push_front(Ok(ev));
+                    }
                 }
                 return Some((item, st));
             }
@@ -822,7 +892,8 @@ impl Backend for AisChat {
     fn chat(&self, req: ChatRequest) -> BoxFuture<'_, Result<EventStream>> {
         Box::pin(async move {
             let resp = self.post_named(SEND_ACTION, &self.pages_for(SEND_ACTION), &[action_payload(&req)]).await?;
-            Ok(action_stream(resp))
+            let images = self.cookie().ok().map(|cookie| ChatImages { http: self.http.clone(), base: self.base.clone(), cookie });
+            Ok(action_stream(resp, images))
         })
     }
 
@@ -1159,6 +1230,125 @@ mod tests {
         assert_eq!(err.kind, aiscraft_core::ErrorKind::Quota, "also inside the wrapper (#168)");
         let err = map_action_event(ActionEvent::Result(json!({"success":false,"error":"$Z"}))).unwrap_err();
         assert!(err.message.contains("Unerwarteter Fehler"), "{}", err.message);
+    }
+
+    #[test]
+    fn generated_image_steps() {
+        let v = json!({"type": "ai_activity", "steps": [
+            {"kind": "tool", "id": "1", "tool": "generate_image", "detail": "Ein Fuchs im Schnee", "detailPlacement": "below", "generatedImageId": "3f2a-91"},
+            {"kind": "tool", "id": "2", "tool": "generate_image", "generatedImageId": "../../api/auth/session"},
+            {"kind": "tool", "id": "3", "tool": "generate_image", "failed": true}
+        ]});
+        let steps = activity_steps(&v);
+        assert_eq!(steps[0].label, "Bild erstellen");
+        assert_eq!(steps[0].detail.as_deref(), Some("Ein Fuchs im Schnee"));
+        assert!(steps[0].done && !steps[0].failed);
+        assert_eq!(steps[0].image_id.as_deref(), Some("3f2a-91"));
+        assert_eq!(steps[1].image_id, None, "odd ids never reach a request path");
+        assert!(steps[2].failed && steps[2].image_id.is_none());
+    }
+
+    /// An image generated in the answer is loaded with the session and follows its step, once.
+    #[tokio::test]
+    async fn chat_loads_generated_images() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let action = "7e".repeat(21);
+        let srv_action = action.clone();
+        let image_gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gets = image_gets.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let (action, gets) = (srv_action.clone(), gets.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let step = |extra: &str| {
+                        serde_json::to_string(&format!(
+                            "\u{1e}{{\"type\":\"ai_activity\",\"steps\":[{{\"kind\":\"tool\",\"id\":\"1\",\"tool\":\"generate_image\",\"detail\":\"Fuchs\"{extra}}}]}}"
+                        ))
+                        .unwrap()
+                    };
+                    let (ctype, body): (&str, Vec<u8>) = if req.starts_with("GET / ") {
+                        ("text/html", br#"<script src="/_next/static/chunks/app.js"></script>"#.to_vec())
+                    } else if req.starts_with("GET /_next/static/chunks/app.js") {
+                        (
+                            "application/javascript",
+                            format!(r#"(0,a.createServerReference)("{action}",a.callServer,void 0,a.findSourceMapURL,"sendChatMessageAction")"#).into_bytes(),
+                        )
+                    } else if req.starts_with("POST / ") && req.contains(&format!("next-action: {action}")) {
+                        let done = step(",\"generatedImageId\":\"img-1\"");
+                        (
+                            "text/x-component",
+                            format!(
+                                "0:{{\"a\":\"$@1\",\"q\":\"\",\"i\":false}}\n2:R\n1:{{\"success\":true,\"value\":{{\"stream\":\"$2\",\"messageId\":\"srv-1\"}}}}\n2:{done}\n2:{done}\n2:\"Hier.\"\n2:C\n"
+                            )
+                            .into_bytes(),
+                        )
+                    } else if req.starts_with("GET /api/files/img-1/scaled-image?width=1000&height=1000 ") && req.contains("cookie: __Secure-ais-chat-app") {
+                        gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        ("image/png", b"\x89PNG-bytes".to_vec())
+                    } else {
+                        ("text/plain", b"nope".to_vec())
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+        let cfg = BackendConfig {
+            id: "ais".into(),
+            name: "AIS".into(),
+            kind: aiscraft_core::BackendKind::AisChat,
+            base_url: format!("http://{addr}"),
+            default_model: None,
+            send_context: false,
+        };
+        let backend = crate::build(cfg, Some("tok".into()), std::sync::Arc::new(|_, _| {})).unwrap();
+        let msg = Message {
+            id: "u".into(),
+            conversation_id: "c".into(),
+            role: Role::User,
+            content: "Mal einen Fuchs".into(),
+            created_at: 0,
+            model: None,
+            attachments: vec![],
+            activity: vec![],
+            error: None,
+            usage: None,
+            tool_calls: vec![],
+            tool_result: None,
+            thinking: String::new(),
+            citations: Vec::new(),
+            retry: false,
+            error_info: None,
+        };
+        let req = ChatRequest {
+            conversation_id: "c".into(),
+            model: "m".into(),
+            system: None,
+            messages: vec![msg],
+            tools: vec![],
+            tool_bridge: None,
+            persona: None,
+            web: false,
+            effort: None,
+        };
+        let mut s = backend.chat(req).await.unwrap();
+        let mut evs = Vec::new();
+        while let Some(e) = s.next().await {
+            evs.push(e.unwrap());
+        }
+        let images: Vec<&StreamEvent> = evs.iter().filter(|e| matches!(e, StreamEvent::Image { .. })).collect();
+        assert_eq!(images, [&StreamEvent::Image { remote_id: "img-1".into(), mime: "image/png".into(), bytes: b"\x89PNG-bytes".to_vec() }]);
+        let pos = |f: &dyn Fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
+        assert!(pos(&|e| matches!(e, StreamEvent::Activity { .. })) < pos(&|e| matches!(e, StreamEvent::Image { .. })));
+        assert_eq!(evs.last(), Some(&StreamEvent::Done));
+        assert_eq!(image_gets.load(std::sync::atomic::Ordering::SeqCst), 1, "a repeated step loads the image once");
     }
 
     /// The whole send path against a scripted local server that speaks like AIS.chat.

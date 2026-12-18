@@ -750,7 +750,9 @@ impl AisCraftApp {
             // Diagrams from AIS.chat's create_plot tool come as ```jsxgraph-json blocks; formulas
             // and Mermaid diagrams are drawn by crate::markup. Cited statements get [n] markers
             // (#39) that open the citation like the entries under the answer.
-            let content = crate::citations::with_markers(&m.content, &m.citations);
+            // Images AIS.chat generated in the answer are shown under it, not as a broken link.
+            let text = crate::markup::without_attachment_images(&m.content);
+            let content = crate::citations::with_markers(&text, &m.citations);
             let mut choice_k = 0;
             for (k, seg) in crate::markup::segments(&content).into_iter().enumerate() {
                 match seg {
