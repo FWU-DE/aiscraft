@@ -3,6 +3,13 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.9.0 (2026-12-18)
+
+- **Bilder aus dem AIS.chat-Chat:** Erzeugt AIS.chat in einem normalen Chat ein Bild, zeigt
+  AIS.ChatCraft es jetzt unter der Antwort, mit KI-Kennzeichnung und „Bild speichern …“. Der
+  Schritt heißt „Bild erstellen“, ein kaputter Bildlink im Text erscheint nicht mehr.
+- **Installation auf dem Mac:** Das Installationsskript `install.sh` läuft jetzt auch unter macOS.
+
 ## 0.8.0 (2026-12-13)
 
 - **Aufgebrauchtes Kontingent klar benannt:** Ist das Kontingent eines Modells aufgebraucht,
