@@ -3,6 +3,31 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.10.0 (2026-12-19)
+
+- **KI-CollabHub verbinden:** In den Konnektoren gibt es die neue Kategorie „Zusammenarbeit“
+  mit KI-CollabHub. Du meldest dich im Browser an, AIS.ChatCraft hält die Anmeldung frisch.
+  Auch der Einrichtungsassistent beim ersten Start bietet CollabHub an.
+- **Einrichtungsassistent:** Beim ersten Start wählst du die Dienste aus, die du nutzen willst,
+  und richtest sie Schritt für Schritt ein.
+- **Vorlesen wie in AIS.chat:** Unter Einstellungen › Dienste › Vorlesen wählst du eine Stimme
+  und hörst eine Hörprobe. Assistenten und Figuren lesen mit ihrer eigenen Stimme vor. Mit
+  „Nur Sprache“ werden Antworten und die Begrüßung einer Figur von selbst vorgelesen.
+- **Aufgaben im Blick:** Die Zeile über dem Eingabefeld zeigt die wichtigste offene Aufgabe und
+  ihren aktuellen Schritt. „+N“ öffnet die Liste aller Aufgaben.
+- **Mehrere Antworten auf einmal:** Auf Auswahlkarten, die das erlauben, kreuzt du mehrere
+  Optionen an und schickst sie mit „Auswahl senden“ zusammen.
+- **Bots:** Stellt ein Bot bei einem geplanten Lauf eine Rückfrage, bleibt sie sichtbar („wartet
+  auf dich“). „Entfernen“ sagt vorher, was gestoppt und gelöscht wird; Chat und Dateien bleiben.
+- **Einstellungen über der Arbeit:** Strg+, (auf dem Mac Cmd+,) öffnet und schließt die
+  Einstellungen; die Ansicht darunter bleibt, wie sie war.
+- **Zeitpläne:** Ein Zeitplan mit leerem oder abgebrochenem Auftrag läuft nicht, sondern pausiert
+  und sagt warum. Lange Antworten laufen weiter, solange das Modell etwas schickt.
+- **Weniger Tokens in langen Chats:** Ältere Werkzeugergebnisse gehen gekürzt an das Modell, und
+  jede Anfrage beginnt gleich. Lange Chats werden dadurch schneller und günstiger.
+- **Luftigeres Layout:** Mehr Abstand zwischen Nachrichten, ruhigere Seitenleiste und eine
+  Lesespalte, die auch in schmalen Fenstern Abstand zum Rand hält.
+
 ## 0.9.0 (2026-12-18)
 
 - **Bilder aus dem AIS.chat-Chat:** Erzeugt AIS.chat in einem normalen Chat ein Bild, zeigt
