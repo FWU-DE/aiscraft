@@ -35,7 +35,7 @@ impl AisCraftApp {
         let main = if self.tokens.glass.is_some() { self.tokens.main.gamma_multiply(0.6) } else { self.tokens.main };
         let out = ScrollArea::vertical().id_salt(("messages", self.state.current.clone())).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
             centered(ui, |ui| {
-                ui.add_space(12.0);
+                ui.add_space(20.0);
                 // Placeholders of „Namen schützen“ shown, copied and edited as the names (#55).
                 if self.state.focus_message.is_none() {
                     self.focus_scrolled = None;
@@ -81,7 +81,8 @@ impl AisCraftApp {
                             self.find_scrolled = Some(key);
                         }
                     }
-                    ui.add_space(18.0);
+                    // Room between messages (#230): each reads as its own block.
+                    ui.add_space(MESSAGE_GAP);
                 }
                 self.approval_cards(ui);
                 self.browser_takeover_panel(ui);
@@ -1776,15 +1777,20 @@ pub(crate) fn centered<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     centered_w(ui, CONTENT_WIDTH, add)
 }
 
-/// Lay out `add` in a centred column of at most `max` points.
+/// The least room left and right of the column on a narrow window (#230, airier like Nod).
+pub(crate) const EDGE: f32 = 24.0;
+
+/// The space between two messages (#230).
+pub(crate) const MESSAGE_GAP: f32 = 28.0;
+
+/// Lay out `add` in a centred column of at most `max` points, at least [`EDGE`] from each side.
 pub(crate) fn centered_w<R>(ui: &mut Ui, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let avail = ui.available_width();
-    let w = avail.min(max);
-    let pad = ((avail - w) / 2.0).max(12.0);
+    let pad = ((avail - max) / 2.0).max(EDGE);
     ui.horizontal(|ui| {
         ui.add_space(pad);
         ui.vertical(|ui| {
-            ui.set_width(w - if pad > 12.0 { 0.0 } else { 24.0 });
+            ui.set_width((avail - 2.0 * pad).clamp(0.0, max));
             add(ui)
         })
         .inner
@@ -1920,6 +1926,24 @@ mod tests {
         assert!(!super::looks_like_a_name("uds2027"));
         assert!(!super::looks_like_a_name("j.renz"));
         assert!(!super::looks_like_a_name("x"));
+    }
+
+    /// #230: the reading column is at most its width, centred on a wide window and at least
+    /// `EDGE` from each side on a narrow one.
+    #[test]
+    fn the_reading_column_keeps_its_width_and_its_edge() {
+        for (screen, left, width) in [(1600.0, 420.0, 760.0), (700.0, super::EDGE, 700.0 - 2.0 * super::EDGE), (30.0, super::EDGE, 0.0)] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen, 600.0))), ..Default::default() };
+            let mut col = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                col = super::centered_w(ui, 760.0, |ui| ui.max_rect());
+            });
+            out.textures_delta.clear();
+            assert!((col.left() - left).abs() < 0.5, "{screen}: left {}", col.left());
+            assert!((col.width() - width).abs() < 0.5, "{screen}: width {}", col.width());
+        }
     }
 }
 
