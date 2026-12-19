@@ -464,9 +464,15 @@ impl AisCraftApp {
         if !over_board && pressed(sc(Modifiers::NONE, Key::F1)) {
             self.manual = if self.manual.is_some() { None } else { Some(Default::default()) };
         }
-        // Strg+, (Cmd+, on the Mac) opens the settings over the work and closes them again (#228).
+        // Strg+, (Cmd+, on the Mac) opens the settings over the work and closes them again (#228):
+        // at once in the window, the engine follows (`follow_settings` reports the change), so
+        // the shortcut does not wait for a round through the engine's thread.
         if pressed(sc(Modifiers::COMMAND, Key::Comma)) {
-            self.run("app.settings", json!({}));
+            self.dialog = if matches!(self.dialog, Some(Dialog::Settings { .. })) {
+                None
+            } else {
+                Some(Dialog::Settings { tab: self.settings_tab, new_note: String::new() })
+            };
         }
         let modal_open = self.dialog.is_some() || self.palette.is_some();
         if pressed(sc(Modifiers::COMMAND, Key::K)) || pressed(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::P)) {
