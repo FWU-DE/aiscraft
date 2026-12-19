@@ -15,6 +15,81 @@ use crate::{Ctx, NoticeAction, NoticeLevel, files, new_id, now_ms};
 /// How often streamed text is pushed to the state (the UI redraws on each push).
 const FLUSH_EVERY: Duration = Duration::from_millis(40);
 
+/// How long an answer may run (#227, as Nod v0.11.1): it goes on as long as the model makes
+/// progress (text, thinking, a tool call: any event of its stream), is cut after `stall` without
+/// any, and after `max` in any case. Tool steps and approvals are not the model's silence: the
+/// stall clock runs only while the app waits for the model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AnswerLimits {
+    pub stall: Duration,
+    pub max: Duration,
+}
+
+impl AnswerLimits {
+    pub(crate) const DEFAULT: AnswerLimits = AnswerLimits { stall: Duration::from_secs(10 * 60), max: Duration::from_secs(4 * 60 * 60) };
+}
+
+/// One answer's clock: when it started and its limits.
+struct AnswerClock {
+    started: tokio::time::Instant,
+    limits: AnswerLimits,
+}
+
+impl AnswerClock {
+    fn new(c: &Ctx) -> Self {
+        let limits = *c.0.answer_limits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        AnswerClock { started: tokio::time::Instant::now(), limits }
+    }
+
+    fn end(&self) -> tokio::time::Instant {
+        self.started + self.limits.max
+    }
+
+    /// When waiting for the model ends, the last progress at `last`.
+    fn deadline(&self, last: tokio::time::Instant) -> tokio::time::Instant {
+        (last + self.limits.stall).min(self.end())
+    }
+
+    /// Why waiting ended at the deadline: the hard limit, or silence.
+    fn cut(&self, name: &str) -> Error {
+        if tokio::time::Instant::now() >= self.end() { over_limit(self.limits.max) } else { stalled(name, self.limits.stall) }
+    }
+}
+
+/// Minutes or hours, in words.
+fn span(d: Duration) -> String {
+    let secs = d.as_secs();
+    match secs {
+        s if s >= 3600 && s % 3600 == 0 => match s / 3600 {
+            1 => "einer Stunde".into(),
+            h => format!("{h} Stunden"),
+        },
+        s if s >= 60 => match s / 60 {
+            1 => "einer Minute".into(),
+            m => format!("{m} Minuten"),
+        },
+        _ => match d.as_millis() {
+            ms if ms < 1000 => format!("{ms} Millisekunden"),
+            _ => format!("{secs} Sekunden"),
+        },
+    }
+}
+
+fn stalled(name: &str, stall: Duration) -> Error {
+    // Busy: a backup model may take over when nothing came yet (#66).
+    Error::busy(format!(
+        "Abgebrochen: {name} hat seit {} nichts mehr geschickt, weder Text noch einen Arbeitsschritt. Bitte noch einmal senden oder ein anderes Modell wählen.",
+        span(stall)
+    ))
+}
+
+fn over_limit(max: Duration) -> Error {
+    Error::refused(format!(
+        "Abgebrochen nach {}: So lange darf eine Anfrage höchstens laufen. Was bis dahin kam, bleibt stehen; teile die Aufgabe für den Rest in kleinere Schritte.",
+        span(max)
+    ))
+}
+
 pub(crate) fn stop(c: &Ctx, conv: &str) -> bool {
     let cancels = c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match cancels.get(conv) {
@@ -794,12 +869,17 @@ async fn stream_round(
     answer: &mut Message,
     conv_id: &str,
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+    clock: &AnswerClock,
 ) -> Result<Vec<ToolCall>> {
     let mut calls = Vec::new();
+    let name = backend.config().name.clone();
+    let mut last = tokio::time::Instant::now();
     let mut stream = tokio::select! {
         s = backend.chat(req) => s?,
         _ = cancel_rx.changed() => return Err(Error::cancelled()),
+        _ = tokio::time::sleep_until(clock.deadline(last)) => return Err(clock.cut(&name)),
     };
+    last = tokio::time::Instant::now();
     // A newly found AIS.chat action id is kept for the next start.
     c.save_backend_cache(&backend.config().id);
     let mut last_flush = Instant::now();
@@ -821,6 +901,8 @@ async fn stream_round(
         let ev = tokio::select! {
             ev = stream.next() => ev,
             _ = cancel_rx.changed() => return Err(Error::cancelled()),
+            // Progress resets the clock; silence or the hard limit ends the answer (#227).
+            _ = tokio::time::sleep_until(clock.deadline(last)) => return Err(clock.cut(&name)),
             // Text that arrives just before a pause must not wait for the next chunk.
             _ = tokio::time::sleep_until(flush_at), if dirty => {
                 flush(answer);
@@ -830,6 +912,7 @@ async fn stream_round(
             }
         };
         let Some(ev) = ev else { break };
+        last = tokio::time::Instant::now();
         match ev? {
             StreamEvent::Delta { text } => {
                 answer.content.push_str(&text);
@@ -1130,6 +1213,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(conv_id.clone(), cancel_tx);
     c.update(|s| s.generating.push(conv_id.clone()));
     crate::bots::answer_started(&c, &conv_id);
+    let clock = AnswerClock::new(&c);
 
     let mut answer = new_answer(&conv_id, &model_name);
     put_message(&c, &conv_id, &answer);
@@ -1209,7 +1293,12 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         }
         // What this request takes of the model's context, so tool results fit in the rest (#143).
         let used = crate::room::request_chars(&req);
-        let round_result = stream_round(&c, &active, req, &mut answer, &conv_id, &mut cancel_rx).await;
+        // The hard limit holds across rounds: tool steps in between do not reset it.
+        let round_result = if tokio::time::Instant::now() >= clock.end() {
+            Err(over_limit(clock.limits.max))
+        } else {
+            stream_round(&c, &active, req, &mut answer, &conv_id, &mut cancel_rx, &clock).await
+        };
         crate::action_log::model(&c, &conv_id, &active_id, &model_name, answer.usage, "Antwort");
         // Pages read over the tool bridge (Claude CLI, #122) are sources of this answer.
         let bridged = c.0.bridge_pages.lock().ok().and_then(|mut p| p.remove(&conv_id)).unwrap_or_default();
