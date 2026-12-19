@@ -57,10 +57,11 @@ impl AisCraftApp {
             // The avatar where the icon is.
             let r = resp.rect;
             avatar(ui.painter(), egui::pos2(r.left() + 20.5, r.center().y), 20.0, &bot);
-            let resp = resp.on_hover_text(if bot.instructions.trim().is_empty() {
-                bot.name.clone()
-            } else {
-                format!("{}: {}", bot.name, short(&bot.instructions, 160))
+            let resp = resp.on_hover_text(match (&bot.question, bot.instructions.trim().is_empty()) {
+                // A scheduled run's question waits for the owner (Nod v0.10.16).
+                (Some(q), _) => format!("{} fragt: {q}", bot.name),
+                (None, true) => bot.name.clone(),
+                (None, false) => format!("{}: {}", bot.name, short(&bot.instructions, 160)),
             });
             if resp.clicked() {
                 self.explore = None;
@@ -72,12 +73,8 @@ impl AisCraftApp {
                     app.dialog = Some(bot_dialog(Some(&bot), &app.state));
                     ui.close();
                 }
-                if ui.button(RichText::new("Löschen").color(app.tokens.danger)).clicked() {
-                    app.dialog = Some(Dialog::Confirm {
-                        text: format!("Bot „{}“ löschen? Sein Chat bleibt als normaler Chat erhalten.", bot.name),
-                        command: "bot.delete".into(),
-                        params: json!({"id": bot.id}),
-                    });
+                if ui.button(RichText::new("Entfernen").color(app.tokens.danger)).clicked() {
+                    app.dialog = Some(remove_dialog(&app.state, &bot));
                     ui.close();
                 }
             };
@@ -169,13 +166,16 @@ impl AisCraftApp {
         });
     }
 
-    /// `ui.show` targets of this file: "bot_new" and "bot:<id>" (the dialog); `false` otherwise.
+    /// `ui.show` targets of this file: "bot_new", "bot:<id or name>" (the dialog) and
+    /// "bot_remove:<id or name>" (what removing does, to confirm); `false` otherwise.
     pub(crate) fn show_bot(&mut self, what: &str) -> bool {
+        let find = |key: &str| self.state.bots.iter().find(|b| b.id == key || b.name == key);
         let dialog = match what {
             "bot_new" => bot_dialog(None, &self.state),
-            w => match w.strip_prefix("bot:").and_then(|id| self.state.bots.iter().find(|b| b.id == id)) {
-                Some(b) => bot_dialog(Some(b), &self.state),
-                None => return false,
+            w => match (w.strip_prefix("bot:").and_then(find), w.strip_prefix("bot_remove:").and_then(find)) {
+                (Some(b), _) => bot_dialog(Some(b), &self.state),
+                (None, Some(b)) => remove_dialog(&self.state, b),
+                (None, None) => return false,
             },
         };
         self.dialog = Some(dialog);
@@ -263,6 +263,21 @@ impl AisCraftApp {
                 keep = false;
             }
         });
+        // Removing sits at the bottom of the bot's settings (Nod v0.11.1); the confirmation says
+        // what happens.
+        if let Some(bot) = id.as_deref().and_then(|id| self.state.bots.iter().find(|b| b.id == id)).cloned() {
+            ui.add_space(10.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(small_muted(&t, "Läufe stoppen, Zeitpläne löschen; Chat und Dateien bleiben."));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(RichText::new("Entfernen").color(t.danger)).clicked() {
+                        self.dialog = Some(remove_dialog(&self.state, &bot));
+                        keep = false;
+                    }
+                });
+            });
+        }
         keep
     }
 }
@@ -304,6 +319,11 @@ fn colored_pill(ui: &mut Ui, _t: &crate::theme::Tokens, label: &str, fill: Color
 fn short(text: &str, n: usize) -> String {
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if one_line.chars().count() <= n { one_line } else { format!("{}…", one_line.chars().take(n).collect::<String>()) }
+}
+
+/// „Bot entfernen?“ with what stops, what goes and what stays.
+fn remove_dialog(state: &aiscraft_engine::State, bot: &Bot) -> Dialog {
+    Dialog::Confirm { text: aiscraft_engine::bot_removal_text(state, bot), command: "bot.delete".into(), params: json!({"id": bot.id}) }
 }
 
 #[cfg(test)]

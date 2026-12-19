@@ -87,7 +87,9 @@ pub use aiscraft_backends::SESSION_COOKIE;
 pub use artifacts::{change_blocks, doc_replace, doc_text, markdown_html, merge_states};
 pub use attach::{AIS_ACCEPTS, AttachmentPreview, RangeKind};
 pub use background::{BackgroundState, System as BackgroundSystem, TRAY_HINT, keep_awake_wanted, what_stops};
-pub use bots::{Bot, COLORS as BOT_COLORS, MAX_IDEAS as MAX_BOT_IDEAS, for_conversation as bot_for_conversation, status as bot_status};
+pub use bots::{
+    Bot, COLORS as BOT_COLORS, MAX_IDEAS as MAX_BOT_IDEAS, for_conversation as bot_for_conversation, removal_text as bot_removal_text, status as bot_status,
+};
 pub use chat::{LEFT_OUT, SENT_ALONG};
 pub use commands::{CommandSpec, commands};
 pub use computer::ComputerState;

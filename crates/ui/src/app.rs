@@ -848,7 +848,7 @@ impl AisCraftApp {
                         w if w.starts_with("app_connect:") => self.open_connect_app(w.trim_start_matches("app_connect:")),
                         // "research", "connector_insert", "template:<id>", "template_new", "project:<id>" (#32, #37, #53, #54).
                         w if self.show_know(w) => true,
-                        // "bot_new", "bot:<id>": the bot dialog (#199).
+                        // "bot_new", "bot:<id>": the bot dialog (#199); "bot_remove:<id>": removing it (#226).
                         w if self.show_bot(w) => true,
                         "none" => {
                             self.dialog = None;
