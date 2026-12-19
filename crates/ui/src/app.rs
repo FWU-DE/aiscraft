@@ -86,6 +86,11 @@ pub struct AisCraftApp {
     pub(crate) link_input: Option<String>,
     /// The quick entry last brought to the front (#35).
     pub(crate) quick_seen: u64,
+    /// The settings over the work (#228): the last `app.settings` followed, what the window
+    /// last reported, and the part shown last (they open there again).
+    pub(crate) settings_seen: u64,
+    pub(crate) settings_reported: Option<bool>,
+    pub(crate) settings_tab: crate::dialogs::SettingsTab,
     /// The search field of Strg+F in the open chat (#41), while it is open.
     pub(crate) find: Option<String>,
     pub(crate) focus_find: bool,
@@ -308,6 +313,9 @@ impl AisCraftApp {
             pending_links: Vec::new(),
             link_input: None,
             quick_seen: 0,
+            settings_seen: 0,
+            settings_reported: None,
+            settings_tab: crate::dialogs::SettingsTab::Backends,
             find: None,
             focus_find: false,
             find_scrolled: None,
@@ -456,6 +464,10 @@ impl AisCraftApp {
         if !over_board && pressed(sc(Modifiers::NONE, Key::F1)) {
             self.manual = if self.manual.is_some() { None } else { Some(Default::default()) };
         }
+        // Strg+, (Cmd+, on the Mac) opens the settings over the work and closes them again (#228).
+        if pressed(sc(Modifiers::COMMAND, Key::Comma)) {
+            self.run("app.settings", json!({}));
+        }
         let modal_open = self.dialog.is_some() || self.palette.is_some();
         if pressed(sc(Modifiers::COMMAND, Key::K)) || pressed(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::P)) {
             self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
@@ -496,9 +508,6 @@ impl AisCraftApp {
             self.sidebar_open = true;
             self.focus_search = true;
         }
-        if pressed(sc(Modifiers::COMMAND, Key::Comma)) {
-            self.dialog = Some(Dialog::settings());
-        }
         if pressed(sc(Modifiers::COMMAND, Key::R)) {
             self.run("chat.regenerate", json!({}));
         }
@@ -531,6 +540,38 @@ impl AisCraftApp {
         self.find_scrolled = None;
         self.run("chat.find", json!({"close": true}));
         self.focus_composer = true;
+    }
+
+    /// The settings over the current view (#228): opened or closed by `app.settings` (Strg+,,
+    /// the palette, the control channel), and the engine told when the window opened or closed
+    /// them itself (a button, Esc, the cross), so Strg+, toggles. The view below stays as it was.
+    fn follow_settings(&mut self) {
+        use crate::dialogs::SettingsTab;
+        let v = self.state.settings_view.clone();
+        if let Some(Dialog::Settings { tab, .. }) = &self.dialog {
+            self.settings_tab = *tab;
+        }
+        let shown = matches!(self.dialog, Some(Dialog::Settings { .. }));
+        if v.seq != self.settings_seen {
+            self.settings_seen = v.seq;
+            self.settings_reported = None;
+            let named = v.tab.as_deref().and_then(SettingsTab::named);
+            match (&mut self.dialog, v.open) {
+                (Some(Dialog::Settings { tab, .. }), true) => {
+                    if let Some(n) = named {
+                        *tab = n;
+                    }
+                }
+                (_, true) => self.dialog = Some(Dialog::Settings { tab: named.unwrap_or(self.settings_tab), new_note: String::new() }),
+                (Some(Dialog::Settings { .. }), false) => self.dialog = None,
+                (_, false) => {}
+            }
+            return;
+        }
+        if shown != v.open && self.settings_reported != Some(shown) {
+            self.settings_reported = Some(shown);
+            self.run("app.settings", json!({"open": shown}));
+        }
     }
 
     /// A quick entry (#35, `aiscraft --quick`): the window to the front, a new chat, the composer
@@ -898,6 +939,7 @@ impl eframe::App for AisCraftApp {
         self.control_requests(&ctx);
         self.background_frame(&ctx);
         self.quick_entry(&ctx);
+        self.follow_settings();
         self.know_frame(&ctx);
         self.update_frame(&ctx);
         self.whats_new_frame();

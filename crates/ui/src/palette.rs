@@ -26,7 +26,6 @@ enum Item {
 
 #[derive(Debug, Clone, Copy)]
 enum UiAction {
-    Settings,
     Memory,
     AddBackend,
     NewProject,
@@ -98,7 +97,6 @@ impl AisCraftApp {
             .map(|c| Item::Command { id: c.id, label: c.label, group: c.group, shortcut: c.shortcut })
             .collect();
         items.extend([
-            Item::Ui { label: "Einstellungen", group: "Einstellungen", action: UiAction::Settings },
             Item::Ui { label: "Handbuch", group: "Hilfe", action: UiAction::Manual },
             Item::Ui { label: "Gedächtnis öffnen", group: "Gedächtnis", action: UiAction::Memory },
             Item::Ui { label: "Dienst hinzufügen", group: "Dienste", action: UiAction::AddBackend },
@@ -243,7 +241,6 @@ impl AisCraftApp {
                 }
             }
             Item::Ui { action, .. } => match action {
-                UiAction::Settings => self.dialog = Some(Dialog::settings()),
                 UiAction::Memory => self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Memory, new_note: String::new() }),
                 UiAction::AddBackend => self.dialog = Some(Dialog::add_backend()),
                 UiAction::NewProject => self.dialog = Some(Dialog::project(None)),
