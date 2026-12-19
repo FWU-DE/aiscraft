@@ -729,6 +729,7 @@ impl Ctx {
                     .collect();
             }
             let quota = s.backend(&config.id).and_then(|b| b.quota);
+            let speech = s.backend(&config.id).and_then(|b| b.speech.clone());
             let personas = s.backend(&config.id).and_then(|b| b.personas.clone()).or(cached.personas);
             let image_models = s.backend(&config.id).map(|b| b.image_models.clone()).unwrap_or_default();
             let view = BackendView {
@@ -742,6 +743,7 @@ impl Ctx {
                 personas_error: None,
                 image_models,
                 model_checks,
+                speech,
             };
             match s.backends.iter_mut().find(|b| b.config.id == config.id) {
                 Some(b) => *b = view,
@@ -918,6 +920,8 @@ mod local_files_tests;
 mod project_tests;
 #[cfg(test)]
 mod tokens_tests;
+#[cfg(test)]
+mod voice_tests;
 
 #[cfg(test)]
 mod error_report_tests;

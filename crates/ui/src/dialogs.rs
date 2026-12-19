@@ -1197,6 +1197,8 @@ impl AisCraftApp {
                     self.dialog = Some(Dialog::ImportChats);
                 }
                 ui.add_space(10.0);
+                self.speech_section(ui);
+                ui.add_space(10.0);
                 self.background_model_section(ui);
                 ui.add_space(10.0);
                 self.fallback_section(ui);

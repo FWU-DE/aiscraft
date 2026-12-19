@@ -177,6 +177,83 @@ impl AisCraftApp {
         }
     }
 
+    /// Einstellungen › Dienste: reading aloud as in AIS.chat (#232): the voice (with a sample) and
+    /// „Nur Sprache“, each „wie in AIS.chat“ until chosen here. The voices load once per start.
+    pub(crate) fn speech_section(&mut self, ui: &mut Ui) {
+        let t = self.tokens.clone();
+        ui.label(RichText::new("Vorlesen").strong());
+        let Some(b) = self.state.backends.iter().find(|b| b.ais_speech() && b.has_secret).cloned() else {
+            ui.label(small_muted(
+                &t,
+                "Stimmen zur Auswahl und „Nur Sprache“ gibt es mit AIS.chat, wenn dort die Sprachausgabe für dein Land freigeschaltet ist.",
+            ));
+            return;
+        };
+        ui.label(small_muted(&t, "Die Stimme, mit der Antworten vorgelesen werden. Assistenten und Figuren mit eigener Stimme behalten ihre."));
+        let asked = egui::Id::unique(("speech-voices-asked", b.config.id.as_str()));
+        let Some(info) = b.speech.clone() else {
+            if !ui.ctx().data(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(asked, true));
+                self.run("voice.voices", json!({}));
+            }
+            ui.label(small_muted(&t, "Stimmen werden geladen …"));
+            return;
+        };
+        if info.voices.is_empty() {
+            ui.label(small_muted(&t, "AIS.chat bietet gerade keine Stimmen zur Auswahl."));
+            return;
+        }
+        let name = |v: &str| info.voices.iter().find(|x| x.name == v).map(|x| x.display_name.clone());
+        let ais_default = info.default_voice.as_deref().and_then(name).unwrap_or_else(|| "Standard".into());
+        let chosen = self.state.settings.voice.clone();
+        let label = name(&chosen).unwrap_or_else(|| format!("Wie in AIS.chat ({ais_default})"));
+        let mut picked: Option<String> = None;
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("speech-voice").selected_text(label).show_ui(ui, |ui| {
+                if ui.selectable_label(name(&chosen).is_none(), format!("Wie in AIS.chat ({ais_default})")).clicked() {
+                    picked = Some(String::new());
+                }
+                for v in &info.voices {
+                    if ui.selectable_label(chosen == v.name, &v.display_name).clicked() {
+                        picked = Some(v.name.clone());
+                    }
+                }
+            });
+            let sample = name(&chosen).map(|_| chosen.clone()).or_else(|| info.default_voice.clone()).or_else(|| info.voices.first().map(|v| v.name.clone()));
+            if let Some(voice) = sample
+                && ui.button("Hörprobe").on_hover_text("AIS.chat liest einen kurzen Satz mit dieser Stimme").clicked()
+            {
+                self.run("voice.preview", json!({"voice": voice}));
+            }
+        });
+        if let Some(v) = picked {
+            self.run("settings.set", json!({"key": "voice", "value": v}));
+        }
+        ui.add_space(4.0);
+        let ais = if info.speech_only { "an" } else { "aus" };
+        let current = self.state.settings.speech_only;
+        let text = |v: Option<bool>| match v {
+            None => format!("Wie in AIS.chat ({ais})"),
+            Some(true) => "An".to_string(),
+            Some(false) => "Aus".to_string(),
+        };
+        let mut set: Option<Option<bool>> = None;
+        ui.horizontal(|ui| {
+            ui.label("Nur Sprache");
+            egui::ComboBox::from_id_salt("speech-only").selected_text(text(current)).show_ui(ui, |ui| {
+                for v in [None, Some(true), Some(false)] {
+                    if ui.selectable_label(current == v, text(v)).clicked() {
+                        set = Some(v);
+                    }
+                }
+            });
+        });
+        ui.label(small_muted(&t, "Bei „Nur Sprache“ werden Antworten und die Begrüßung einer Figur von selbst vorgelesen."));
+        if let Some(v) = set {
+            self.run("settings.set", json!({"key": "speech_only", "value": v}));
+        }
+    }
+
     /// Einstellungen › Dienste: backup models in order (#66).
     pub(crate) fn fallback_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();

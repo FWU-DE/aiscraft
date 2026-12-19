@@ -162,6 +162,51 @@ pub fn page_budget(payload: &str) -> Option<(f64, f64)> {
     found
 }
 
+/// A voice of the instance's speech model (AIS.chat `speechVoices`, #232).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageVoice {
+    pub name: String,
+    pub display_name: String,
+}
+
+/// What the page says about speech (#232): the voices of the instance and the person's own
+/// settings (`defaultSpeechVoice`, `defaultIsSpeechOnly`), from the props of AIS.chat's
+/// `UserSettingsProvider`. None when the page has no voice list (speech off for the state).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PageSpeech {
+    pub voices: Vec<PageVoice>,
+    pub default_voice: Option<String>,
+    pub speech_only: bool,
+}
+
+pub fn page_speech(payload: &str) -> Option<PageSpeech> {
+    let mut found = None;
+    for v in payload_values(payload) {
+        walk(&v, 0, &mut |o| {
+            if found.is_some() {
+                return;
+            }
+            let Some(list) = o.get("speechVoices").and_then(Value::as_array) else { return };
+            let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty() && x.len() <= 200).map(str::to_string);
+            let mut voices: Vec<PageVoice> = Vec::new();
+            for x in list.iter().take(100) {
+                if let (Some(name), Some(display_name)) = (text(x, "name"), text(x, "displayName"))
+                    && !voices.iter().any(|v| v.name == name)
+                {
+                    voices.push(PageVoice { name, display_name });
+                }
+            }
+            let settings = o.get("settings").filter(|s| s.is_object());
+            found = Some(PageSpeech {
+                voices,
+                default_voice: settings.and_then(|s| text(s, "defaultSpeechVoice")),
+                speech_only: settings.and_then(|s| s.get("defaultIsSpeechOnly")).and_then(Value::as_bool) == Some(true),
+            });
+        });
+    }
+    found
+}
+
 /// The name of the model the person last used, if the page says so (`initialModelName`).
 pub fn initial_model_name(payload: &str) -> Option<String> {
     let mut found = None;
@@ -248,6 +293,20 @@ mod tests {
         assert_eq!(page_budget(&format!("{row}\n")), Some((370.5, 1000.0)));
         assert_eq!(page_budget("1:{\"maxBudget\":0,\"usedBudget\":1}\n"), None);
         assert_eq!(page_budget(""), None);
+    }
+
+    #[test]
+    fn speech_from_page_payload() {
+        // Props of AIS.chat's UserSettingsProvider in the chat layout (#232).
+        let row = r#"9:["$","$L4",null,{"settings":{"defaultSpeechVoice":"de-DE-Katja","defaultIsSpeechOnly":true},"speechVoices":[{"name":"de-DE-Katja","displayName":"Katja"},{"name":"de-DE-Conrad","displayName":"Conrad"},{"name":"","displayName":"leer"},{"name":"de-DE-Katja","displayName":"doppelt"}],"children":"$L5"}]"#;
+        let speech = page_speech(&format!("{row}\n")).unwrap();
+        assert_eq!(speech.voices.iter().map(|v| v.display_name.as_str()).collect::<Vec<_>>(), ["Katja", "Conrad"]);
+        assert_eq!(speech.default_voice.as_deref(), Some("de-DE-Katja"));
+        assert!(speech.speech_only);
+        // Speech off for the state: an empty list, settings never saved: an empty object.
+        let off = page_speech("9:[\"$\",\"$L4\",null,{\"settings\":{},\"speechVoices\":[]}]\n").unwrap();
+        assert!(off.voices.is_empty() && off.default_voice.is_none() && !off.speech_only);
+        assert_eq!(page_speech("1:{\"usedBudget\":1}\n"), None);
     }
 
     #[test]

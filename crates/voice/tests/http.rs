@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use aiscraft_core::ErrorKind;
-use aiscraft_voice::{collect_audio, encode_wav, speak_ais, speak_openai, transcribe_openai};
+use aiscraft_voice::{collect_audio, encode_wav, preview_ais, speak_ais, speak_openai, transcribe_openai};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -182,6 +182,18 @@ async fn ais_speech_sends_cookie_and_json() {
     assert!(seen.head.contains("content-type: application/json"));
     let v: serde_json::Value = serde_json::from_slice(&seen.body).unwrap();
     assert_eq!(v, serde_json::json!({"text": "Guten Tag.", "voice": "nova", "conversationId": "conv-1"}));
+}
+
+/// #232: the sample of a voice, as AIS.chat's settings play it.
+#[tokio::test]
+async fn ais_voice_preview_sends_the_voice() {
+    let (base, mut rx) = serve_once(fixed("200 OK", "audio/mpeg", "", b"\xff\xf3probe")).await;
+    assert_eq!(collect_audio(preview_ais(&base, "tok123", " de-DE-Katja ").await.unwrap()).await.unwrap(), b"\xff\xf3probe");
+    let seen = rx.recv().await.unwrap();
+    assert!(seen.head.starts_with("post /api/v1/speech/preview "), "{}", seen.head);
+    assert!(seen.head.contains("cookie: __secure-ais-chat-app.authjs.session-token=tok123"));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&seen.body).unwrap(), serde_json::json!({"voice": "de-DE-Katja"}));
+    assert_eq!(preview_ais(&base, "tok", "  ").await.err().unwrap().kind, ErrorKind::Invalid);
 }
 
 #[tokio::test]

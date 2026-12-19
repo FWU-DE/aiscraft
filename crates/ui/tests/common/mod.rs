@@ -133,8 +133,8 @@ pub fn scripted_ais_lists(engine: &aiscraft_engine::Engine, lists: [serde_json::
                     let reference = |n: u8, name: &str| format!(r#"(0,a.createServerReference)("{}",a.callServer,void 0,a.findSourceMapURL,"{name}");"#, id(n));
                     let flight = |value: &str| format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{value}\n");
                     let action = req.lines().find_map(|l| l.strip_prefix("next-action: ")).unwrap_or("").to_string();
-                    let models = r#"3:{"usedBudget":1,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}}]}"#;
-                    let session = r#"{"user":{"id":"me","firstName":"Ada","lastName":"Lehrerin","schoolIds":["s1"],"federalState":{"featureToggles":{"isShareTemplateWithSchoolEnabled":true}}},"expires":"2030-01-01"}"#;
+                    let models = r#"3:{"usedBudget":1,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}}],"speech":["$","$L9",null,{"settings":{"defaultSpeechVoice":"de-DE-Katja"},"speechVoices":[{"name":"de-DE-Katja","displayName":"Katja"},{"name":"de-DE-Conrad","displayName":"Conrad"}]}]}"#;
+                    let session = r#"{"user":{"id":"me","firstName":"Ada","lastName":"Lehrerin","schoolIds":["s1"],"federalState":{"featureToggles":{"isShareTemplateWithSchoolEnabled":true,"isSpeechModelEnabled":true}}},"expires":"2030-01-01"}"#;
                     let (ctype, body) = if req.starts_with("GET /api/auth/session") {
                         ("application/json", session.to_string())
                     } else if req.starts_with("GET /api/conversations") {

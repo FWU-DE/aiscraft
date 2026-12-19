@@ -296,7 +296,7 @@ async fn run(c: &Ctx, dev: &dyn Devices, s: &Signals) -> Result<Option<String>> 
             continue;
         }
         phase(c, "speaking");
-        let audio = crate::voice::synthesize(c, &answer).await?;
+        let audio = crate::voice::synthesize(c, &answer, out.get("conversation_id").and_then(Value::as_str)).await?;
         dev.play(audio)?;
         s.next.store(false, Ordering::Relaxed);
         while dev.playing() {

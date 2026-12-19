@@ -463,6 +463,9 @@ pub struct BackendView {
     /// Every model tried and whether it worked (Vertex AI: models the project has not enabled).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_checks: Vec<aiscraft_core::ModelCheck>,
+    /// Voices and the person's speech settings there (#232, AIS.chat), once loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<aiscraft_core::SpeechInfo>,
 }
 
 impl BackendView {
@@ -614,6 +617,13 @@ pub struct Settings {
     /// `background.model`.
     pub background_backend: String,
     pub background_model: String,
+    /// The voice answers are read with (#232, a name from `voice.voices`). Empty: the default
+    /// voice set in AIS.chat. An assistant or character with its own voice keeps that one.
+    pub voice: String,
+    /// „Nur Sprache“ (#232): answers are read aloud on their own, and a character's greeting.
+    /// None: as set in AIS.chat (`defaultIsSpeechOnly`). An assistant or character set to
+    /// „Nur Sprache“ in AIS.chat reads aloud either way.
+    pub speech_only: Option<bool>,
 }
 
 /// What a rule does: let matching actions run without asking, or never let them run.
@@ -677,6 +687,8 @@ impl Default for Settings {
             autostart: false,
             background_backend: String::new(),
             background_model: String::new(),
+            voice: String::new(),
+            speech_only: None,
         }
     }
 }

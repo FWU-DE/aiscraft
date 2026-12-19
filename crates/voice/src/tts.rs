@@ -137,16 +137,30 @@ pub fn ais_speech_body(text: &str, voice: Option<&str>, conversation_id: Option<
 /// voice must be one configured for the instance's speech model; unknown voices fall back to
 /// the default there. `conversation_id` attributes the cost to a chat.
 pub async fn speak_ais(base_url: &str, cookie: &str, text: &str, voice: Option<&str>, conversation_id: Option<&str>) -> Result<AudioStream> {
-    let base = base(base_url)?;
     let text = check_text(text)?;
+    post_ais(base_url, cookie, "/api/v1/speech/stream", ais_speech_body(text, voice, conversation_id)).await
+}
+
+/// AIS.chat's sample of a voice (#232): `POST {base}/api/v1/speech/preview` with `{voice}`; the
+/// server reads its own short sentence, as the voice choice in AIS.chat's settings does.
+pub async fn preview_ais(base_url: &str, cookie: &str, voice: &str) -> Result<AudioStream> {
+    let voice = voice.trim();
+    if voice.is_empty() || voice.len() > 200 {
+        return Err(Error::invalid("Keine Stimme für die Hörprobe angegeben."));
+    }
+    post_ais(base_url, cookie, "/api/v1/speech/preview", json!({"voice": voice})).await
+}
+
+async fn post_ais(base_url: &str, cookie: &str, path: &str, body: Value) -> Result<AudioStream> {
+    let base = base(base_url)?;
     let cookie = cookie_header(cookie).ok_or_else(|| Error::auth("Nicht bei AIS.chat angemeldet: Sitzungs-Cookie fehlt"))?;
     let rb = client(false)?
-        .post(format!("{base}/api/v1/speech/stream"))
+        .post(format!("{base}{path}"))
         .header("Cookie", cookie)
         .header("Accept", "audio/mpeg")
         .header("Origin", base.clone())
         .header("Referer", format!("{base}/"))
-        .json(&ais_speech_body(text, voice, conversation_id));
+        .json(&body);
     let resp = send(rb).await?;
     let status = resp.status();
     if status.is_redirection() {
