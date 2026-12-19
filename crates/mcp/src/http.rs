@@ -150,8 +150,8 @@ impl Http {
         let detail = if detail.is_empty() { String::new() } else { format!(" Server: {}", preview(&detail, 300)) };
         match status {
             StatusCode::UNAUTHORIZED => Error::auth(format!(
-                "Der Konnektor „{name}“ verlangt eine Anmeldung (HTTP 401). Die Anmeldung per OAuth wird noch nicht unterstützt; \
-                 hinterlege ein Zugangstoken als Kopfzeile „Authorization: Bearer …“ oder prüfe das vorhandene Token."
+                "Der Konnektor „{name}“ verlangt eine Anmeldung (HTTP 401). Melde dich unter Einstellungen › Konnektoren \
+                 im Browser an („Neu anmelden“) oder hinterlege ein Zugangstoken als Kopfzeile „Authorization: Bearer …“."
             )),
             StatusCode::FORBIDDEN => {
                 Error::auth(format!("Der Konnektor „{name}“ verweigert den Zugriff (HTTP 403). Prüfe das Zugangstoken und seine Rechte.{detail}"))

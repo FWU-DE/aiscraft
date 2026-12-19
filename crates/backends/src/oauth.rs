@@ -94,17 +94,40 @@ pub struct Pending {
     verifier: String,
 }
 
+/// A loopback port, bound before the sign-in address exists: dynamic client registration (MCP)
+/// needs the exact redirect address first.
+pub struct Bound {
+    listener: tokio::net::TcpListener,
+    redirect_uri: String,
+}
+
+impl Bound {
+    pub fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
+    }
+}
+
+/// Bind `127.0.0.1` on a random port.
+pub async fn bind() -> Result<Bound> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| Error::network(format!("Kein freier Port für die Anmeldung: {e}")))?;
+    let port = listener.local_addr().map_err(|e| Error::network(e.to_string()))?.port();
+    Ok(Bound { listener, redirect_uri: format!("http://127.0.0.1:{port}{CALLBACK_PATH}") })
+}
+
 /// Bind the loopback port and build the sign-in address.
 pub async fn start(c: &Client) -> Result<Pending> {
-    if !(c.auth_url.starts_with("https://") || c.auth_url.starts_with("http://127.0.0.1") || c.auth_url.starts_with("http://localhost")) {
+    begin(bind().await?, c)
+}
+
+/// Build the sign-in address for a bound port.
+pub fn begin(bound: Bound, c: &Client) -> Result<Pending> {
+    if !secure(&c.auth_url) {
         return Err(Error::invalid("Die Anmeldeadresse muss mit https:// beginnen"));
     }
     if c.client_id.trim().is_empty() {
         return Err(Error::invalid("Client-ID fehlt"));
     }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| Error::network(format!("Kein freier Port für die Anmeldung: {e}")))?;
-    let port = listener.local_addr().map_err(|e| Error::network(e.to_string()))?.port();
-    let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
+    let Bound { listener, redirect_uri } = bound;
     let state = random(24)?;
     let verifier = random(48)?;
     let scope = c.scopes.join(" ");
@@ -112,10 +135,12 @@ pub async fn start(c: &Client) -> Result<Pending> {
         ("response_type", "code"),
         ("client_id", c.client_id.trim()),
         ("redirect_uri", &redirect_uri),
-        ("scope", &scope),
         ("state", &state),
         ("code_challenge_method", "S256"),
     ];
+    if !scope.is_empty() {
+        pairs.push(("scope", &scope));
+    }
     let ch = challenge(&verifier);
     pairs.push(("code_challenge", &ch));
     for (k, v) in &c.extra {
@@ -124,6 +149,14 @@ pub async fn start(c: &Client) -> Result<Pending> {
     let sep = if c.auth_url.contains('?') { '&' } else { '?' };
     let url = format!("{}{sep}{}", c.auth_url, form(&pairs));
     Ok(Pending { listener, url, redirect_uri, state, verifier })
+}
+
+/// https, or plain http on this computer only (tests, local servers).
+pub fn secure(url: &str) -> bool {
+    match reqwest::Url::parse(url.trim()) {
+        Ok(u) => u.scheme() == "https" || (u.scheme() == "http" && u.host_str().is_some_and(aiscraft_core::is_loopback_host)),
+        Err(_) => false,
+    }
 }
 
 /// The browser's answer, read from its request line.
@@ -339,6 +372,146 @@ pub async fn refresh(c: &Client, refresh_token: &str) -> Result<Tokens> {
         pairs.push(("scope", &scope));
     }
     token_request(c, pairs, Some(refresh_token)).await
+}
+
+// ---- MCP authorization (OAuth 2.1 for remote MCP servers) ----------------------------------
+
+/// Where an MCP server signs people in, found through its metadata (RFC 9728, RFC 8414).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Discovered {
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    /// Dynamic client registration (RFC 7591); without it the person would need a client ID.
+    pub registration_endpoint: Option<String>,
+    /// What the server offers; asked for as a whole.
+    pub scopes: Vec<String>,
+    /// The MCP address, sent as `resource` (RFC 8707).
+    pub resource: String,
+}
+
+/// Largest metadata document read.
+const MAX_METADATA: usize = 64 * 1024;
+
+async fn get_json(url: &str) -> Result<Option<Value>> {
+    if !secure(url) {
+        return Err(Error::invalid(format!("Die Anmeldeadresse muss mit https:// beginnen: {}", url.chars().take(200).collect::<String>())));
+    }
+    let resp = client(false)?.get(url).header("accept", "application/json").timeout(Duration::from_secs(20)).send().await.map_err(net_err)?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let text = read_capped(resp, MAX_METADATA).await?;
+    Ok(serde_json::from_str::<Value>(&text).ok().filter(Value::is_object))
+}
+
+fn str_list(v: Option<&Value>, max: usize) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 200).take(max).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn endpoint_in(v: &Value, key: &str) -> Result<Option<String>> {
+    match v.get(key).and_then(Value::as_str) {
+        None => Ok(None),
+        Some(u) if secure(u) && u.len() <= 2000 => Ok(Some(u.to_string())),
+        Some(u) => Err(Error::protocol(format!("Unsichere Anmeldeadresse ({key}): {}", u.chars().take(200).collect::<String>()))),
+    }
+}
+
+/// Find the authorization server of the MCP server at `mcp_url`: first the protected resource
+/// metadata (path-specific, then at the root), then the authorization server metadata (OAuth,
+/// then OpenID). An MCP server without resource metadata is taken as its own authorization
+/// server, as older MCP clients do.
+pub async fn discover(mcp_url: &str) -> Result<Discovered> {
+    let url = reqwest::Url::parse(mcp_url.trim()).map_err(|_| Error::invalid("Die Adresse des Konnektors ist ungültig"))?;
+    if !secure(url.as_str()) {
+        return Err(Error::invalid("Die Adresse des Konnektors muss mit https:// beginnen"));
+    }
+    let origin = url.origin().ascii_serialization();
+    let path = url.path().trim_end_matches('/');
+    let mut resource_meta = None;
+    for candidate in [format!("{origin}/.well-known/oauth-protected-resource{path}"), format!("{origin}/.well-known/oauth-protected-resource")] {
+        if let Some(v) = get_json(&candidate).await? {
+            resource_meta = Some(v);
+            break;
+        }
+    }
+    let issuer = match &resource_meta {
+        Some(v) => str_list(v.get("authorization_servers"), 5).into_iter().find(|s| secure(s)).unwrap_or_else(|| origin.clone()),
+        None => origin.clone(),
+    };
+    let issuer_url = reqwest::Url::parse(&issuer).map_err(|_| Error::protocol("Der Anmeldeserver hat eine ungültige Adresse"))?;
+    let issuer_origin = issuer_url.origin().ascii_serialization();
+    let issuer_path = issuer_url.path().trim_end_matches('/');
+    let candidates = if issuer_path.is_empty() {
+        vec![format!("{issuer_origin}/.well-known/oauth-authorization-server"), format!("{issuer_origin}/.well-known/openid-configuration")]
+    } else {
+        vec![
+            format!("{issuer_origin}/.well-known/oauth-authorization-server{issuer_path}"),
+            format!("{issuer_origin}/.well-known/openid-configuration{issuer_path}"),
+            format!("{issuer_origin}{issuer_path}/.well-known/openid-configuration"),
+        ]
+    };
+    let mut meta = None;
+    for candidate in candidates {
+        if let Some(v) = get_json(&candidate).await? {
+            meta = Some(v);
+            break;
+        }
+    }
+    let Some(meta) = meta else {
+        return Err(Error::unsupported(
+            "Dieser Konnektor bietet keine Anmeldung im Browser an. Hinterlege ein Zugangstoken als Kopfzeile „Authorization: Bearer …“.",
+        ));
+    };
+    let (Some(authorization_endpoint), Some(token_endpoint)) = (endpoint_in(&meta, "authorization_endpoint")?, endpoint_in(&meta, "token_endpoint")?) else {
+        return Err(Error::protocol("Die Anmeldedaten des Konnektors sind unvollständig (authorization_endpoint oder token_endpoint fehlt)"));
+    };
+    let methods = str_list(meta.get("code_challenge_methods_supported"), 10);
+    if !methods.is_empty() && !methods.iter().any(|m| m == "S256") {
+        return Err(Error::unsupported("Der Anmeldeserver des Konnektors kann kein PKCE (S256); so meldet sich AIS.ChatCraft nicht an."));
+    }
+    let scopes = resource_meta.as_ref().map(|v| str_list(v.get("scopes_supported"), 20)).filter(|s| !s.is_empty()).unwrap_or_default();
+    Ok(Discovered {
+        authorization_endpoint,
+        token_endpoint,
+        registration_endpoint: endpoint_in(&meta, "registration_endpoint")?,
+        scopes,
+        resource: url.to_string(),
+    })
+}
+
+/// Register AIS.ChatCraft as a public client with exactly this redirect address (RFC 7591).
+pub async fn register(registration_endpoint: &str, redirect_uri: &str) -> Result<String> {
+    if !secure(registration_endpoint) {
+        return Err(Error::invalid("Die Registrierungsadresse muss mit https:// beginnen"));
+    }
+    let body = serde_json::json!({
+        "client_name": "AIS.ChatCraft",
+        "redirect_uris": [redirect_uri],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    });
+    let resp = client(false)?
+        .post(registration_endpoint)
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .timeout(Duration::from_secs(30))
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(net_err)?;
+    if !resp.status().is_success() {
+        return Err(status_error(resp, "Registrierung beim Konnektor").await);
+    }
+    let text = read_capped(resp, MAX_METADATA).await?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| Error::protocol("Die Registrierung lieferte keine gültige JSON-Antwort"))?;
+    v.get("client_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 500)
+        .map(str::to_string)
+        .ok_or_else(|| Error::protocol("Die Registrierung lieferte keine Client-ID"))
 }
 
 #[cfg(test)]

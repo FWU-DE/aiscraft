@@ -235,7 +235,8 @@ async fn unauthorized_is_an_auth_error_in_german() {
     let e = McpClient::connect(&config(&url)).await.unwrap_err();
     assert_eq!(e.kind, ErrorKind::Auth);
     assert!(e.message.contains("verlangt eine Anmeldung"), "{}", e.message);
-    assert!(e.message.contains("OAuth"), "{}", e.message);
+    // Points to the sign-in in the browser (#231) and to a token as header.
+    assert!(e.message.contains("Neu anmelden") && e.message.contains("Authorization: Bearer"), "{}", e.message);
 }
 
 #[tokio::test]

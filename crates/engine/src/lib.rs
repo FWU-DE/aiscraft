@@ -36,6 +36,7 @@ mod knowledge;
 pub mod learn;
 mod links;
 mod local_files;
+mod mcp_auth;
 mod memory;
 pub mod office;
 mod pictures;

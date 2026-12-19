@@ -1239,8 +1239,10 @@ impl AisCraftApp {
                                 if ui.small_button("Neu verbinden").clicked() {
                                     self.run("connector.refresh", json!({"id": k.id}));
                                 }
-                                // A connected app (#26) whose sign-in ran out signs in again.
-                                if k.id.starts_with("app-") && k.status == "error" && ui.small_button("Neu anmelden").clicked() {
+                                // A connected app (#26) or a remote MCP server (#231) whose sign-in ran out
+                                // signs in again in the browser.
+                                let signs_in = k.id.starts_with("app-") || k.target.starts_with("https://") || k.target.starts_with("http://");
+                                if signs_in && k.status == "error" && ui.small_button("Neu anmelden").clicked() {
                                     self.run("connector.connect", json!({"id": k.id}));
                                 }
                                 let mut en = k.enabled;

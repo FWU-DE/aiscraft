@@ -176,6 +176,7 @@ fn browser(shared: Shared, how: Browser) -> crate::accounts::Opener {
             s.challenge = Some(get("code_challenge"));
             s.redirect_uri = Some(redirect.clone());
             s.seen.push(format!("SCOPE {}", get("scope")));
+            s.seen.push(format!("CLIENT {} RESOURCE {}", get("client_id"), get("resource")));
         }
         let back = match how {
             Browser::SignsIn => format!("{redirect}?code=CODE1&state={}", aiscraft_backends::oauth::encode(&get("state"))),
@@ -220,7 +221,7 @@ fn tool_name(engine: &Engine, id: &str, tool: &str) -> String {
 fn connector_catalog_lists_filters_and_every_entry_is_well_formed() {
     let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
     let all = engine.call("connector.catalog", json!({})).unwrap();
-    assert_eq!(all["categories"], json!(["Mail", "Kalender", "Dateien"]));
+    assert_eq!(all["categories"], json!(["Mail", "Kalender", "Dateien", "Zusammenarbeit"]));
     let entries = all["entries"].as_array().unwrap();
     assert!(entries.len() >= 7);
     let mut ids = std::collections::HashSet::new();
@@ -248,11 +249,16 @@ fn connector_catalog_lists_filters_and_every_entry_is_well_formed() {
                     assert!(version.split('.').count() == 3 && version.split('.').all(|n| n.parse::<u32>().is_ok()), "{}: {cmd}", e.id);
                 }
             }
+            "mcp-http" => {
+                // A remote MCP server signing in in the browser (#231), with a default address.
+                assert_eq!(e.auth, "oauth");
+                assert!(keys.contains("url") && e.fields.iter().all(|f| !f.required), "{}", e.id);
+            }
             other => panic!("unknown provider {other}"),
         }
         assert_eq!(e.writes.is_empty(), e.write_scopes.is_empty(), "{}: writes and write scopes go together", e.id);
         let tools = crate::accounts::tool_names(e.id);
-        if e.provider != "mcp" {
+        if e.provider != "mcp" && e.provider != "mcp-http" {
             assert!(tools.iter().any(|(_, w)| !w), "{}: reads something", e.id);
             assert_eq!(tools.iter().any(|(_, w)| *w), !e.writes.is_empty(), "{}: a write tool only with writes", e.id);
         }
@@ -438,4 +444,162 @@ fn caldav_calendars_and_events_from_a_scripted_server() {
     engine.call("connector.connect", json!({"id": id})).unwrap();
     engine.call("connector.remove", json!({"id": id})).unwrap();
     assert!(engine.state().connectors.is_empty());
+}
+
+/// A remote MCP server with its own OAuth server, as KI-CollabHub has (#231): resource and
+/// authorization server metadata, dynamic client registration, PKCE, rotating refresh tokens.
+fn collab_server(engine: &Engine, shared: Shared) -> String {
+    engine.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let base = origin.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let (shared, origin) = (shared.clone(), base.clone());
+                tokio::spawn(async move {
+                    let req = read_request(&mut sock).await;
+                    let head = req.split("\r\n\r\n").next().unwrap_or("").to_string();
+                    let body = req.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+                    let line = head.lines().next().unwrap_or("").to_string();
+                    let mut parts = line.split(' ');
+                    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                    let path = target.split('?').next().unwrap_or("").to_string();
+                    let auth = head.lines().find_map(|l| l.to_ascii_lowercase().starts_with("authorization:").then(|| l[14..].trim().to_string())).unwrap_or_default();
+                    shared.lock().unwrap().seen.push(format!("{method} {target} {auth} {body}"));
+                    let (status, out) = match (method.as_str(), path.as_str()) {
+                        ("GET", "/.well-known/oauth-protected-resource/mcp") => {
+                            ("200 OK", json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin], "scopes_supported": ["werkzeuge"]}))
+                        }
+                        ("GET", "/.well-known/oauth-authorization-server") => ("200 OK", json!({
+                            "issuer": origin, "authorization_endpoint": format!("{origin}/authorize"), "token_endpoint": format!("{origin}/token"),
+                            "registration_endpoint": format!("{origin}/register"), "code_challenge_methods_supported": ["S256"]})),
+                        ("POST", "/register") => {
+                            let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                            let one_loopback = v["redirect_uris"].as_array().is_some_and(|r| r.len() == 1 && r[0].as_str().unwrap_or("").starts_with("http://127.0.0.1:"));
+                            if one_loopback && v["token_endpoint_auth_method"] == "none" {
+                                ("201 Created", json!({"client_id": "dcr-1", "redirect_uris": v["redirect_uris"]}))
+                            } else {
+                                ("400 Bad Request", json!({"error": "invalid_client_metadata"}))
+                            }
+                        }
+                        ("POST", "/token") => {
+                            let s = shared.lock().unwrap();
+                            let grant = form_value(&body, "grant_type");
+                            let pkce_ok = s.challenge.as_deref() == Some(aiscraft_backends::oauth::challenge(&form_value(&body, "code_verifier")).as_str());
+                            if form_value(&body, "client_id") != "dcr-1" {
+                                ("400 Bad Request", json!({"error": "invalid_client"}))
+                            } else if grant == "authorization_code" && form_value(&body, "code") == "CODE1" && pkce_ok {
+                                ("200 OK", json!({"access_token": "AT1", "refresh_token": "RT1", "expires_in": 3600, "token_type": "bearer"}))
+                            } else if grant == "refresh_token" && form_value(&body, "refresh_token") == "RT1" {
+                                ("200 OK", json!({"access_token": "AT2", "refresh_token": "RT2", "expires_in": 3600, "token_type": "bearer"}))
+                            } else {
+                                ("400 Bad Request", json!({"error": "invalid_grant"}))
+                            }
+                        }
+                        ("POST", "/mcp") => {
+                            let reject_first = shared.lock().unwrap().reject_first;
+                            if !(auth == "Bearer AT2" || (auth == "Bearer AT1" && !reject_first)) {
+                                let _ = sock.write_all(format!("HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp\"\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{{}}").as_bytes()).await;
+                                return;
+                            }
+                            let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                            let result = match v["method"].as_str().unwrap_or("") {
+                                "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "collabhub", "version": "0.11.0"}}),
+                                "tools/list" => json!({"tools": [{"name": "doc_list", "description": "Dokumente auflisten", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]}),
+                                "tools/call" => json!({"content": [{"type": "text", "text": "Arbeitsblatt Brüche (Text)"}]}),
+                                _ => {
+                                    respond(&mut sock, "202 Accepted", "application/json", "").await;
+                                    return;
+                                }
+                            };
+                            ("200 OK", json!({"jsonrpc": "2.0", "id": v["id"], "result": result}))
+                        }
+                        ("DELETE", "/mcp") => ("200 OK", json!({})),
+                        _ => ("404 Not Found", json!({"error": "gibt es nicht"})),
+                    };
+                    respond(&mut sock, status, "application/json", &out.to_string()).await;
+                });
+            }
+        });
+        origin
+    })
+}
+
+#[test]
+fn collabhub_signs_in_with_registration_and_renews_its_token() {
+    let (engine, shared, _) = setup(Browser::SignsIn, Duration::from_secs(20));
+    let origin = collab_server(&engine, shared.clone());
+    // The catalog entry: the address without /mcp, as people know it.
+    let out = engine.call("connector.connect", json!({"entry": "collabhub", "url": origin})).unwrap();
+    let id = out["id"].as_str().unwrap().to_string();
+    let seen = shared.lock().unwrap().seen.clone();
+    assert!(seen.iter().any(|s| s.starts_with("POST /register")), "registered itself: {seen:?}");
+    let client = seen.iter().find(|s| s.starts_with("CLIENT")).unwrap();
+    assert_eq!(client, &format!("CLIENT dcr-1 RESOURCE {origin}/mcp"), "registered client, resource indicator");
+    assert_eq!(seen.iter().find(|s| s.starts_with("SCOPE")).unwrap(), "SCOPE werkzeuge");
+    let k = engine.state().connectors.iter().find(|k| k.id == id).cloned().unwrap();
+    assert_eq!((k.name.as_str(), k.status.as_str(), k.target.clone()), ("KI-CollabHub", "connected", format!("{origin}/mcp")));
+    assert!(k.tools.iter().any(|t| t.name == "doc_list" && t.read_only));
+    // Tokens only in their own keychain entry: not in the state, not in the connector list.
+    let grant = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
+    assert_eq!((grant.client_id.as_str(), grant.tokens.access_token.as_str()), ("dcr-1", "AT1"));
+    let list = engine.ctx().0.secrets.get("connectors").unwrap().unwrap();
+    assert!(!list.contains("AT1") && !list.contains("Authorization"), "{list}");
+    assert!(!serde_json::to_string(&*engine.state()).unwrap().contains("AT1"));
+    let doc_list = tool_name(&engine, &id, "doc_list");
+    let r = engine.call("connector.insert", json!({"tool": doc_list})).unwrap();
+    assert!(r["text"].as_str().unwrap().contains("Arbeitsblatt Brüche"), "{r}");
+
+    // The server no longer takes the token: one refresh, the new refresh token is kept.
+    shared.lock().unwrap().reject_first = true;
+    engine.call("connector.refresh", json!({"id": id})).unwrap();
+    assert!(
+        shared.lock().unwrap().seen.iter().any(|s| s.starts_with("POST /token") && s.contains("grant_type=refresh_token") && s.contains("refresh_token=RT1"))
+    );
+    let grant = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
+    assert_eq!((grant.tokens.access_token.as_str(), grant.tokens.refresh_token.as_deref()), ("AT2", Some("RT2")));
+    assert!(shared.lock().unwrap().seen.iter().any(|s| s.starts_with("POST /mcp") && s.contains("Bearer AT2")));
+
+    // A refresh token that no longer works: the connector says to sign in again, and can.
+    let mut g = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
+    g.tokens.refresh_token = Some("ALT".into());
+    g.tokens.access_token = "AT1".into();
+    engine.ctx().0.secrets.set(&format!("mcp-oauth:{id}"), Some(&serde_json::to_string(&g).unwrap())).unwrap();
+    let e = engine.call("connector.refresh", json!({"id": id})).unwrap_err();
+    assert!(e.message.contains("neu anmelden"), "{}", e.message);
+    shared.lock().unwrap().reject_first = false;
+    engine.call("connector.connect", json!({"id": id})).unwrap();
+    assert_eq!(crate::mcp_auth::load(engine.ctx(), &id).unwrap().tokens.access_token, "AT1");
+    assert_eq!(engine.state().connectors.iter().find(|k| k.id == id).unwrap().status, "connected");
+
+    // Removed: the grant goes with it.
+    engine.call("connector.remove", json!({"id": id})).unwrap();
+    assert!(crate::mcp_auth::load(engine.ctx(), &id).is_none());
+
+    // connector.add with sign_in, for any MCP server with OAuth; only with an address.
+    let out = engine.call("connector.add", json!({"name": "Eigener Hub", "url": format!("{origin}/mcp"), "sign_in": true})).unwrap();
+    assert!(crate::mcp_auth::signs_in(engine.ctx(), out["id"].as_str().unwrap()));
+    assert!(engine.call("connector.add", json!({"name": "x", "command": "echo", "sign_in": true})).is_err());
+    // Plain http elsewhere than this computer is refused before anything is sent.
+    let e = engine.call("connector.connect", json!({"entry": "collabhub", "url": "http://collabhub.example"})).unwrap_err();
+    assert!(e.message.contains("https://"), "{}", e.message);
+}
+
+#[test]
+fn collabhub_needs_the_browser_and_a_server_that_signs_in() {
+    let (engine, shared, _) = setup(Browser::Gone, Duration::from_millis(300));
+    let origin = collab_server(&engine, shared.clone());
+    // Nobody comes back from the browser: nothing is kept.
+    let e = engine.call("connector.connect", json!({"entry": "collabhub", "url": origin})).unwrap_err();
+    assert!(e.message.contains("rechtzeitig"), "{}", e.message);
+    assert!(engine.state().connectors.is_empty());
+    // A server without OAuth metadata.
+    let other = server(&engine, shared.clone());
+    let e = engine.call("connector.add", json!({"name": "Ohne", "url": format!("{other}/mcp"), "sign_in": true})).unwrap_err();
+    assert!(e.message.contains("keine Anmeldung im Browser"), "{}", e.message);
+    // Without a browser (tests, scripts) there is no sign-in at all.
+    engine.ctx().0.accounts.set_test(None, None, Duration::from_secs(1));
+    let e = engine.call("connector.connect", json!({"entry": "collabhub", "url": origin})).unwrap_err();
+    assert!(e.message.contains("nur in der App"), "{}", e.message);
 }
