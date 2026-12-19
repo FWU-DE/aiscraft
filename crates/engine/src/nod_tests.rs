@@ -752,3 +752,41 @@ fn settings_open_over_the_work_and_toggle() {
     let spec = crate::commands::commands().iter().find(|c| c.id == "app.settings").map(|c| (c.palette, c.shortcut));
     assert_eq!(spec, Some((true, Some("Ctrl+,"))));
 }
+
+/// The JSON body of a recorded request.
+fn body_json(req: &str) -> serde_json::Value {
+    serde_json::from_str(req.split_once("\r\n\r\n").map_or("", |(_, b)| b)).unwrap()
+}
+
+/// #229 (Nod v0.10.16): the start of the request stays the same, between the rounds of one
+/// answer and from turn to turn, so the service's prompt cache can keep it: each request is the
+/// one before plus what came since.
+#[test]
+fn the_start_of_the_request_stays_the_same() {
+    // A large context: a small one (8k) shortens the tool list to fit each request (#167).
+    let (engine, _, seen) = engine_with(r#"{"data":[{"id":"m","context_length":200000}]}"#, |body| {
+        if body.contains("Fotosynthese") && !body.contains(r#""role":"tool""#) {
+            Reply::Tool("history_search", r#"{"query":"Fotosynthese"}"#)
+        } else {
+            Reply::Text("Gefunden.")
+        }
+    });
+    engine.call("memory.add", json!({"text": "Ich unterrichte Biologie in der 7b."})).unwrap();
+    // The owner's style goes along only for a writing request (the second turn): at the end.
+    engine.call("memory.add", json!({"text": "Kurze Sätze, freundlich, Sie-Form.", "area": "style"})).unwrap();
+    engine.call("chat.send", json!({"text": "Such meine Chats zur Fotosynthese"})).unwrap();
+    engine.call("chat.send", json!({"text": "Danke, und schreib mir einen Brief an die Eltern dazu."})).unwrap();
+    let bodies: Vec<serde_json::Value> = seen.lock().unwrap().iter().filter(|r| r.starts_with("POST")).map(|r| body_json(r)).collect();
+    assert_eq!(bodies.len(), 3, "a tool round, its answer, the next turn");
+    let messages = |b: &serde_json::Value| b["messages"].as_array().cloned().unwrap();
+    let system = |b: &serde_json::Value| messages(b)[0]["content"].as_str().unwrap_or_default().to_string();
+    for pair in bodies.windows(2) {
+        let (before, after) = (messages(&pair[0]), messages(&pair[1]));
+        assert!(after.len() > before.len());
+        assert!(system(&pair[1]).starts_with(&system(&pair[0])), "the system prompt only grows at its end");
+        assert_eq!(after[1..before.len()], before[1..], "the earlier request is the start of the next one");
+        assert_eq!(pair[0]["tools"], pair[1]["tools"], "the same tools");
+    }
+    assert!(system(&bodies[0]).contains("Biologie in der 7b"));
+    assert!(!system(&bodies[1]).contains("Sie-Form") && system(&bodies[2]).ends_with("Kurze Sätze, freundlich, Sie-Form."), "{}", system(&bodies[2]));
+}

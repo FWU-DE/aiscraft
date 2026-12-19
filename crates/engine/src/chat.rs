@@ -810,10 +810,23 @@ fn system_prompt_for(c: &Ctx, conv: &Conversation, send_context: bool, takes_sys
         // Notes come from every chat: names in them never go out unprotected (#55).
         parts.push(crate::privacy::notes_for(c, conv, &m));
     }
+    drop(state);
+    parts.extend(request_prompt_for(c, conv, send_context, takes_system, request));
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// The parts of the system prompt that fit this request only: the owner's writing style for a
+/// writing request and fitting skills. They change from request to request, so they come last
+/// (#229).
+fn request_prompt_for(c: &Ctx, conv: &Conversation, send_context: bool, takes_system: bool, request: &str) -> Option<String> {
+    if !(send_context && takes_system) {
+        return None;
+    }
+    let mut parts = Vec::new();
     if let Some(s) = own_style_for(c, conv, request) {
         parts.push(s);
     }
-    if state.settings.recall
+    if c.state().settings.recall
         && !request.trim().is_empty()
         && let Some(r) = crate::skills::context_for(c, conv, request)
     {
@@ -1098,7 +1111,11 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     let caps = backend.capabilities().for_model(backend.config().kind, &conv.model_id);
     let last_user = c.store(|st| st.messages(&conv_id))?.into_iter().rev().find(|m| m.role == Role::User);
     let request = last_user.as_ref().map(|m| m.content.clone()).unwrap_or_default();
-    let system = system_prompt_for(&c, &conv, backend.config().send_context, caps.system_prompt, &request);
+    // The same start in every request of the chat (#229): the parts that stay (bot, project,
+    // memory, answer style, tool and card notes) first, the ones fitting this request (own style,
+    // skills) at the end, so the service's prompt cache keeps the start.
+    let system = system_prompt_for(&c, &conv, backend.config().send_context, caps.system_prompt, "");
+    let per_request = request_prompt_for(&c, &conv, backend.config().send_context, caps.system_prompt, &request);
     // The answer style (#31) goes into the system prompt; without one (AIS.chat) into the message.
     let system = match (caps.system_prompt, conv.sources.style_instruction()) {
         (true, Some(style)) => Some(match system {
@@ -1138,6 +1155,10 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         _ if !(caps.system_prompt && (!tools.is_empty() || bridge.is_some())) => system,
         Some(s) => Some(format!("{s}\n\n{}", crate::cards::CARD_NOTE)),
         None => Some(crate::cards::CARD_NOTE.to_string()),
+    };
+    let system = match (system, per_request) {
+        (Some(s), Some(r)) => Some(format!("{s}\n\n{r}")),
+        (s, r) => s.or(r),
     };
 
     // Backends without a system prompt (AIS.chat): memory and project instructions go at the top of
@@ -1236,6 +1257,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     for round in 0..MAX_TOOL_ROUNDS {
         let mut history = c.store(|st| st.messages(&conv_id))?;
         history.retain(|m| m.id != answer.id);
+        // Older tool results go shortened (#229); before the files are read, so their pictures stay on disk.
+        crate::room::trim_old_results(&mut history);
         files::hydrate(&mut history);
         // Connector pictures (#144): as pictures for a model that sees them, else a note.
         crate::tool_images::prepare(&mut history, crate::tool_images::sees(&c, &active_id, &model_id));

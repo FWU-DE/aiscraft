@@ -916,6 +916,8 @@ mod limits_tests;
 mod local_files_tests;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod tokens_tests;
 
 #[cfg(test)]
 mod error_report_tests;
