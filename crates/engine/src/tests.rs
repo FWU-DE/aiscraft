@@ -79,6 +79,20 @@ fn default_ais_backend_exists_and_is_signed_out() {
     assert_eq!(err.kind, aiscraft_core::ErrorKind::Invalid);
 }
 
+/// `backend.detect` (onboarding assistant) only looks: it answers three yes/no values, adds no
+/// service and ignores whatever params it gets. Whether Ollama runs here depends on the computer,
+/// so only the shape is checked; finding the Claude CLI is tested in `onboarding::tests`.
+#[test]
+fn backend_detect_only_looks() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let before = engine.state().backends.len();
+    let found = engine.call("backend.detect", json!({"egal": 1})).unwrap();
+    for key in ["claude_cli", "ollama", "lm_studio"] {
+        assert!(found[key].is_boolean(), "{key}: {found}");
+    }
+    assert_eq!(engine.state().backends.len(), before, "nothing is added");
+}
+
 /// The chat search finds chats by their title too (as people see it), not only by the messages;
 /// a chat found by its title is listed once.
 #[test]

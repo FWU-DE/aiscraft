@@ -37,6 +37,7 @@ pub mod markup;
 pub mod math;
 pub mod mermaid;
 mod nod_settings;
+mod onboarding;
 mod palette;
 pub mod plot;
 mod privacy_panel;

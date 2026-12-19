@@ -535,10 +535,10 @@ fn welcome_asks_for_the_look_once() {
     assert_eq!(engine.state().settings.theme, "modern", "Modern, like the system, is preselected");
     assert!(chosen(&h, "Wie das System"), "scheme: like the system");
     assert!(h.query_by_label_contains(notice).is_some(), "community notice");
-    assert!(h.query_by_label("Weiter").is_some(), "the sign-in step follows");
+    assert!(h.query_by_label("Weiter").is_some(), "the onboarding assistant follows");
     let e2 = engine.clone();
     click_until(&mut h, "Glas", "the choice applies at once", move |_| e2.state().settings.theme == "glas");
-    click_until(&mut h, "Weiter", "sign-in step", |h| h.query_by_label("Mit einem Dienst verbinden").is_some());
+    click_until(&mut h, "Weiter", "onboarding assistant", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
     assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.settings.look_chosen), "asked once");
 
     // Set up already (two services, one signed in counts as set up), no flag: only the look.
@@ -574,6 +574,116 @@ fn welcome_asks_for_the_look_once() {
         .build_eframe(move |cc| common::app(cc, &e, None, OmarchyTheme::none()));
     h.run_steps(4);
     assert!(h.query_by_label("AIS.ChatCraft sieht jetzt neu aus").is_none() && h.query_by_label("Willkommen bei AIS.ChatCraft").is_none());
+}
+
+/// The onboarding assistant (after the look): AIS.chat is ticked from the start, the choice
+/// decides which services are set up one after the other, a step can be skipped, a service
+/// without a key is added with one click, and the summary lists what is there. It starts again
+/// from Einstellungen › Dienste.
+#[test]
+fn onboarding_assistant_sets_up_the_chosen_services() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let e = engine.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, None, OmarchyTheme::none()));
+    h.run_steps(4);
+    click_until(&mut h, "Weiter", "onboarding assistant", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
+    assert!(
+        h.query(By::new().label("AIS.chat").role(Role::CheckBox)).is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)),
+        "AIS.chat is ticked from the start"
+    );
+    // What this computer has may be ticked too; the test wants Claude (API) and Ollama only.
+    for (title, want) in [
+        ("AIS.chat", false),
+        ("Claude (Abo)", false),
+        ("Claude (API)", true),
+        ("OpenAI", false),
+        ("Google Vertex AI", false),
+        ("Ollama (lokal)", true),
+        ("LM Studio (lokal)", false),
+        ("CollabHub", true),
+    ] {
+        // The label is the service's name; the main window may show it too (AIS.chat).
+        let tick = |h: &egui_kittest::Harness<'static, AisCraftApp>| h.query(By::new().label(title).role(Role::CheckBox)).unwrap().accesskit_node().toggled();
+        // „Weiter“ reads „Ohne Dienst weiter“ while nothing is ticked.
+        settled(&mut h, "Später");
+        // A simulated click is now and then not taken under load; try a few times.
+        for _ in 0..5 {
+            if (tick(&h) == Some(egui::accesskit::Toggled::True)) == want {
+                break;
+            }
+            h.query(By::new().label(title).role(Role::CheckBox)).unwrap().click();
+            h.run_steps(3);
+        }
+        assert_eq!(tick(&h) == Some(egui::accesskit::Toggled::True), want, "{title}");
+    }
+    click_until(&mut h, "Weiter", "first service", |h| h.query_by_label("Dienst 1 von 3").is_some());
+    assert!(h.query_by_label("Claude (API)").is_some());
+    assert!(h.query_by_label("Hinzufügen").is_some_and(|n| n.accesskit_node().is_disabled()), "no key, nothing to add");
+    let key = || By::new().label("API-Schlüssel").predicate(|n| matches!(n.role(), Role::PasswordInput | Role::TextInput));
+    h.get(key()).focus();
+    h.run_steps(2);
+    h.get(key()).type_text("sk-ant-test");
+    h.run_steps(3);
+    assert!(h.query_by_label("Hinzufügen").is_some_and(|n| !n.accesskit_node().is_disabled()), "a key can be added");
+    // Back to the choice and forward again keeps the choice; the typed key is gone.
+    click_until(&mut h, "Zurück", "back to the choice", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
+    let ticked = |h: &egui_kittest::Harness<'static, AisCraftApp>, title: &str| {
+        h.query(By::new().label(title).role(Role::CheckBox)).is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+    };
+    assert!(ticked(&h, "Ollama (lokal)") && !ticked(&h, "AIS.chat"));
+    click_until(&mut h, "Weiter", "first service again", |h| h.query_by_label("Dienst 1 von 3").is_some());
+    assert!(h.query_by_label("Hinzufügen").is_some_and(|n| n.accesskit_node().is_disabled()), "the key was cleared");
+    click_until(&mut h, "Überspringen", "second service", |h| h.query_by_label("Dienst 2 von 3").is_some());
+    assert!(h.query_by_label("Ollama (lokal)").is_some());
+    click_until(&mut h, "Hinzufügen", "CollabHub", |h| h.query_by_label("Dienst 3 von 3").is_some());
+    // CollabHub: a connector at <address>/mcp, the address suggested; here a closed local port.
+    let address = || By::new().label("Adresse deiner CollabHub-Instanz").role(Role::TextInput);
+    assert_eq!(h.get(address()).accesskit_node().value().as_deref(), Some("https://collabhub.pansophia.de"));
+    h.get(address()).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get(address()).type_text("http://127.0.0.1:9/");
+    h.run_steps(3);
+    click_until(&mut h, "Hinzufügen", "summary", |h| h.query_by_label("Alles bereit").is_some());
+    assert!(
+        engine
+            .wait_for(std::time::Duration::from_secs(5), |s| s.connectors.iter().any(|c| c.name == "CollabHub" && c.target.contains("http://127.0.0.1:9/mcp"))),
+        "CollabHub connector at /mcp: {:?}",
+        engine.state().connectors.iter().map(|c| c.target.clone()).collect::<Vec<_>>()
+    );
+    step_until(&mut h, "CollabHub in the summary", |h| h.query_by_label("CollabHub (Konnektor)").is_some());
+    assert!(
+        engine.wait_for(std::time::Duration::from_secs(5), |s| s.backends.iter().any(|b| b.config.base_url == "http://127.0.0.1:11434/v1")),
+        "Ollama was added"
+    );
+    assert!(!engine.state().backends.iter().any(|b| b.config.kind == aiscraft_core::BackendKind::Anthropic), "the skipped one was not");
+    step_until(&mut h, "Ollama in the summary", |h| h.query_by_label("Ollama").is_some());
+    assert!(engine.state().settings.look_chosen, "the look counts as chosen");
+    click_until(&mut h, "Los geht’s", "closed", |h| h.query_by_label("Alles bereit").is_none());
+
+    // Again from the settings: the added service counts as set up and is ticked.
+    let (tx, rx) = std::sync::mpsc::channel::<aiscraft_ui::UiRequest>();
+    let e = engine.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, Some(rx), OmarchyTheme::none()));
+    h.run_steps(4);
+    let (reply, _answer) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: "settings".into(), reply }).unwrap();
+    step_until(&mut h, "the services in the settings", |h| h.query_by_label("Einrichtungsassistent starten …").is_some());
+    click_until(&mut h, "Einrichtungsassistent starten …", "assistant from the settings", |h| {
+        h.query_by_label("Welche Dienste möchtest du nutzen?").is_some()
+    });
+    assert!(chosen(&h, "Ollama (lokal)") && chosen(&h, "CollabHub"), "what is set up is ticked");
+    let (reply, _answer) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: "onboarding".into(), reply }).unwrap();
+    step_until(&mut h, "ui.show onboarding", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
 }
 
 /// Every look renders the main views without trouble, and the look switch in Einstellungen
