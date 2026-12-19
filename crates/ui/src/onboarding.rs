@@ -339,13 +339,18 @@ impl AisCraftApp {
                                 SignIn::Address => {
                                     let label = ui.label("Adresse deiner CollabHub-Instanz");
                                     ui.add(egui::TextEdit::singleline(&mut o.address).desired_width(f32::INFINITY)).labelled_by(label.id);
-                                    ui.label(small_muted(&t, "AIS.ChatCraft verbindet sich mit dem MCP-Zugang der Instanz (Adresse/mcp)."));
+                                    ui.label(small_muted(
+                                        &t,
+                                        "Du meldest dich im Browser bei CollabHub an und erlaubst AIS.ChatCraft den Zugriff (#231); die Anmeldung liegt im Schlüsselbund.",
+                                    ));
                                     ui.add_space(8.0);
                                     let url = o.address.trim().trim_end_matches('/');
                                     let ok = url.starts_with("https://") || url.starts_with("http://");
-                                    if ui.add_enabled(ok, egui::Button::new(RichText::new("Hinzufügen").color(t.on_accent).strong()).fill(t.accent)).clicked()
+                                    if ui
+                                        .add_enabled(ok, egui::Button::new(RichText::new("Im Browser anmelden").color(t.on_accent).strong()).fill(t.accent))
+                                        .clicked()
                                     {
-                                        self.run("connector.add", json!({"name": "CollabHub", "url": format!("{url}/mcp")}));
+                                        self.run("connector.connect", json!({"entry": "collabhub", "url": url, "name": "CollabHub"}));
                                         go = Some(next.clone());
                                     }
                                 }
