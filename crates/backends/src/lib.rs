@@ -83,6 +83,11 @@ pub trait Backend: Send + Sync {
     fn quota(&self) -> BoxFuture<'_, Result<Option<aiscraft_core::Quota>>> {
         Box::pin(async { Ok(None) })
     }
+    /// Voices and the person's speech settings (#232, AIS.chat); none where the service reads
+    /// nothing aloud.
+    fn speech(&self) -> BoxFuture<'_, Result<Option<aiscraft_core::SpeechInfo>>> {
+        Box::pin(async { Ok(None) })
+    }
     /// The messages of a server-side conversation, oldest first: `(id, role, content)`.
     fn remote_messages(&self, _id: String) -> BoxFuture<'_, Result<Vec<(String, aiscraft_core::Role, String)>>> {
         Box::pin(async { Err(Error::unsupported("Dieses Backend hat keinen Verlauf auf dem Server")) })

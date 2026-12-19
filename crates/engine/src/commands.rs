@@ -224,7 +224,12 @@ static COMMANDS: &[CommandSpec] = &[
             let links: Vec<String> =
                 p.get("links").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let decisions = crate::privacy::Decisions::from_value(p.get("privacy"));
-            chat::send_full(c, text, files, links, opt_str(&p, "artifact"), p.get("force").and_then(Value::as_bool).unwrap_or(false), decisions).await
+            let out = chat::send_full(c.clone(), text, files, links, opt_str(&p, "artifact"), p.get("force").and_then(Value::as_bool).unwrap_or(false), decisions).await?;
+            // „Nur Sprache“ (#232): the answer is read aloud on its own.
+            if let (Some(conv), Some(answer)) = (out.get("conversation_id").and_then(Value::as_str), out.get("text").and_then(Value::as_str)) {
+                crate::voice::read_on_its_own(&c, Some(conv), answer);
+            }
+            Ok(out)
         })
     ),
     cmd!("chat.stop", "Antwort anhalten", "Chat", Some("Escape"), "conversation?: string", true, |c, p| Box::pin(async move {
@@ -524,7 +529,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Einstellung ändern",
         "Einstellungen",
         None,
-        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake, value: any",
+        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only, value: any",
         false,
         |c, p| Box::pin(async move {
             let key = req_str(&p, "key")?;
@@ -877,6 +882,16 @@ static COMMANDS: &[CommandSpec] = &[
     })),
     cmd!("voice.speak", "Vorlesen", "Sprache", None, "message_id?: string, text?: string", false, |c, p| Box::pin(crate::voice::speak(c, p))),
     cmd!("voice.stop", "Vorlesen anhalten", "Sprache", None, "", false, |c, p| Box::pin(crate::voice::stop_speaking(c, p))),
+    cmd!(
+        "voice.voices",
+        "Stimmen laden",
+        "Sprache",
+        None,
+        "Voices of the signed-in AIS.chat and the person's speech settings there (#232); the voice is chosen with settings.set voice (empty: AIS.chat's default), „Nur Sprache“ with settings.set speech_only (null: as in AIS.chat)",
+        false,
+        |c, p| Box::pin(crate::voice::voices(c, p))
+    ),
+    cmd!("voice.preview", "Hörprobe einer Stimme", "Sprache", None, "voice: string (a name from voice.voices)", false, |c, p| Box::pin(crate::voice::preview(c, p))),
     cmd!("voice.record_start", "Diktat starten", "Sprache", Some("Ctrl+D"), "", false, |c, p| Box::pin(crate::voice::record_start(c, p))),
     cmd!("voice.record_stop", "Diktat beenden", "Sprache", None, "cancel?: bool", false, |c, p| Box::pin(crate::voice::record_stop(c, p))),
     cmd!(
@@ -1786,6 +1801,9 @@ async fn persona_start(c: Ctx, p: Value) -> Result<Value> {
     let out = serde_json::to_value(&info)?;
     if let Some(text) = opt_str(&p, "text").filter(|t| !t.trim().is_empty()) {
         chat::send_with(c, text, Vec::new(), Vec::new(), None, false).await?;
+    } else if let Some(greeting) = &info.initial_message {
+        // „Nur Sprache“ (#232): the character's greeting is read aloud, as in AIS.chat.
+        crate::voice::read_on_its_own(&c, None, greeting);
     }
     Ok(out)
 }

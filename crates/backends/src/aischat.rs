@@ -506,6 +506,8 @@ pub fn parse_personas(kind: PersonaKind, v: &Value, viewer: &Viewer) -> Vec<Pers
                 popularity: o.get("popularity").and_then(Value::as_u64).unwrap_or(0),
                 sharing: viewer.sharing(o),
                 filters: filter_values(o),
+                voice: s(o, "voice").filter(|v| v.len() <= 200),
+                speech_only: o.get("speechOnly").and_then(Value::as_bool) == Some(true),
             })
         })
         .take(500)
@@ -950,6 +952,17 @@ impl Backend for AisChat {
         Box::pin(async move {
             let payload = scrape::rsc_payload(&self.page().await?);
             Ok(scrape::page_budget(&payload).map(|(used, max)| aiscraft_core::Quota { used, max }))
+        })
+    }
+
+    fn speech(&self) -> BoxFuture<'_, Result<Option<aiscraft_core::SpeechInfo>>> {
+        Box::pin(async move {
+            let payload = scrape::rsc_payload(&self.page().await?);
+            Ok(scrape::page_speech(&payload).map(|p| aiscraft_core::SpeechInfo {
+                voices: p.voices.into_iter().map(|v| aiscraft_core::Voice { name: v.name, display_name: v.display_name }).collect(),
+                default_voice: p.default_voice,
+                speech_only: p.speech_only,
+            }))
         })
     }
 

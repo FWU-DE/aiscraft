@@ -482,9 +482,9 @@ fn demo_ais(engine: &Engine) {
                     let reference = |n: u8, name: &str| format!(r#"(0,a.createServerReference)("{}",a.callServer,void 0,a.findSourceMapURL,"{name}");"#, id(n));
                     let flight = |value: &str| format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{value}\n");
                     let action = req.lines().find_map(|l| l.strip_prefix("next-action: ")).unwrap_or("").to_string();
-                    let models = r#"3:{"usedBudget":120,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}},{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"}}]}"#;
+                    let models = r#"3:{"usedBudget":120,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}},{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"}}],"speech":["$","$L9",null,{"settings":{"defaultSpeechVoice":"de-DE-Katja"},"speechVoices":[{"name":"de-DE-Katja","displayName":"Katja"},{"name":"de-DE-Conrad","displayName":"Conrad"},{"name":"de-DE-Amala","displayName":"Amala"}]}]}"#;
                     let (ctype, body) = if req.starts_with("GET /api/auth/session") {
-                        ("application/json", r#"{"user":{"id":"me","firstName":"Ada","lastName":"Lehrerin","schoolIds":["s1"],"school":{"name":"Gesamtschule Nord"},"federalState":{"featureToggles":{"isShareTemplateWithSchoolEnabled":true}}},"expires":"2030-01-01"}"#.to_string())
+                        ("application/json", r#"{"user":{"id":"me","firstName":"Ada","lastName":"Lehrerin","schoolIds":["s1"],"school":{"name":"Gesamtschule Nord"},"federalState":{"featureToggles":{"isShareTemplateWithSchoolEnabled":true,"isSpeechModelEnabled":true}}},"expires":"2030-01-01"}"#.to_string())
                     } else if req.starts_with("GET /api/conversations") {
                         ("application/json", r#"{"conversations":[]}"#.to_string())
                     } else if req.starts_with("GET /image-generation ") {

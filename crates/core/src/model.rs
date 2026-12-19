@@ -408,6 +408,12 @@ pub struct PersonaInfo {
     /// School types, grades, subjects, … it was tagged with (`filterGroup`), as AIS.chat's keys.
     #[serde(default, skip_serializing_if = "PersonaFilters::is_empty")]
     pub filters: PersonaFilters,
+    /// The voice it reads aloud with in AIS.chat (`voice`, #232); none: the person's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// „Nur Sprache“ in AIS.chat (`speechOnly`, #232): its answers are read aloud on their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub speech_only: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -871,6 +877,25 @@ pub struct ServerTool {
     pub id: String,
     pub label: String,
     pub enabled: bool,
+}
+
+/// A voice of the service's speech model (#232): `name` goes into the request, `display_name` is
+/// what the person sees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    pub name: String,
+    pub display_name: String,
+}
+
+/// What a service says about reading aloud (#232, AIS.chat): its voices and the person's own
+/// choices there (default voice, „Nur Sprache“).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechInfo {
+    pub voices: Vec<Voice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_voice: Option<String>,
+    #[serde(default)]
+    pub speech_only: bool,
 }
 
 /// How much of a backend's allowance is used (AIS.chat token points).

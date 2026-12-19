@@ -881,6 +881,8 @@ mod tests {
             popularity: 0,
             sharing: Default::default(),
             filters: Default::default(),
+            voice: None,
+            speech_only: false,
         }
     }
 
