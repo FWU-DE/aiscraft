@@ -197,7 +197,8 @@ fn inline_job(src: &str, size: f32, color: Color32, family: &str, t: &Tokens, wr
                 0.0,
                 TextFormat { font_id: FontId::monospace(size * 0.88), color, background: t.opaque(t.sunken), line_height, ..Default::default() },
             ),
-            Event::SoftBreak | Event::HardBreak => job.append(" ", 0.0, fmt(bold, italic, strike)),
+            Event::SoftBreak => job.append(" ", 0.0, fmt(bold, italic, strike)),
+            Event::HardBreak => job.append("\n", 0.0, fmt(bold, italic, strike)),
             _ => {}
         }
     }
@@ -231,7 +232,7 @@ pub fn show(
     viewer: impl Fn(&mut Ui, &mut egui_commonmark::CommonMarkCache, &str),
 ) {
     let body = 15.5;
-    ui.spacing_mut().item_spacing.y = 10.0;
+    ui.spacing_mut().item_spacing.y = 12.0;
     for (i, b) in blocks(text).into_iter().enumerate() {
         ui.push_id(i, |ui| match b {
             Block::Heading(level, s) => {
@@ -254,6 +255,9 @@ pub fn show(
             // egui_commonmark lays out paragraphs left to right; right-to-left ones (#198) are
             // drawn here against the right edge, unless they hold links, images or HTML.
             Block::Markdown(s) if is_rtl(s) && plain_paragraphs(s) => rtl_paragraphs(ui, t, s, body),
+            // Plain prose gets the open line height (#230, airier like Nod); paragraphs with
+            // links, images or HTML stay with egui_commonmark.
+            Block::Markdown(s) if plain_paragraphs(s) => paragraphs(ui, t, s, body),
             Block::Markdown(s) => viewer(ui, md, s),
         });
     }
@@ -273,11 +277,22 @@ fn plain_paragraphs(src: &str) -> bool {
     })
 }
 
+/// The line height of prose (#230): about 1.5 times the body size, as Nod sets its answers.
+pub const PROSE_LINE: f32 = 23.0;
+
+/// Left-to-right paragraphs of plain text: wrapped to the width with [`PROSE_LINE`], selectable.
+fn paragraphs(ui: &mut Ui, t: &Tokens, src: &str, body: f32) {
+    for para in src.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let w = ui.available_width();
+        ui.add(egui::Label::new(inline_job(para, body, t.text, "", t, w, Some(PROSE_LINE))).wrap());
+    }
+}
+
 /// Right-to-left paragraphs (#198): each wrapped to the width and set against the right edge.
 fn rtl_paragraphs(ui: &mut Ui, t: &Tokens, src: &str, body: f32) {
     for para in src.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
         let w = ui.available_width();
-        let galley = ui.fonts_mut(|f| f.layout_job(inline_job(para, body, t.text, "", t, w, None)));
+        let galley = ui.fonts_mut(|f| f.layout_job(inline_job(para, body, t.text, "", t, w, Some(PROSE_LINE))));
         let (rect, resp) = ui.allocate_exact_size(vec2(w, galley.size().y), Sense::hover());
         ui.painter().galley(pos2(rect.right() - galley.size().x, rect.top()), galley.clone(), t.text);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));

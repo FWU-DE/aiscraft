@@ -8,6 +8,9 @@ use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::widgets::{age_group, muted, small_muted};
 
+/// The space between two groups of the sidebar (#230): calmer, like Nod.
+const SECTION_GAP: f32 = 10.0;
+
 impl AisCraftApp {
     pub(crate) fn sidebar(&mut self, ui: &mut Ui) {
         // Inside the sidebar the sidebar's own colours apply (restored at the end).
@@ -31,14 +34,14 @@ impl AisCraftApp {
                 self.search_results(ui);
             } else {
                 self.projects_section(ui);
-                ui.add_space(4.0);
+                ui.add_space(SECTION_GAP);
                 self.bots_section(ui);
-                ui.add_space(4.0);
+                ui.add_space(SECTION_GAP);
                 self.artifacts_section(ui);
-                ui.add_space(4.0);
+                ui.add_space(SECTION_GAP);
                 self.schedules_section(ui);
                 self.tasks_section(ui);
-                ui.add_space(4.0);
+                ui.add_space(SECTION_GAP);
                 self.personas_section(ui);
                 self.chat_list(ui);
                 self.archive_links(ui);
@@ -95,7 +98,7 @@ impl AisCraftApp {
                 }
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         // "Neuer Chat": a full-width pill in the accent.
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Neuer Chat"));
@@ -374,7 +377,7 @@ impl AisCraftApp {
         for c in convs {
             let group = if c.pinned { "Angeheftet" } else { age_group(c.updated_at) };
             if group != last_group {
-                ui.add_space(8.0);
+                ui.add_space(SECTION_GAP);
                 self.heading(ui, group, None);
                 last_group = group;
             }
