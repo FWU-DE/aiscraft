@@ -224,7 +224,9 @@ static COMMANDS: &[CommandSpec] = &[
             let links: Vec<String> =
                 p.get("links").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let decisions = crate::privacy::Decisions::from_value(p.get("privacy"));
-            let out = chat::send_full(c.clone(), text, files, links, opt_str(&p, "artifact"), p.get("force").and_then(Value::as_bool).unwrap_or(false), decisions).await?;
+            let out =
+                chat::send_full(c.clone(), text, files, links, opt_str(&p, "artifact"), p.get("force").and_then(Value::as_bool).unwrap_or(false), decisions)
+                    .await?;
             // „Nur Sprache“ (#232): the answer is read aloud on its own.
             if let (Some(conv), Some(answer)) = (out.get("conversation_id").and_then(Value::as_str), out.get("text").and_then(Value::as_str)) {
                 crate::voice::read_on_its_own(&c, Some(conv), answer);
@@ -891,7 +893,9 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(crate::voice::voices(c, p))
     ),
-    cmd!("voice.preview", "Hörprobe einer Stimme", "Sprache", None, "voice: string (a name from voice.voices)", false, |c, p| Box::pin(crate::voice::preview(c, p))),
+    cmd!("voice.preview", "Hörprobe einer Stimme", "Sprache", None, "voice: string (a name from voice.voices)", false, |c, p| Box::pin(
+        crate::voice::preview(c, p)
+    )),
     cmd!("voice.record_start", "Diktat starten", "Sprache", Some("Ctrl+D"), "", false, |c, p| Box::pin(crate::voice::record_start(c, p))),
     cmd!("voice.record_stop", "Diktat beenden", "Sprache", None, "cancel?: bool", false, |c, p| Box::pin(crate::voice::record_stop(c, p))),
     cmd!(

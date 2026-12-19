@@ -183,7 +183,10 @@ impl AisCraftApp {
         let t = self.tokens.clone();
         ui.label(RichText::new("Vorlesen").strong());
         let Some(b) = self.state.backends.iter().find(|b| b.ais_speech() && b.has_secret).cloned() else {
-            ui.label(small_muted(&t, "Stimmen zur Auswahl und „Nur Sprache“ gibt es mit AIS.chat, wenn dort die Sprachausgabe für dein Land freigeschaltet ist."));
+            ui.label(small_muted(
+                &t,
+                "Stimmen zur Auswahl und „Nur Sprache“ gibt es mit AIS.chat, wenn dort die Sprachausgabe für dein Land freigeschaltet ist.",
+            ));
             return;
         };
         ui.label(small_muted(&t, "Die Stimme, mit der Antworten vorgelesen werden. Assistenten und Figuren mit eigener Stimme behalten ihre."));

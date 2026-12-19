@@ -189,10 +189,8 @@ pub(crate) fn speech_for(s: &crate::State, backend: &str, conv: Option<&str>) ->
     let info = s.backend(backend).and_then(|b| b.speech.as_ref());
     let offered = |v: &String| !v.trim().is_empty() && info.is_none_or(|i| i.voices.is_empty() || i.voices.iter().any(|x| &x.name == v));
     let own = persona_for(s, conv).filter(|(b, _)| *b == backend).and_then(|(_, i)| i.voice.clone());
-    let voice = own
-        .filter(offered)
-        .or_else(|| Some(s.settings.voice.clone()).filter(offered))
-        .or_else(|| info.and_then(|i| i.default_voice.clone()).filter(offered));
+    let voice =
+        own.filter(offered).or_else(|| Some(s.settings.voice.clone()).filter(offered)).or_else(|| info.and_then(|i| i.default_voice.clone()).filter(offered));
     let conversation_id = conv
         .and_then(|id| s.conversation(id))
         .filter(|c| c.backend_id == backend)
@@ -236,7 +234,9 @@ pub(crate) fn read_on_its_own(c: &Ctx, conv: Option<&str>, text: &str) {
 /// The voices of the signed-in AIS.chat and the person's speech settings there (#232); keeps them
 /// on the service for the next read-aloud.
 pub(crate) async fn voices(c: Ctx, _p: Value) -> Result<Value> {
-    let id = ais_speech_backend(&c).ok_or_else(|| Error::unsupported("Stimmen zur Auswahl gibt es mit AIS.chat: dort anmelden (die Sprachausgabe muss für das Land freigeschaltet sein)"))?;
+    let id = ais_speech_backend(&c).ok_or_else(|| {
+        Error::unsupported("Stimmen zur Auswahl gibt es mit AIS.chat: dort anmelden (die Sprachausgabe muss für das Land freigeschaltet sein)")
+    })?;
     let info = c.backend(&id)?.speech().await?.unwrap_or_default();
     c.update(|s| {
         if let Some(b) = s.backends.iter_mut().find(|b| b.config.id == id) {
