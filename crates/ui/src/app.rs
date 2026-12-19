@@ -782,6 +782,17 @@ impl AisCraftApp {
                             self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::Skills, new_note: String::new() });
                             true
                         }
+                        // "schedule_check:<id or title>": a paused schedule's instructions (#227).
+                        w if w.starts_with("schedule_check:") => {
+                            let key = w.trim_start_matches("schedule_check:");
+                            match self.state.schedules.iter().find(|s| s.id == key || s.title == key) {
+                                Some(s) => {
+                                    self.dialog = Some(Dialog::CheckSchedule { id: s.id.clone(), title: s.title.clone(), prompt: s.prompt.clone() });
+                                    true
+                                }
+                                None => false,
+                            }
+                        }
                         // „Frühere Fassungen“ of one skill (#148).
                         w if w.starts_with("skill_history:") => {
                             let id = w.trim_start_matches("skill_history:").to_string();

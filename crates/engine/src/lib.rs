@@ -102,7 +102,9 @@ pub use local_files::LocalFilesState;
 pub use schedule_ideas::ScheduleIdea;
 pub use schedule_templates::{TemplateView, template_views};
 pub use schedule_text::{CostEstimate, estimate as schedule_cost, rule_text as schedule_rule_text, when_text as schedule_when_text};
-pub use schedules::{Cron, RunIssue, Schedule, for_conversation as schedule_for_conversation, next_run as schedule_next_run, parse_when};
+pub use schedules::{
+    Cron, RunIssue, Schedule, for_conversation as schedule_for_conversation, incomplete as schedule_incomplete, next_run as schedule_next_run, parse_when,
+};
 pub use secrets::Secrets;
 pub use skills::{MAX_SKILLS, MAX_VERSIONS as MAX_SKILL_VERSIONS, Skill};
 pub use state::*;
@@ -207,6 +209,8 @@ pub(crate) struct Inner {
     revision: tokio::sync::watch::Sender<u64>,
     /// Per-conversation cancel signals of running generations.
     cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// How long an answer may go without progress, and at most (#227); shorter in tests.
+    pub(crate) answer_limits: Mutex<chat::AnswerLimits>,
     next_notice: std::sync::atomic::AtomicU64,
     tools: tools::ToolRuntime,
     /// Connected apps (#26): the browser opener, test endpoints, one token refresh at a time.
@@ -332,6 +336,7 @@ impl Engine {
             listeners: Mutex::new(Vec::new()),
             revision: tx,
             cancels: Mutex::new(HashMap::new()),
+            answer_limits: Mutex::new(chat::AnswerLimits::DEFAULT),
             next_notice: std::sync::atomic::AtomicU64::new(1),
             tools: Default::default(),
             accounts: accounts::Runtime::new(opts.data_dir.is_some() && std::env::var_os("AISCRAFT_NO_BROWSER").is_none()),
@@ -905,6 +910,8 @@ mod chatux_tests;
 mod computer_tests;
 #[cfg(test)]
 mod know_tests;
+#[cfg(test)]
+mod limits_tests;
 #[cfg(test)]
 mod local_files_tests;
 #[cfg(test)]

@@ -509,7 +509,13 @@ impl AisCraftApp {
                     self.run("schedule.run", json!({"id": s.id}));
                     ui.close();
                 }
-                if ui.button(if s.enabled { "Pausieren" } else { "Fortsetzen" }).clicked() {
+                if s.paused.is_some() {
+                    // Incomplete instructions (#227): checked and saved, it goes on.
+                    if ui.button("Auftrag prüfen …").clicked() {
+                        self.dialog = Some(Dialog::CheckSchedule { id: s.id.clone(), title: s.title.clone(), prompt: s.prompt.clone() });
+                        ui.close();
+                    }
+                } else if ui.button(if s.enabled { "Pausieren" } else { "Fortsetzen" }).clicked() {
                     self.run("schedule.update", json!({"id": s.id, "enabled": !s.enabled}));
                     ui.close();
                 }

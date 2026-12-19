@@ -57,6 +57,10 @@ pub struct Schedule {
     /// Tokens a run took so far (#197), averaged over the runs: the cost shown next to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_tokens: Option<u64>,
+    /// Why it is paused (#227, as Nod v0.11.1): its instructions are empty or break off. It does
+    /// not run until the owner checks and saves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
 }
 
 /// A run that did not happen or failed (#194), as Nod says it: what and why, in one sentence.
@@ -64,6 +68,33 @@ pub struct Schedule {
 pub struct RunIssue {
     pub at: i64,
     pub text: String,
+}
+
+/// Whether a schedule's instructions are incomplete (#227): empty, or they break off (end in
+/// „…“, a colon or comma, „und“/„oder“, or leave a bracket or quote open). Why, in one sentence.
+pub fn incomplete(prompt: &str) -> Option<&'static str> {
+    let p = prompt.trim();
+    if p.is_empty() {
+        return Some("Der Auftrag ist leer.");
+    }
+    let count = |c: char| p.chars().filter(|x| *x == c).count();
+    if count('(') > count(')') || count('[') > count(']') || count('„') > count('“') || count('"') % 2 == 1 {
+        return Some("Im Auftrag ist eine Klammer oder ein Anführungszeichen nicht geschlossen; vermutlich ist er abgeschnitten.");
+    }
+    let last_word = p.rsplit(char::is_whitespace).next().unwrap_or("").to_lowercase();
+    if p.ends_with('…')
+        || p.ends_with("...")
+        || p.ends_with([':', ',', ';', '-', '–'])
+        || ["und", "oder", "sowie", "dass", "weil"].contains(&last_word.as_str())
+    {
+        return Some("Der Auftrag bricht mitten im Satz ab; vermutlich ist er abgeschnitten.");
+    }
+    None
+}
+
+/// What „Geplant“ says about a paused schedule.
+fn paused_text(why: &str) -> String {
+    format!("Pausiert: {why} Prüfe den Auftrag und speichere ihn, dann läuft der Zeitplan weiter.")
 }
 
 fn yes() -> bool {
@@ -558,6 +589,16 @@ fn check_rule(rule: &str) -> Result<()> {
 }
 
 async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
+    // Incomplete instructions pause the schedule instead of running it (#227).
+    if let Some(why) = incomplete(&s.prompt) {
+        let text = paused_text(why);
+        s.enabled = false;
+        s.paused = Some(why.to_string());
+        s.issue = Some(RunIssue { at: now_ms(), text: text.clone() });
+        update_one(c, &s)?;
+        crate::inbox::notify(c, NoticeLevel::Warning, &s.title, &text, None);
+        return Err(Error::invalid(text));
+    }
     // Mark first, so a slow answer is not started twice.
     s.last_run = Some(now_ms());
     if s.run_at.is_some() {
@@ -742,6 +783,8 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
     if title.is_empty() || prompt.trim().is_empty() {
         return Err(Error::invalid("Titel und Auftrag dürfen nicht leer sein"));
     }
+    // A prompt that breaks off is kept, paused, so the owner sees why (#227).
+    let paused = incomplete(&prompt).map(str::to_string);
     let now = now_ms();
     let cron = opt_str(&p, "cron").filter(|x| !x.trim().is_empty());
     let run_at = match opt_str(&p, "at").filter(|x| !x.trim().is_empty()) {
@@ -783,22 +826,24 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
             st.current.clone().filter(|cur| crate::bots::for_conversation(&st.bots, cur).is_some())
         }),
         watch: p.get("watch").and_then(Value::as_bool).unwrap_or(false),
-        enabled: true,
+        enabled: paused.is_none(),
         last_run: None,
         last_result: None,
         created_at: now,
-        issue: None,
+        issue: paused.as_deref().map(|why| RunIssue { at: now, text: paused_text(why) }),
         missed_until: None,
         run_tokens: None,
+        paused,
     };
     if c.state().backend(&s.backend_id).is_none() {
         return Err(Error::not_found("Backend nicht gefunden"));
     }
     let id = s.id.clone();
     let next = next_run(&s, now);
+    let paused = s.paused.clone();
     update_one(&c, &s)?;
     awake_hint(&c);
-    Ok(json!({"id": id, "next_run": next}))
+    Ok(json!({"id": id, "next_run": next, "paused": paused}))
 }
 
 const AWAKE_HINT_KEY: &str = "schedules.awake_hint";
@@ -844,6 +889,25 @@ pub(crate) async fn edit(c: Ctx, p: Value) -> Result<Value> {
     }
     if let Some(t) = opt_str(&p, "prompt").filter(|t| !t.trim().is_empty()) {
         s.prompt = t;
+        // Checked and saved (#227): complete instructions take up a paused schedule again.
+        match (incomplete(&s.prompt), &s.paused) {
+            (None, Some(_)) => {
+                s.paused = None;
+                s.issue = None;
+                s.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            }
+            (Some(why), _) if s.paused.is_some() => {
+                s.paused = Some(why.to_string());
+                s.issue = Some(RunIssue { at: now_ms(), text: paused_text(why) });
+            }
+            _ => {}
+        }
+    }
+    // „Fortsetzen“ alone does not take up incomplete instructions.
+    if p.get("enabled").and_then(Value::as_bool) == Some(true)
+        && let Some(why) = s.paused.as_deref().or_else(|| incomplete(&s.prompt))
+    {
+        return Err(Error::invalid(format!("Der Zeitplan bleibt pausiert: {why} Prüfe zuerst den Auftrag.")));
     }
     if let Some(r) = opt_str(&p, "cron").filter(|r| !r.trim().is_empty()) {
         check_rule(&r)?;
@@ -975,6 +1039,7 @@ mod tests {
             issue: None,
             missed_until: None,
             run_tokens: None,
+            paused: None,
         };
         assert!(due_in(&berlin(), &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
         let ran = Schedule { last_run: Some(ms(2026, 10, 25, 0, 30) + 5_000), ..s };
@@ -1049,6 +1114,7 @@ mod tests {
             issue: None,
             missed_until: None,
             run_tokens: None,
+            paused: None,
         }
     }
 
@@ -1164,6 +1230,7 @@ mod tests {
             issue: None,
             missed_until: None,
             run_tokens: None,
+            paused: None,
         };
         let seven = at(2026, 11, 23, 7, 0).timestamp().as_millisecond() + 5_000;
         assert!(due(&s, seven));

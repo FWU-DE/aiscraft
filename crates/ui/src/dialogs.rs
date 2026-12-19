@@ -70,6 +70,12 @@ pub enum Dialog {
         recurring: bool,
         watch: bool,
     },
+    /// A paused schedule's instructions to check and save (#227).
+    CheckSchedule {
+        id: String,
+        title: String,
+        prompt: String,
+    },
     EditSkill {
         id: Option<String>,
         title: String,
@@ -495,6 +501,26 @@ impl AisCraftApp {
             Dialog::Bot { id, name, instructions, color, backend, model } => {
                 let id = id.clone();
                 self.bot_dialog_body(ui, &id, name, instructions, color, backend, model)
+            }
+            Dialog::CheckSchedule { id, title, prompt } => {
+                ui.heading(format!("Auftrag prüfen: {title}"));
+                ui.add_space(4.0);
+                let why = aiscraft_engine::schedule_incomplete(prompt);
+                ui.add(egui::Label::new(small_muted(&t, why.unwrap_or("Der Auftrag sieht vollständig aus. Speichern setzt den Zeitplan fort."))).wrap());
+                ui.add_space(4.0);
+                ui.add(egui::TextEdit::multiline(prompt).desired_rows(6).desired_width(f32::INFINITY));
+                ui.add_space(8.0);
+                let mut keep = true;
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(why.is_none(), egui::Button::new("Speichern und fortsetzen")).clicked() {
+                        self.run("schedule.update", json!({"id": id, "prompt": prompt}));
+                        keep = false;
+                    }
+                    if ui.button("Abbrechen").clicked() {
+                        keep = false;
+                    }
+                });
+                keep
             }
             Dialog::Rename { id, title } => {
                 ui.heading("Chat umbenennen");
@@ -1276,9 +1302,15 @@ impl AisCraftApp {
                                 if ui.small_button("Jetzt ausführen").clicked() {
                                     self.run("schedule.run", json!({"id": sch.id}));
                                 }
-                                let mut en = sch.enabled;
-                                if ui.checkbox(&mut en, "aktiv").changed() {
-                                    self.run("schedule.update", json!({"id": sch.id, "enabled": en}));
+                                if sch.paused.is_some() {
+                                    if ui.small_button("Auftrag prüfen").clicked() {
+                                        self.dialog = Some(Dialog::CheckSchedule { id: sch.id.clone(), title: sch.title.clone(), prompt: sch.prompt.clone() });
+                                    }
+                                } else {
+                                    let mut en = sch.enabled;
+                                    if ui.checkbox(&mut en, "aktiv").changed() {
+                                        self.run("schedule.update", json!({"id": sch.id, "enabled": en}));
+                                    }
                                 }
                             });
                         });
