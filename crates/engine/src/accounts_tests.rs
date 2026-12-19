@@ -545,7 +545,8 @@ fn collabhub_signs_in_with_registration_and_renews_its_token() {
     let grant = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
     assert_eq!((grant.client_id.as_str(), grant.tokens.access_token.as_str()), ("dcr-1", "AT1"));
     let list = engine.ctx().0.secrets.get("connectors").unwrap().unwrap();
-    assert!(!list.contains("AT1") && !list.contains("Authorization"), "{list}");
+    // The keychain value is never printed, not even in a failing test.
+    assert!(!list.contains("AT1") && !list.contains("Authorization"), "the connector list holds a token");
     assert!(!serde_json::to_string(&*engine.state()).unwrap().contains("AT1"));
     let doc_list = tool_name(&engine, &id, "doc_list");
     let r = engine.call("connector.insert", json!({"tool": doc_list})).unwrap();
