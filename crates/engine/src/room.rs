@@ -79,6 +79,46 @@ pub(crate) fn message_chars(m: &aiscraft_core::Message) -> usize {
     m.content.chars().count() + attached + calls
 }
 
+/// Characters an older tool result keeps (#229, as Nod v0.10.16): long chats resend every
+/// earlier result with each request, and old web pages or files rarely matter again in full.
+pub(crate) const OLD_RESULT_CHARS: usize = 2_000;
+/// The latest turns of the person whose tool results go in full: the current one and the one
+/// before (follow-up questions often refer to it).
+pub(crate) const FULL_TURNS: usize = 2;
+
+/// Shortens the tool results of a chat's older turns, for the request only (the chat keeps them
+/// in full): those before the person's [`FULL_TURNS`]-last message keep [`OLD_RESULT_CHARS`]
+/// characters and lose their pictures, with a note saying so. Messages of the person and answers
+/// stay as they are. A result is cut the same way in every later request, so the start of the
+/// request stays the same from turn to turn (prompt caching at the service). Returns the
+/// characters left out.
+pub(crate) fn trim_old_results(history: &mut [aiscraft_core::Message]) -> usize {
+    use aiscraft_core::Role;
+    let Some(from) = history.iter().enumerate().filter(|(_, m)| m.role == Role::User).map(|(i, _)| i).rev().nth(FULL_TURNS - 1) else { return 0 };
+    let mut saved = 0;
+    for m in history.iter_mut().take(from).filter(|m| m.role == Role::Tool) {
+        let total = m.content.chars().count();
+        let pictures = m.attachments.len();
+        if total <= OLD_RESULT_CHARS && pictures == 0 {
+            continue;
+        }
+        let mut kept: String = m.content.chars().take(OLD_RESULT_CHARS).collect();
+        let left = total.saturating_sub(OLD_RESULT_CHARS);
+        let mut note = Vec::new();
+        if left > 0 {
+            note.push(format!("{left} Zeichen"));
+        }
+        if pictures > 0 {
+            note.push(if pictures == 1 { "1 Bild".to_string() } else { format!("{pictures} Bilder") });
+        }
+        kept.push_str(&format!("\n… (älteres Werkzeugergebnis gekürzt: {} weggelassen; bei Bedarf das Werkzeug erneut aufrufen)", note.join(" und ")));
+        saved += left + m.attachments.iter().map(|a| a.text.as_ref().map_or(IMAGE_CHARS, |t| t.chars().count())).sum::<usize>();
+        m.content = kept;
+        m.attachments.clear();
+    }
+    saved
+}
+
 /// Characters each of `results` tool results may take, when the request so far has `used`
 /// characters and the model takes `window` tokens.
 pub(crate) fn per_result(window: u64, used: usize, results: usize) -> usize {
