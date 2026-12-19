@@ -726,3 +726,29 @@ fn open_jobs_with_their_step_waiting_ones_first() {
     crate::chat::put_message(engine.ctx(), "neu", &answer);
     assert_eq!(crate::open_jobs(&engine.state())[1].step.as_deref(), Some("Webseite lesen"));
 }
+
+/// #228 (Nod v0.11.0): `app.settings` opens the settings over the work, closes them, toggles
+/// without `open` (Strg+,), opens a named part and refuses an unknown one; the palette offers it
+/// with its shortcut.
+#[test]
+fn settings_open_over_the_work_and_toggle() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let view = || engine.state().settings_view.clone();
+    assert!(!view().open);
+    assert_eq!(engine.call("app.settings", json!({})).unwrap()["open"], true, "toggles open");
+    assert!(view().open && view().tab.is_none(), "where they were");
+    assert_eq!(engine.call("app.settings", json!({})).unwrap()["open"], false, "and closed again");
+    engine.call("app.settings", json!({"tab": "schedules"})).unwrap();
+    assert_eq!((view().open, view().tab.as_deref()), (true, Some("schedules")), "a part opens them there");
+    engine.call("app.settings", json!({"tab": "usage"})).unwrap();
+    assert_eq!((view().open, view().tab.as_deref()), (true, Some("usage")), "also when open already");
+    let seq = view().seq;
+    engine.call("app.settings", json!({"open": true})).unwrap();
+    assert!(view().open && view().seq == seq + 1, "the window follows every call");
+    engine.call("app.settings", json!({"open": false})).unwrap();
+    assert!(!view().open && view().tab.is_none());
+    assert!(engine.call("app.settings", json!({"tab": "gibt-es-nicht"})).is_err());
+    assert!(!view().open, "an unknown part changes nothing");
+    let spec = crate::commands::commands().iter().find(|c| c.id == "app.settings").map(|c| (c.palette, c.shortcut));
+    assert_eq!(spec, Some((true, Some("Ctrl+,"))));
+}

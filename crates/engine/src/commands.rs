@@ -999,6 +999,15 @@ static COMMANDS: &[CommandSpec] = &[
         false,
         |c, p| Box::pin(crate::background::set_model(c, p))
     ),
+    cmd!(
+        "app.settings",
+        "Einstellungen",
+        "App",
+        Some("Ctrl+,"),
+        "open?: bool (sonst umschalten), tab?: backends|connectors|schedules|skills|vault|privacy|usage|memory|appearance|about. Die Einstellungen liegen über der Arbeit; Schließen führt dorthin zurück",
+        true,
+        |c, p| Box::pin(async move { settings_view(&c, &p) })
+    ),
     cmd!("app.autostart", "Beim Anmelden starten", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::autostart(c, p))),
     cmd!("app.keep_awake", "Rechner wach halten, solange er am Strom hängt", "App", None, "on: bool", false, |c, p| Box::pin(crate::background::keep_awake(
         c, p
@@ -1955,6 +1964,25 @@ async fn backend_login(c: Ctx, p: Value) -> Result<Value> {
         }),
     );
     Ok(serde_json::to_value(account)?)
+}
+
+/// Opens, closes or toggles the settings over the current view (#228).
+fn settings_view(c: &Ctx, p: &Value) -> Result<Value> {
+    let tab = opt_str(p, "tab").filter(|t| !t.is_empty());
+    if let Some(t) = &tab
+        && !crate::state::SETTINGS_TABS.contains(&t.as_str())
+    {
+        return Err(Error::invalid(format!("Unbekannter Bereich {t}; möglich: {}", crate::state::SETTINGS_TABS.join(", "))));
+    }
+    let open = c.update(|s| {
+        let v = &mut s.settings_view;
+        // A part named opens them on that part, also when they are open already.
+        v.open = p.get("open").and_then(Value::as_bool).unwrap_or(tab.is_some() || !v.open);
+        v.tab = if v.open { tab } else { None };
+        v.seq += 1;
+        v.open
+    });
+    Ok(json!({"open": open}))
 }
 
 #[cfg(test)]

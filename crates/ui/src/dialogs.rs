@@ -20,6 +20,25 @@ pub enum SettingsTab {
     About,
 }
 
+impl SettingsTab {
+    /// The part `app.settings` names (`aiscraft_engine::SETTINGS_TABS`).
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "backends" => SettingsTab::Backends,
+            "connectors" => SettingsTab::Connectors,
+            "schedules" => SettingsTab::Schedules,
+            "skills" => SettingsTab::Skills,
+            "vault" => SettingsTab::Vault,
+            "privacy" => SettingsTab::Privacy,
+            "usage" => SettingsTab::Usage,
+            "memory" => SettingsTab::Memory,
+            "appearance" => SettingsTab::Appearance,
+            "about" => SettingsTab::About,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Dialog {
     /// First the look; `look_only` for people who are set up already (shown once after the

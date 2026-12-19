@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub struct State {
     /// The last quick entry (#35): the window comes to the front with a new chat.
     pub quick: Option<crate::quick::QuickEntry>,
+    /// The settings over the current view (#228, as Nod v0.11.0): open or not, and which part.
+    pub settings_view: SettingsView,
     /// The citation opened from an answer (#39): the passage where it stands.
     pub citation: Option<crate::citations::CitationView>,
     /// The search in the open chat (Strg+F, #41).
@@ -146,6 +148,20 @@ pub struct State {
     #[serde(default)]
     pub background: crate::background::BackgroundState,
 }
+
+/// Whether the settings lie over the current view (#228). The window opens or closes them
+/// when `seq` moves and reports when the person closes them, so `app.settings` can toggle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SettingsView {
+    pub open: bool,
+    /// The part to show: one of [`SETTINGS_TABS`]; `None` for where they were.
+    pub tab: Option<String>,
+    /// Counts up with every `app.settings`.
+    pub seq: u64,
+}
+
+/// The parts of the settings, as `app.settings` and `ui.show` name them.
+pub const SETTINGS_TABS: [&str; 10] = ["backends", "connectors", "schedules", "skills", "vault", "privacy", "usage", "memory", "appearance", "about"];
 
 /// Work running in the background (#69).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -115,6 +115,31 @@ fn handbook_opens_closes_and_follows_settings_links() {
     assert!(h.query_by_label_contains("Im Browser anmelden").is_some(), "at the sign-in chapter");
 }
 
+/// #228 (Nod v0.11.0): Strg+, opens the settings over the work and closes them again; closed
+/// with Esc, Strg+, opens them again on the part shown last; `app.settings` opens a named part.
+#[test]
+fn settings_lie_over_the_work_and_toggle() {
+    use egui_kittest::kittest::By;
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let mut h = harness(&engine);
+    let open = |h: &egui_kittest::Harness<'static, AisCraftApp>| h.query(By::new().label("Dienste").role(egui::accesskit::Role::Tab)).is_some();
+    let schedules = |h: &egui_kittest::Harness<'static, AisCraftApp>| h.query_by_label("Aufträge, die regelmäßig oder einmal zu einer Zeit laufen.").is_some();
+    assert!(!open(&h));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    step_until(&mut h, "Strg+, opens them", |h| open(h) && engine.state().settings_view.open);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    step_until(&mut h, "Strg+, closes them", |h| !open(h) && !engine.state().settings_view.open);
+    assert!(h.query_by_label("Woran arbeiten wir heute?").is_some(), "the view below is as it was");
+
+    // A part named by the command; Esc closes, the engine hears it, Strg+, opens there again.
+    engine.call("app.settings", serde_json::json!({"tab": "schedules"})).unwrap();
+    step_until(&mut h, "the schedules", schedules);
+    h.key_press(egui::Key::Escape);
+    step_until(&mut h, "Esc closes them and the engine knows", |h| !open(h) && !engine.state().settings_view.open);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    step_until(&mut h, "open again where they were", |h| open(h) && schedules(h));
+}
+
 /// The "Entdecken" page opens from the palette, says what is missing when nobody is signed in to
 /// AIS.chat, and Esc brings the chat back.
 #[test]
