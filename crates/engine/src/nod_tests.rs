@@ -377,7 +377,7 @@ fn recurring_requests_become_schedule_ideas() {
 #[test]
 fn running_tasks_show_in_the_status_line_and_end_as_a_card() {
     use crate::{JobKind, RunningJob, running_summary};
-    let job = |kind, title: &str| RunningJob { id: title.into(), kind, title: title.into(), started_at: 0 };
+    let job = |kind, title: &str| RunningJob { id: title.into(), kind, title: title.into(), started_at: 0, step: None };
     assert_eq!(running_summary(&[]), None);
     assert_eq!(running_summary(&[job(JobKind::Task, "Elternbrief prüfen"), job(JobKind::Task, "Noten")]).unwrap(), "2 Aufgaben laufen · Elternbrief prüfen …");
     assert_eq!(running_summary(&[job(JobKind::Task, "A"), job(JobKind::Watch, "Plan")]).unwrap(), "1 Aufgabe läuft · 1 Beobachtung läuft · A …");
@@ -686,4 +686,43 @@ fn tasks_say_where_they_stand_and_jump_to_their_result() {
     let loaded = crate::tasks::load(engine.ctx());
     assert!(!loaded.is_empty() && loaded.iter().all(|x| x.failed && x.error.as_deref() == Some(crate::ENDED_WITH_APP)));
     assert!(crate::tasks::load(engine.ctx()).iter().all(|x| x.finished_at.is_some()), "saved as failed");
+}
+
+/// #224 (Nod 0.10.17): the line below the chat names an open job and its current step; jobs that
+/// wait for the person come first, then the newest. The step follows the job's answer.
+#[test]
+fn open_jobs_with_their_step_waiting_ones_first() {
+    use crate::{JobKind, RunningJob};
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    assert_eq!(engine.call("task.open_jobs", json!({})).unwrap()["jobs"], json!([]));
+    let job = |id: &str, kind, started_at| RunningJob { id: id.into(), kind, title: format!("Titel {id}"), started_at, step: None };
+    engine.ctx().update(|s| {
+        s.running = vec![job("alt", JobKind::Task, 1), job("neu", JobKind::Schedule, 3), job("frage", JobKind::Task, 2)];
+    });
+    // Its answer runs a tool: the open step becomes the job's step; other chats change nothing.
+    let mut answer = crate::chat::plain_message("neu", aiscraft_core::Role::Assistant, "");
+    answer.activity = vec![
+        aiscraft_core::ActivityStep { label: "Im Web gesucht".into(), done: true, ..Default::default() },
+        aiscraft_core::ActivityStep { label: "Webseite lesen".into(), ..Default::default() },
+    ];
+    crate::chat::put_message(engine.ctx(), "neu", &answer);
+    crate::chat::put_message(engine.ctx(), "anderer-chat", &crate::chat::plain_message("anderer-chat", aiscraft_core::Role::Assistant, ""));
+    // One waits for a yes.
+    let approval: crate::Approval = serde_json::from_value(json!({"id": "a1", "conversation_id": "frage", "tool": "mail", "label": "Mail",
+        "arguments": {}, "destructive": false}))
+    .unwrap();
+    engine.ctx().update(|s| s.approvals.push(approval));
+
+    let jobs = engine.call("task.open_jobs", json!({})).unwrap()["jobs"].clone();
+    let ids: Vec<&str> = jobs.as_array().unwrap().iter().map(|j| j["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["frage", "neu", "alt"], "waiting first, then the newest");
+    assert_eq!((jobs[0]["waiting"].as_bool(), jobs[1]["step"].as_str(), jobs[1]["kind"].as_str()), (Some(true), Some("Webseite lesen"), Some("schedule")));
+    let open = crate::open_jobs(&engine.state());
+    let lines: Vec<String> = open.iter().map(|j| j.line()).collect();
+    assert_eq!(lines, ["Titel frage · wartet auf dich", "Titel neu · Webseite lesen", "Titel alt · arbeitet …"]);
+
+    // All steps done: the last one stays the step.
+    answer.activity[1].done = true;
+    crate::chat::put_message(engine.ctx(), "neu", &answer);
+    assert_eq!(crate::open_jobs(&engine.state())[1].step.as_deref(), Some("Webseite lesen"));
 }

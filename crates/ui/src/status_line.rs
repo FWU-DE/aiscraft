@@ -1,5 +1,5 @@
-//! Background work at a glance (#69, Nod 0.9.3): running tasks, schedules and page watches in one
-//! line above the composer instead of progress in the chat, and a task's result as a compact card
+//! Background work at a glance (#69, Nod 0.9.3; #224, Nod 0.10.17): the open job and its current
+//! step in one line above the composer instead of progress in the chat, and a task's result as a compact card
 //! with „Details“.
 
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
@@ -9,21 +9,63 @@ use crate::app::AisCraftApp;
 use crate::widgets::small_muted;
 
 impl AisCraftApp {
-    /// „2 Aufgaben laufen · Elternbrief prüfen …“; a click opens the first one's chat.
+    /// The line below the chat (#224, Nod 0.10.17): the open job that matters most and what it
+    /// does right now („Elternbrief prüfen · Webseite lesen“), jobs that wait for the person first;
+    /// a click opens its chat. „+N“ counts the others and lists them all. While the open chat
+    /// answers, the line leaves the room to the answer and only counts all open jobs.
     pub(crate) fn status_line(&mut self, ui: &mut Ui) {
-        let Some(text) = aiscraft_engine::running_summary(&self.state.running) else { return };
+        let jobs = aiscraft_engine::open_jobs(&self.state);
+        if jobs.is_empty() {
+            self.jobs_open = false;
+            return;
+        }
         let t = self.tokens.clone();
-        let first = self.state.running.first().map(|j| j.id.clone());
-        let all: Vec<String> = self.state.running.iter().map(|j| j.title.clone()).collect();
+        let replying = self.state.current.as_deref().is_some_and(|c| self.state.is_generating(c));
+        let mut open: Option<String> = None;
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(12.0).color(t.accent));
-            let r = ui.add(egui::Button::new(small_muted(&t, &text)).frame(false).truncate()).on_hover_text(all.join("\n"));
-            if r.clicked()
-                && let Some(id) = first
-            {
-                self.run("chat.open", json!({"id": id}));
+            let rest =
+                if replying {
+                    jobs.len()
+                } else {
+                    let Some(first) = jobs.first() else { return };
+                    if first.waiting {
+                        crate::widgets::status_dot(ui, t.warning);
+                    } else {
+                        ui.add(egui::Spinner::new().size(12.0).color(t.accent));
+                    }
+                    let color = if first.waiting { t.warning } else { t.muted };
+                    let r = ui
+                        .add(egui::Button::new(RichText::new(first.line()).small().color(color)).frame(false).truncate())
+                        .on_hover_text(if first.waiting { "Öffnen und antworten" } else { "Aufgabe öffnen" });
+                    if r.clicked() {
+                        open = Some(first.id.clone());
+                    }
+                    jobs.len() - 1
+                };
+            if rest > 0 {
+                let label = if replying { format!("{rest} {} im Hintergrund", if rest == 1 { "Aufgabe" } else { "Aufgaben" }) } else { format!("+{rest}") };
+                if ui.add(egui::Button::new(small_muted(&t, &label)).corner_radius(CornerRadius::same(255))).on_hover_text("Alle offenen Aufgaben").clicked() {
+                    self.jobs_open = !self.jobs_open;
+                }
             }
         });
+        if self.jobs_open {
+            Frame::new().fill(t.surface_hi).stroke(Stroke::new(1.0, t.border)).corner_radius(CornerRadius::same(t.radius)).inner_margin(Margin::same(8)).show(
+                ui,
+                |ui| {
+                    for j in &jobs {
+                        let color = if j.waiting { t.warning } else { t.text };
+                        if ui.add(egui::Button::new(RichText::new(j.line()).small().color(color)).frame(false).truncate()).clicked() {
+                            open = Some(j.id.clone());
+                        }
+                    }
+                },
+            );
+        }
+        if let Some(id) = open {
+            self.jobs_open = false;
+            self.run("chat.open", json!({"id": id}));
+        }
     }
 
     /// A task's result: title, one line, „Details“ opens the task's chat.

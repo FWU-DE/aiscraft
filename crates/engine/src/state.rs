@@ -155,6 +155,9 @@ pub struct RunningJob {
     pub kind: JobKind,
     pub title: String,
     pub started_at: i64,
+    /// What it does right now: the open step of its answer („Webseite lesen“, #224).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

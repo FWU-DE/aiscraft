@@ -105,8 +105,10 @@ fn running_task_in_the_status_line_and_result_card() {
 
     let task =
         engine.call("task.start", json!({"title": "Elternbrief prüfen", "instructions": "Prüfe den Elternbrief"})).unwrap()["id"].as_str().unwrap().to_string();
-    let line = "1 Aufgabe läuft · Elternbrief prüfen …";
+    // #224: the open task with what it does right now (here nothing known yet).
+    let line = "Elternbrief prüfen · arbeitet …";
     step_until(&mut h, "the task shows in the status line", |h| h.query_by_label(line).is_some());
+    assert!(h.query_by_label("+1").is_none(), "no count for a single task");
     // #196: under „Aufgaben“ in the sidebar with where it stands.
     step_until(&mut h, "the task in the sidebar", |h| h.query_by_label("Elternbrief prüfen · arbeitet").is_some());
     let t = task.clone();
@@ -128,6 +130,32 @@ fn running_task_in_the_status_line_and_result_card() {
         let s = engine.state();
         s.current.as_deref() == Some(o.as_str()) && s.focus_message.is_some()
     });
+}
+
+/// #224 (Nod 0.10.17): with two open tasks the newest comes first and „+1“ counts the other;
+/// the count opens the list of all, and a click there opens that task's chat.
+#[test]
+fn open_tasks_count_and_list() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let url = gated_backend(&engine, release.clone());
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url, "name": "Test"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    let mut h = harness(&engine);
+    let first =
+        engine.call("task.start", json!({"title": "Elternbrief prüfen", "instructions": "Prüfe den Elternbrief"})).unwrap()["id"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    engine.call("task.start", json!({"title": "Noten eintragen", "instructions": "Prüfe den Elternbrief und trage die Noten ein"})).unwrap();
+    let (older, newer) = ("Elternbrief prüfen · arbeitet …", "Noten eintragen · arbeitet …");
+    step_until(&mut h, "the newest task first, with a count", |h| {
+        h.query_by_label(newer).is_some() && h.query_by_label("+1").is_some() && h.query_by_label(older).is_none()
+    });
+    click_until(&mut h, "+1", "the list of all open tasks", |h| h.query_by_label(older).is_some());
+    click_until(&mut h, older, "a task in the list opens its chat", |_| engine.state().current.as_deref() == Some(first.as_str()));
+    release.store(true, Ordering::SeqCst);
+    step_until(&mut h, "the line goes with the tasks", |h| h.query_by_label("+1").is_none() && engine.state().running.is_empty());
 }
 
 /// #148: a skill's card on „Fähigkeiten“ opens „Frühere Fassungen“; „Wiederherstellen“ brings an

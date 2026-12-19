@@ -143,6 +143,8 @@ pub struct AisCraftApp {
     pub(crate) collab_key: String,
     /// Settings › Konnektoren › Apps verbinden (#26): the search and the category shown.
     pub(crate) catalog_query: String,
+    /// The list of all open background jobs below the chat is open (#224).
+    pub(crate) jobs_open: bool,
     pub(crate) catalog_category: String,
     /// The handbook window, when open.
     pub(crate) manual: Option<crate::manual::ManualView>,
@@ -341,6 +343,7 @@ impl AisCraftApp {
             collab_url: String::new(),
             collab_key: String::new(),
             catalog_query: String::new(),
+            jobs_open: false,
             catalog_category: String::new(),
             dictated: Default::default(),
             manual: None,

@@ -103,7 +103,9 @@ pub use schedules::{Cron, RunIssue, Schedule, for_conversation as schedule_for_c
 pub use secrets::Secrets;
 pub use skills::{MAX_SKILLS, MAX_VERSIONS as MAX_SKILL_VERSIONS, Skill};
 pub use state::*;
-pub use tasks::{ENDED_WITH_APP, MAX_TASKS, TASK_RESULT, TaskCard, TaskRecord, TaskStatus, running_summary, schedule_status, task_card, task_status};
+pub use tasks::{
+    ENDED_WITH_APP, MAX_TASKS, OpenJob, TASK_RESULT, TaskCard, TaskRecord, TaskStatus, open_jobs, running_summary, schedule_status, task_card, task_status,
+};
 pub use tools::{obsidian_vaults, presets as connector_presets};
 pub use update::{CURRENT_VERSION, finish_update_helper};
 pub use vault::{EntryInfo as VaultEntry, totp_at};
