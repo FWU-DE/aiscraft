@@ -16,11 +16,7 @@ pub(crate) fn scratch(what: &str) -> PathBuf {
 }
 
 pub(crate) fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut w = craft_zip::Writer::new();
-    for (name, data) in files {
-        w.add(name, data, craft_zip::Compression::Deflated).unwrap();
-    }
-    w.finish().unwrap()
+    crate::test_zip::zip(files)
 }
 
 pub(crate) fn engine() -> Engine {

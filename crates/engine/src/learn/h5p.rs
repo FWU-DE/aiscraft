@@ -122,13 +122,18 @@ pub fn inspect(bytes: &[u8]) -> Result<Package> {
     }
     let mut files = 0;
     for i in 0..zip.len() {
-        let name = zip.entry_name(i).map_err(zip_err)?.unwrap_or_default();
+        // The raw name, so our own check says why; craft-zip hides names that climb out.
+        let name = zip.raw_entry_name(i).map_err(zip_err)?.unwrap_or_default();
         if zip.entry_is_symlink(i).map_err(zip_err)?.unwrap_or(false) {
             return Err(Error::invalid("Das H5P-Paket enthält einen Verweis auf eine andere Datei (Symlink)"));
         }
         let is_dir = zip.entry_is_dir(i).map_err(zip_err)?.unwrap_or(false);
         if let Some(why) = bad_entry(&name, is_dir) {
             return Err(Error::invalid(format!("Das H5P-Paket wird nicht geöffnet: {why}")));
+        }
+        if zip.entry_name(i).map_err(zip_err)?.is_none() {
+            let shown: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+            return Err(Error::invalid(format!("Das H5P-Paket wird nicht geöffnet: unzulässiger Pfad: {shown}")));
         }
         if !is_dir {
             files += 1;
@@ -695,11 +700,7 @@ mod tests {
     use super::*;
 
     fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut w = craft_zip::Writer::new();
-        for (n, d) in entries {
-            w.add(n, d, craft_zip::Compression::Deflated).unwrap();
-        }
-        w.finish().unwrap()
+        crate::test_zip::zip(entries)
     }
 
     const META: &[u8] =

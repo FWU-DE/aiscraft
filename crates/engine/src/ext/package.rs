@@ -77,12 +77,17 @@ pub(crate) fn unzip(bytes: &[u8], dest: &Path) -> Result<()> {
     }
     crate::disk::create_dir(dest)?;
     for i in 0..zip.len() {
-        let name = zip.entry_name(i).map_err(zip_err)?.unwrap_or_default();
+        // The raw name, so our own check says why; craft-zip hides names that climb out.
+        let name = zip.raw_entry_name(i).map_err(zip_err)?.unwrap_or_default();
         if zip.entry_is_symlink(i).map_err(zip_err)?.unwrap_or(false) {
             return Err(Error::invalid(format!("Das Paket enthält eine Verknüpfung ({}); das ist nicht erlaubt", name.chars().take(80).collect::<String>())));
         }
         if let Some(why) = bad_name(&name) {
             return Err(Error::invalid(format!("Das Paket enthält einen {why}")));
+        }
+        if zip.entry_name(i).map_err(zip_err)?.is_none() {
+            let shown: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+            return Err(Error::invalid(format!("Das Paket enthält einen unzulässigen Pfad: {shown}")));
         }
         let target = dest.join(name.trim_end_matches('/'));
         if zip.entry_is_dir(i).map_err(zip_err)?.unwrap_or(false) {
