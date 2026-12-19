@@ -114,6 +114,10 @@ pub struct ChoiceCard {
     #[serde(default)]
     pub title: String,
     pub options: Vec<ChoiceOption>,
+    /// Several options may be picked together (#225, Nod 0.10.17); they go out as one message,
+    /// one option per line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -264,6 +268,44 @@ pub fn answered<'a>(options: &[ChoiceOption], later_owner_messages: impl IntoIte
     later_owner_messages.into_iter().find_map(|m| options.iter().position(|o| o.label.trim() == m.trim()))
 }
 
+/// The owner's message for these picks: the labels in the card's order, one per line.
+/// `None` when a pick is out of range, nothing is picked, or a single choice gets several.
+pub fn pick_message(card: &ChoiceCard, picks: &[usize]) -> Option<String> {
+    let mut picks: Vec<usize> = picks.to_vec();
+    picks.sort_unstable();
+    picks.dedup();
+    if picks.is_empty() || (!card.multiple && picks.len() > 1) {
+        return None;
+    }
+    let labels: Option<Vec<&str>> = picks.iter().map(|k| card.options.get(*k).map(|o| o.label.trim())).collect();
+    Some(labels?.join("\n"))
+}
+
+/// Which options a later owner message picked: the first message that is exactly one option, or
+/// for a card with `multiple`, one option per line (each once). Empty when none did. Only the
+/// owner's own messages may be passed.
+pub fn answered_all<'a>(card: &ChoiceCard, later_owner_messages: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
+    for m in later_owner_messages {
+        if let Some(k) = card.options.iter().position(|o| o.label.trim() == m.trim()) {
+            return vec![k];
+        }
+        if !card.multiple {
+            continue;
+        }
+        let lines: Vec<&str> = m.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let picks: Option<Vec<usize>> = lines.iter().map(|l| card.options.iter().position(|o| o.label.trim() == *l)).collect();
+        if let Some(mut picks) = picks.filter(|p| !p.is_empty()) {
+            let n = picks.len();
+            picks.sort_unstable();
+            picks.dedup();
+            if picks.len() == n {
+                return picks;
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// A card block in a text: (start of the opening line, end of the closing line, body).
 fn card_blocks(text: &str) -> Vec<(usize, usize, &str)> {
     let mut out = Vec::new();
@@ -396,7 +438,7 @@ pub fn to_markdown(card: &Card) -> String {
             }
         }
         Card::Choice(c) => {
-            out.push_str("_Zur Auswahl:_\n\n");
+            out.push_str(if c.multiple { "_Zur Auswahl (mehrere möglich):_\n\n" } else { "_Zur Auswahl:_\n\n" });
             for (k, o) in c.options.iter().enumerate() {
                 out.push_str(&with_detail(format!("{}. {}", k + 1, md(&o.label)), &o.detail));
                 out.push('\n');
@@ -450,6 +492,29 @@ mod tests {
             let e = parse(bad).expect_err(bad);
             assert!(!e.is_empty(), "{bad}");
         }
+    }
+
+    #[test]
+    fn several_options_go_out_one_per_line() {
+        let Card::Choice(multi) =
+            parse(r#"{"type":"choice","title":"Welche Fächer?","multiple":true,"options":[{"label":"Mathe"},{"label":"Deutsch"},{"label":"Kunst"}]}"#).unwrap()
+        else {
+            panic!("a choice")
+        };
+        assert!(multi.multiple);
+        assert_eq!(pick_message(&multi, &[2, 0, 2]).as_deref(), Some("Mathe\nKunst"), "card order, each once");
+        assert_eq!(pick_message(&multi, &[]), None);
+        assert_eq!(pick_message(&multi, &[7]), None);
+        assert_eq!(answered_all(&multi, ["Mathe\nKunst"]), vec![0, 2]);
+        assert_eq!(answered_all(&multi, [" Deutsch "]), vec![1]);
+        assert!(answered_all(&multi, ["Mathe\nMathe", "Mathe und Kunst", "Mathe\nSport"]).is_empty());
+        let Card::Choice(single) = parse(r#"{"type":"choice","options":[{"label":"Ja"},{"label":"Nein"}]}"#).unwrap() else { panic!("a choice") };
+        assert!(!single.multiple);
+        assert_eq!(pick_message(&single, &[0, 1]), None, "one option only");
+        assert_eq!(pick_message(&single, &[1]).as_deref(), Some("Nein"));
+        assert!(answered_all(&single, ["Ja\nNein"]).is_empty());
+        assert_eq!(answered_all(&single, ["Ja"]), vec![0]);
+        assert!(to_markdown(&Card::Choice(multi)).contains("mehrere möglich"));
     }
 
     #[test]

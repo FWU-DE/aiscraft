@@ -6,7 +6,7 @@
 //! (rule 2.7). A choice counts as answered only when a later owner message is exactly one of its
 //! options; then it stays visible, read-only.
 
-use aiscraft_core::cards::{ChoiceCard, answered, choices};
+use aiscraft_core::cards::{ChoiceCard, answered_all, choices, pick_message};
 use aiscraft_core::{Error, Message, Result, Role};
 use serde_json::{Value, json};
 
@@ -19,15 +19,15 @@ pub const CARD_NOTE: &str = "Antwortkarten: Wenn es hilft, zeige eine Liste, ein
 {\"type\":\"list\",\"title\":\"…\",\"items\":[{\"title\":\"…\",\"detail\":\"…\",\"link\":\"https://…\"}]} (1–20 Einträge)\n\
 {\"type\":\"comparison\",\"title\":\"…\",\"columns\":[\"A\",\"B\"],\"rows\":[{\"label\":\"Merkmal\",\"values\":[\"…\",\"…\"]}]} (2–4 Spalten, 1–12 Zeilen)\n\
 {\"type\":\"schedule\",\"title\":\"…\",\"items\":[{\"time\":\"08:00–08:10\",\"title\":\"…\",\"detail\":\"…\"}]}\n\
-{\"type\":\"choice\",\"title\":\"Frage?\",\"options\":[{\"label\":\"…\",\"detail\":\"…\"}]} (2–6 Optionen; die gewählte Option kommt als Nachricht der Person zurück)\n\
+{\"type\":\"choice\",\"title\":\"Frage?\",\"options\":[{\"label\":\"…\",\"detail\":\"…\"}]} (2–6 Optionen; die gewählte Option kommt als Nachricht der Person zurück; mit \"multiple\":true darf sie mehrere wählen, sie kommen dann eine pro Zeile)\n\
 Links nur https, http oder mailto. Keine Karte, wenn normaler Text genügt.";
 
 /// A choice card of an answer, as the chat shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceState {
     pub card: ChoiceCard,
-    /// The option a later owner message is exactly.
-    pub answered: Option<usize>,
+    /// The options a later owner message picked (#225: several with `multiple`); empty when none.
+    pub answered: Vec<usize>,
     /// Whether it can still be picked: not answered and no owner message after the answer.
     pub open: bool,
 }
@@ -44,8 +44,8 @@ pub fn choice_states(messages: &[Message], message_id: &str) -> Vec<ChoiceState>
     choices(&answer.content)
         .into_iter()
         .map(|card| {
-            let picked = answered(&card.options, later.iter().copied());
-            ChoiceState { open: picked.is_none() && later.is_empty(), answered: picked, card }
+            let picked = answered_all(&card, later.iter().copied());
+            ChoiceState { open: picked.is_empty() && later.is_empty(), answered: picked, card }
         })
         .collect()
 }
@@ -60,15 +60,23 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[CommandSpec {
     label: "Option einer Auswahlkarte wählen",
     group: "Chat",
     shortcut: None,
-    params: "message_id: string (die Antwort mit der Karte), option: number (ab 0), card?: number (welche Auswahlkarte der Antwort, ab 0)",
+    params: "message_id: string (die Antwort mit der Karte), option: number (ab 0) | options: [number] (bei Karten mit multiple), card?: number (welche Auswahlkarte der Antwort, ab 0)",
     palette: false,
     run: |c, p| Box::pin(pick(c, p)),
 }];
 
-/// The owner picks an option: its label goes out as their message.
+/// The owner picks an option, or several on a card with `multiple` (#225): the labels go out as
+/// their message, one per line.
 async fn pick(c: Ctx, p: Value) -> Result<Value> {
     let mid = req_str(&p, "message_id")?;
-    let option = p.get("option").and_then(Value::as_u64).ok_or_else(|| Error::invalid("option fehlt (Nummer ab 0)"))?;
+    let picks: Vec<u64> = match (p.get("options"), p.get("option")) {
+        (Some(Value::Array(a)), _) => {
+            a.iter().take(50).map(|v| v.as_u64().ok_or_else(|| Error::invalid("options muss eine Liste von Nummern ab 0 sein"))).collect::<Result<_>>()?
+        }
+        (Some(_), _) => return Err(Error::invalid("options muss eine Liste von Nummern ab 0 sein")),
+        (None, Some(v)) => vec![v.as_u64().ok_or_else(|| Error::invalid("option muss eine Nummer ab 0 sein"))?],
+        (None, None) => return Err(Error::invalid("option fehlt (Nummer ab 0)")),
+    };
     let card = p.get("card").map(|v| v.as_u64().ok_or_else(|| Error::invalid("card muss eine Nummer ab 0 sein"))).transpose()?.unwrap_or(0);
     let state = c.state();
     let conv = state.current.clone().ok_or_else(|| Error::invalid("Kein Chat offen"))?;
@@ -83,18 +91,21 @@ async fn pick(c: Ctx, p: Value) -> Result<Value> {
     }
     let states = choice_states(&shown, &mid);
     let s = usize::try_from(card).ok().and_then(|k| states.get(k)).ok_or_else(|| Error::not_found("Diese Antwort hat keine solche Auswahlkarte"))?;
-    let label = usize::try_from(option)
-        .ok()
-        .and_then(|k| s.card.options.get(k))
-        .map(|o| o.label.trim().to_string())
-        .ok_or_else(|| Error::invalid(format!("Diese Auswahl hat nur {} Optionen", s.card.options.len())))?;
-    if let Some(k) = s.answered {
-        let was = s.card.options.get(k).map(|o| o.label.as_str()).unwrap_or("");
-        return Err(Error::invalid(format!("Diese Auswahl ist schon beantwortet: „{was}“")));
+    let picks: Vec<usize> = picks.iter().filter_map(|k| usize::try_from(*k).ok()).collect();
+    if picks.iter().any(|k| *k >= s.card.options.len()) {
+        return Err(Error::invalid(format!("Diese Auswahl hat nur {} Optionen", s.card.options.len())));
+    }
+    if picks.is_empty() {
+        return Err(Error::invalid("Bitte mindestens eine Option wählen"));
+    }
+    let label = pick_message(&s.card, &picks).ok_or_else(|| Error::invalid("Hier geht nur eine Option"))?;
+    if !s.answered.is_empty() {
+        let was: Vec<&str> = s.answered.iter().filter_map(|k| s.card.options.get(*k)).map(|o| o.label.trim()).collect();
+        return Err(Error::invalid(format!("Diese Auswahl ist schon beantwortet: „{}“", was.join("“, „"))));
     }
     if !s.open {
         return Err(Error::invalid("Der Chat ist schon weitergegangen. Bitte die Antwort selbst schreiben."));
     }
     let sent = crate::chat::send(c, label.clone(), Vec::new()).await?;
-    Ok(json!({"picked": label, "option": option, "card": card, "sent": sent}))
+    Ok(json!({"picked": label, "options": picks, "card": card, "sent": sent}))
 }
