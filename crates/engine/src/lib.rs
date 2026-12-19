@@ -38,6 +38,7 @@ mod links;
 mod local_files;
 mod memory;
 pub mod office;
+mod onboarding;
 mod pictures;
 pub mod privacy;
 mod proactive;

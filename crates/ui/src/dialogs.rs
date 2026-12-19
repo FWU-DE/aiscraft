@@ -27,8 +27,8 @@ pub enum Dialog {
     Welcome {
         look_only: bool,
     },
-    /// The welcome's second step: sign in to AIS.chat or add another service.
-    WelcomeSignIn,
+    /// The welcome's second part: the onboarding assistant (which services, each set up, summary).
+    Onboarding(Box<crate::onboarding::Onboarding>),
     Login {
         backend_id: String,
         secret: String,
@@ -187,7 +187,7 @@ pub const PRESETS: &[(&str, BackendKind, &str, bool, &str)] = &[
     ("Eigener OpenAI-kompatibler Server", BackendKind::OpenAi, "https://", false, "vLLM, LiteLLM, LocalAI …"),
 ];
 
-fn kind_str(k: BackendKind) -> &'static str {
+pub(crate) fn kind_str(k: BackendKind) -> &'static str {
     match k {
         BackendKind::AisChat => "ais_chat",
         BackendKind::OpenAi => "openai",
@@ -198,12 +198,12 @@ fn kind_str(k: BackendKind) -> &'static str {
 }
 
 /// Ask for the service account key of Vertex AI (a JSON file). The engine reads it.
-fn pick_key_file() -> Option<String> {
+pub(crate) fn pick_key_file() -> Option<String> {
     rfd::FileDialog::new().set_title("Dienstkonto-Schlüssel (JSON) wählen").add_filter("JSON-Schlüssel", &["json"]).pick_file().map(|p| p.display().to_string())
 }
 
 /// The file name of a chosen key, for the dialog.
-fn file_name(path: &str) -> String {
+pub(crate) fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
@@ -269,7 +269,8 @@ impl AisCraftApp {
             ui.set_width(match dialog {
                 Dialog::Settings { .. } => (ctx.content_rect().width() - 48.0).clamp(600.0, 940.0),
                 Dialog::Welcome { .. } | Dialog::PrivacySetup(_) => 640.0,
-                Dialog::Login { .. } | Dialog::WelcomeSignIn => 520.0,
+                Dialog::Login { .. } => 520.0,
+                Dialog::Onboarding(_) => 600.0,
                 Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } | Dialog::PasteSkill { .. } | Dialog::WhatsNew => 600.0,
                 _ => 460.0,
             });
@@ -289,7 +290,7 @@ impl AisCraftApp {
             keep = false;
         }
         // The look question shows once: picking, going on or closing all count.
-        if matches!(dialog, Dialog::WelcomeSignIn | Dialog::Login { .. }) || (!keep && matches!(dialog, Dialog::Welcome { .. })) {
+        if matches!(dialog, Dialog::Onboarding(_) | Dialog::Login { .. }) || (!keep && matches!(dialog, Dialog::Welcome { .. })) {
             self.mark_look_chosen();
         }
         // „Neu in Version X“ closed in any way: seen, it does not come again.
@@ -344,7 +345,7 @@ impl AisCraftApp {
                         }
                     } else {
                         if accent_button(ui, &t, "Weiter").clicked() {
-                            next = Some(Dialog::WelcomeSignIn);
+                            next = Some(self.onboarding());
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if link_button(ui, &t, "Später").clicked() {
@@ -358,45 +359,7 @@ impl AisCraftApp {
                 }
                 keep
             }
-            Dialog::WelcomeSignIn => {
-                ui.label(crate::theme::bold("Mit einem Dienst verbinden").size(24.0));
-                ui.add_space(6.0);
-                ui.label(muted(&t, "Chatten mit AIS.chat und anderen KI-Diensten."));
-                ui.add_space(10.0);
-                for line in [
-                    "Deine Chats bleiben auf diesem Rechner und sind durchsuchbar.",
-                    "Projekte bündeln Chats mit eigenen Anweisungen.",
-                    "Sag „Merke dir: …“, um Notizen anzulegen.",
-                ] {
-                    ui.horizontal_top(|ui| {
-                        ui.label(RichText::new("•").color(t.accent));
-                        ui.add(egui::Label::new(line).wrap());
-                    });
-                }
-                ui.add_space(20.0);
-                let ais = self.state.backends.iter().find(|b| b.config.kind == BackendKind::AisChat).map(|b| b.config.id.clone());
-                let mut next = None;
-                let mut keep = true;
-                ui.horizontal(|ui| {
-                    if let Some(id) = &ais
-                        && accent_button(ui, &t, "Bei AIS.chat anmelden").clicked()
-                    {
-                        next = Some(Dialog::login(id));
-                    }
-                    if ui.button("Anderen Dienst nutzen").clicked() {
-                        next = Some(Dialog::add_backend());
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if link_button(ui, &t, "Später").clicked() {
-                            keep = false;
-                        }
-                    });
-                });
-                if let Some(n) = next {
-                    *dialog = n;
-                }
-                keep
-            }
+            Dialog::Onboarding(o) => self.onboarding_body(ui, o),
             Dialog::Login { backend_id, secret, sent } => self.login_body(ui, backend_id, secret, sent),
             Dialog::AddBackend { preset, name, base_url, secret } => {
                 ui.heading("Dienst hinzufügen");
@@ -843,7 +806,7 @@ impl AisCraftApp {
         }
     }
 
-    fn login_body(&mut self, ui: &mut Ui, backend_id: &mut String, secret: &mut String, sent: &mut bool) -> bool {
+    pub(crate) fn login_body(&mut self, ui: &mut Ui, backend_id: &mut String, secret: &mut String, sent: &mut bool) -> bool {
         let t = self.tokens.clone();
         let Some(view) = self.state.backend(backend_id).cloned() else { return false };
         if *sent && matches!(view.status, BackendStatus::Ready { .. }) {
@@ -1180,6 +1143,9 @@ impl AisCraftApp {
                 }
                 if ui.button("+ Dienst hinzufügen").clicked() {
                     self.dialog = Some(Dialog::add_backend());
+                }
+                if ui.button("Einrichtungsassistent starten …").clicked() {
+                    self.dialog = Some(self.onboarding());
                 }
                 if ui.button("Chats aus claude.ai oder ChatGPT übernehmen …").clicked() {
                     self.dialog = Some(Dialog::ImportChats);

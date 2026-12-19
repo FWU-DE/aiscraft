@@ -770,6 +770,10 @@ impl AisCraftApp {
                             self.dialog = Some(Dialog::add_backend());
                             true
                         }
+                        "onboarding" => {
+                            self.dialog = Some(self.onboarding());
+                            true
+                        }
                         "welcome" => {
                             self.dialog = Some(Dialog::Welcome { look_only: false });
                             true
