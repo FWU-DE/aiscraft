@@ -903,6 +903,7 @@ fn keep_answer_image(c: &Ctx, answer: &mut Message, remote_id: String, mime: &st
 
 pub(crate) fn put_message(c: &Ctx, conv_id: &str, m: &Message) {
     let _ = c.store(|st| st.save_message(m));
+    crate::tasks::note_step(c, conv_id, m);
     let m = m.clone();
     c.update(|s| {
         if s.current.as_deref() == Some(conv_id) {

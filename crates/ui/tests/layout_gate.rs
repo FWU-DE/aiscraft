@@ -329,7 +329,9 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
         "the task's card arrived"
     );
     call(&engine, "task.start", json!({"title": "Noten der Klassenarbeit in die Liste eintragen und Durchschnitt berechnen", "instructions": "langsam"}));
-    settle(&mut h, &at("Chat, Aufgaben"), |h| label(h, "Details") && h.query_by_label_contains("1 Aufgabe läuft").is_some());
+    settle(&mut h, &at("Chat, Aufgaben"), |h| {
+        label(h, "Details") && label(h, "Noten der Klassenarbeit in die Liste eintragen und Durchschnitt berechnen · arbeitet …")
+    });
     check(&mut h, &at("Chat, Aufgaben"));
     // Research in the background (#37, this one finds nothing) and the voice mode (#40) above
     // the composer.

@@ -831,6 +831,15 @@ static COMMANDS: &[CommandSpec] = &[
         |c, p| Box::pin(crate::tasks::start(c, p))
     ),
     cmd!("task.list", "Aufgaben und Zeitpläne mit Stand", "Aufgaben", None, "", true, |c, p| Box::pin(async move { crate::tasks::list(&c, &p) })),
+    cmd!(
+        "task.open_jobs",
+        "Was gerade im Hintergrund läuft",
+        "Aufgaben",
+        None,
+        "Antwort: jobs [{id (Chat), kind: task|schedule|watch, title, step?, waiting}], wartende zuerst, dann die neuesten",
+        true,
+        |c, p| Box::pin(async move { crate::tasks::open_jobs_cmd(&c, &p) })
+    ),
     cmd!("task.open", "Aufgabe öffnen (fertige: beim Ergebnis im Chat)", "Aufgaben", None, "id: string (Chat der Aufgabe)", false, |c, p| Box::pin(
         crate::tasks::open(c, p)
     )),

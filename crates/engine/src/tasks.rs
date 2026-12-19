@@ -242,7 +242,7 @@ pub(crate) struct Running {
 
 impl Running {
     pub(crate) fn start(c: &Ctx, id: &str, kind: JobKind, title: &str) -> Running {
-        let job = RunningJob { id: id.to_string(), kind, title: title.chars().take(100).collect(), started_at: now_ms() };
+        let job = RunningJob { id: id.to_string(), kind, title: title.chars().take(100).collect(), started_at: now_ms(), step: None };
         c.update(|s| s.running.push(job));
         Running { c: c.clone(), id: id.to_string() }
     }
@@ -257,6 +257,62 @@ impl Drop for Running {
             }
         });
     }
+}
+
+/// A background job's answer changed: its open step becomes the job's step (#224). Only the
+/// job's own chat counts; nothing changes when the step stays the same.
+pub(crate) fn note_step(c: &Ctx, conv_id: &str, m: &Message) {
+    if m.role != Role::Assistant || !c.state().running.iter().any(|j| j.id == conv_id) {
+        return;
+    }
+    let step =
+        m.activity.iter().rev().find(|s| !s.done).or_else(|| m.activity.last()).map(|s| s.label.chars().take(80).collect::<String>()).filter(|l| !l.is_empty());
+    let id = conv_id.to_string();
+    if c.state().running.iter().any(|j| j.id == id && j.step == step) {
+        return;
+    }
+    c.update(move |s| {
+        if let Some(j) = s.running.iter_mut().find(|j| j.id == id) {
+            j.step = step;
+        }
+    });
+}
+
+/// A job that is still open, for the line below the chat (#224, Nod 0.10.17).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OpenJob {
+    /// The chat it works in, which a click opens.
+    pub id: String,
+    pub kind: JobKind,
+    pub title: String,
+    /// What it does right now, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// It waits for the person's yes or no.
+    pub waiting: bool,
+}
+
+impl OpenJob {
+    /// „Elternbrief prüfen · Webseite lesen“, or „… · wartet auf dich“.
+    pub fn line(&self) -> String {
+        match (&self.step, self.waiting) {
+            (_, true) => format!("{} · wartet auf dich", self.title),
+            (Some(step), false) => format!("{} · {step}", self.title),
+            (None, false) => format!("{} · arbeitet …", self.title),
+        }
+    }
+}
+
+/// The open jobs: those that wait for the person first, then the others, newest first.
+pub fn open_jobs(state: &State) -> Vec<OpenJob> {
+    let mut jobs: Vec<(&RunningJob, bool)> = state.running.iter().map(|j| (j, state.approvals.iter().any(|a| a.conversation_id == j.id))).collect();
+    jobs.sort_by_key(|(j, waiting)| (!*waiting, std::cmp::Reverse(j.started_at)));
+    jobs.into_iter().map(|(j, waiting)| OpenJob { id: j.id.clone(), kind: j.kind, title: j.title.clone(), step: j.step.clone(), waiting }).collect()
+}
+
+/// `task.open_jobs`: what runs in the background right now, sorted as the line shows it.
+pub(crate) fn open_jobs_cmd(c: &Ctx, _p: &Value) -> Result<Value> {
+    Ok(json!({ "jobs": open_jobs(&c.state()) }))
 }
 
 /// The status line: „2 Aufgaben laufen · Elternbrief prüfen …“; `None` when nothing runs.
