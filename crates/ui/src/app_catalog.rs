@@ -16,7 +16,7 @@ impl AisCraftApp {
         ui.label(RichText::new("Apps verbinden").strong());
         ui.label(small_muted(
             &t,
-            "Mail, Kalender und Dateien mit einer Anmeldung im Browser statt einer MCP-Konfiguration. Verbundene Apps lesen nur; Schreiben (Entwürfe, Termine) gibt es nur, wenn du es beim Verbinden ankreuzt, und es fragt jedes Mal vorher.",
+            "Mail, Kalender, Dateien und KI-CollabHub mit einer Anmeldung im Browser statt einer MCP-Konfiguration. Verbundene Apps lesen nur; Schreiben (Entwürfe, Termine) gibt es nur, wenn du es beim Verbinden ankreuzt, und es fragt jedes Mal vorher.",
         ));
         if let Some(name) = &self.state.app_sign_in {
             ui.label(RichText::new(format!("Anmeldung bei {name} läuft im Browser …")).small().color(t.warning));

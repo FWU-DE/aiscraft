@@ -687,7 +687,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Konnektor hinzufügen",
         "Konnektoren",
         None,
-        "name: string, command?: string (Befehlszeile), args?: [string], env?: {KEY: value} | \"KEY=value\\n…\", url?: string, headers?: {Name: value}",
+        "name: string, command?: string (Befehlszeile), args?: [string], env?: {KEY: value} | \"KEY=value\\n…\", url?: string, headers?: {Name: value}, sign_in?: bool (mit url: Anmeldung im Browser per OAuth, Token im Schlüsselbund)",
         false,
         |c, p| Box::pin(crate::tools::add(c, p))
     ),
@@ -699,7 +699,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Apps verbinden: Katalog",
         "Konnektoren",
         None,
-        "query?: string (Suchwörter), category?: Mail|Kalender|Dateien. Antwort: categories, entries [{id, name, categories, provider, description, reads, writes, auth, runs, fields, setup_hint}]",
+        "query?: string (Suchwörter), category?: Mail|Kalender|Dateien|Zusammenarbeit. Antwort: categories, entries [{id, name, categories, provider, description, reads, writes, auth, runs, fields, setup_hint}]",
         false,
         |c, p| Box::pin(crate::accounts::catalog_cmd(c, p))
     ),
@@ -708,7 +708,7 @@ static COMMANDS: &[CommandSpec] = &[
         "App verbinden",
         "Konnektoren",
         None,
-        "entry: string (ID aus connector.catalog), dazu die Felder des Eintrags (client_id, tenant, client_secret | url, username, password), write?: bool (auch schreiben, immer mit Freigabe), name?: string. Öffnet die Anmeldung im Browser. Oder id: string einer verbundenen App, um neu anzumelden",
+        "entry: string (ID aus connector.catalog), dazu die Felder des Eintrags (client_id, tenant, client_secret | url, username, password | url bei KI-CollabHub, leer = collabhub.pansophia.de), write?: bool (auch schreiben, immer mit Freigabe), name?: string. Öffnet die Anmeldung im Browser. Oder id: string einer verbundenen App oder eines Konnektors mit Anmeldung im Browser, um neu anzumelden",
         false,
         |c, p| Box::pin(crate::accounts::connect(c, p))
     ),

@@ -228,12 +228,14 @@ Werkzeuge, die nur lesen, laufen direkt. Alles andere läuft nur, wenn du darum 
 
 Werkzeuge gibt es bei Claude (API und Abo) und OpenAI-kompatiblen Diensten.
 
-### Apps verbinden (Mail, Kalender, Dateien)
+### Apps verbinden (Mail, Kalender, Dateien, KI-CollabHub)
 
 Unter **Einstellungen › Konnektoren › Apps verbinden** steht ein Katalog: Outlook-Mail, Outlook-Kalender und OneDrive (Microsoft 365), Gmail, Google Kalender und Google Drive, CalDAV-Kalender (Nextcloud, iCloud, mailbox.org, Posteo) sowie zwei bekannte MCP-Server für Microsoft 365 und Google Workspace. Oben wählst du eine Kategorie (Mail, Kalender, Dateien) oder suchst nach einem Namen; **Verbinden** öffnet die Einrichtung.
 
 - **Microsoft 365 und Google** melden sich im Browser an (OAuth mit PKCE, Rückkehr über eine Adresse auf deinem eigenen Rechner). AIS.ChatCraft hat noch keine eigene registrierte App; du trägst die Client-ID einer App-Registrierung ein, bei Microsoft dazu den Mandanten (für Schulkonten meist `organizations` oder die ID der Schule), bei Google auch den Clientschlüssel. Wo du die App registrierst, steht im Fenster; oft richtet das die Schul-IT ein. Die Anmeldung wartet höchstens fünf Minuten auf den Browser.
 - **CalDAV** braucht die Adresse des Kalenders (https), den Benutzernamen und ein App-Passwort. Stimmen die Angaben nicht, wird nichts gespeichert.
+- **KI-CollabHub** (Kategorie Zusammenarbeit) ist ein gemeinsamer Arbeitsplatz für Texte, Tabellen, Folien, Apps und Lerneinheiten. Lässt du die Adresse leer, verbindet sich AIS.ChatCraft mit https://collabhub.pansophia.de; eine eigene Instanz trägst du mit ihrer Adresse ein. Im Browser meldest du dich an und erlaubst den Zugriff; AIS.ChatCraft registriert sich dabei selbst (OAuth mit PKCE), du brauchst keine Client-ID. Was AIS.ChatCraft dort anlegt, steht unter deinem Namen, und alles, was etwas ändert, fragt vorher.
+- **Eigene MCP-Server mit Anmeldung:** Auch andere MCP-Server, die eine Anmeldung per OAuth anbieten, verbinden sich so. Meldet ein Konnektor „verlangt eine Anmeldung“, führt **Neu anmelden** in der Liste durch die Anmeldung im Browser.
 - **MCP-Server** (`@softeria/ms-365-mcp-server` über npx, `workspace-mcp` über uvx) starten im Nur-Lesen-Modus als gewöhnliche Konnektoren und melden sich selbst an; ihre Anmeldung speichern sie selbst.
 
 Verbundene Apps **lesen nur**: Mails auflisten und lesen, Kalender und Termine eines Zeitraums, Dateien suchen und als Text lesen. Kreuzt du beim Verbinden **Auch schreiben** an, kommen Mail-Entwürfe (es wird nie etwas gesendet) oder neue Termine dazu; sie fragen wie jede Aktion vorher. Client-Schlüssel, Anmeldung und Passwörter liegen im Schlüsselbund, abgelaufene Anmeldungen erneuert AIS.ChatCraft selbst. Ist eine Anmeldung nicht mehr gültig, zeigt die Liste **Neu anmelden**. Entfernen löscht auch die gespeicherte Anmeldung.

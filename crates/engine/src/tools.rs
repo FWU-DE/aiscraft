@@ -1304,7 +1304,10 @@ fn all_configs(c: &Ctx) -> Vec<ServerConfig> {
 }
 
 async fn client_for(c: &Ctx, id: &str) -> Result<Arc<McpClient>> {
-    if let Some(cl) = c.0.tools.clients.lock().unwrap_or_else(PoisonError::into_inner).get(id).filter(|cl| !cl.is_closed()).cloned() {
+    // A connector that signs in in the browser connects again once its token ran out (#231).
+    if let Some(cl) = c.0.tools.clients.lock().unwrap_or_else(PoisonError::into_inner).get(id).filter(|cl| !cl.is_closed()).cloned()
+        && !crate::mcp_auth::expired(c, id)
+    {
         return Ok(cl);
     }
     let cfg = all_configs(c).into_iter().find(|x| x.id == id).ok_or_else(|| Error::not_found("Konnektor nicht gefunden"))?;
@@ -1414,12 +1417,17 @@ pub(crate) async fn connect(c: &Ctx, cfg: &ServerConfig) -> Result<Arc<McpClient
         });
     };
     set("connecting", None, None);
-    let result = async {
-        let client = Arc::new(McpClient::connect(cfg).await?);
+    let attempt = |force: bool| async move {
+        let authorized = crate::mcp_auth::authorized(c, cfg, force).await?;
+        let client = Arc::new(McpClient::connect(&authorized).await?);
         let tools = client.list_tools().await?;
         Ok::<_, Error>((client, tools))
-    }
-    .await;
+    };
+    let result = match attempt(false).await {
+        // The server no longer takes the token: renew it once (#231).
+        Err(e) if e.kind == aiscraft_core::ErrorKind::Auth && crate::mcp_auth::signs_in(c, &cfg.id) => attempt(true).await,
+        r => r,
+    };
     match result {
         Ok((client, tools)) => {
             let views = tools
@@ -1489,6 +1497,8 @@ pub(crate) async fn add(c: Ctx, p: Value) -> Result<Value> {
             return Err(Error::invalid("Die Adresse muss mit https:// beginnen"));
         }
         Transport::Http { url: url.trim().to_string(), headers: kv_lines(p.get("headers"), ':') }
+    } else if p.get("sign_in").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(Error::invalid("Die Anmeldung im Browser gibt es nur für Konnektoren mit Adresse (url)"));
     } else {
         let mut parts = match p.get("args") {
             Some(Value::Array(a)) => {
@@ -1505,6 +1515,12 @@ pub(crate) async fn add(c: Ctx, p: Value) -> Result<Value> {
         Transport::Stdio { command, args: parts, env: kv_lines(p.get("env"), '='), cwd: opt_str(&p, "cwd").filter(|s| !s.is_empty()) }
     };
     let cfg = ServerConfig { id: format!("k{}", &new_id()[..6]), name: name.trim().to_string(), transport, enabled: true, timeout_secs: None };
+    // Sign in first (#231): a connector whose sign-in failed is not kept.
+    if p.get("sign_in").and_then(Value::as_bool).unwrap_or(false)
+        && let Transport::Http { url, .. } = &cfg.transport
+    {
+        crate::mcp_auth::sign_in(&c, &cfg.id, &cfg.name, url).await?;
+    }
     let mut all = load_configs(&c);
     all.push(cfg.clone());
     save_configs(&c, &all)?;
@@ -1529,6 +1545,7 @@ pub(crate) async fn remove(c: Ctx, p: Value) -> Result<Value> {
     let mut all = load_configs(&c);
     all.retain(|x| x.id != id);
     save_configs(&c, &all)?;
+    crate::mcp_auth::forget(&c, &id);
     let removed = c.0.tools.clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     if let Some(cl) = removed {
         cl.close().await;
@@ -1574,6 +1591,19 @@ pub(crate) async fn refresh(c: Ctx, p: Value) -> Result<Value> {
     let cfg = all_configs(&c).into_iter().find(|x| x.id == id).ok_or_else(|| Error::not_found("Konnektor nicht gefunden"))?;
     connect(&c, &cfg).await?;
     Ok(json!({}))
+}
+
+/// `connector.connect` with the id of an MCP connector (#231): sign in in the browser again,
+/// then connect with the new token.
+pub(crate) async fn sign_in_again(c: &Ctx, id: &str) -> Result<Value> {
+    let cfg = load_configs(c).into_iter().find(|x| x.id == id).ok_or_else(|| Error::not_found("Konnektor nicht gefunden"))?;
+    let Transport::Http { url, .. } = &cfg.transport else {
+        return Err(Error::invalid(format!("{} läuft als Programm auf diesem Computer und meldet sich selbst an", cfg.name)));
+    };
+    crate::mcp_auth::sign_in_again(c, &cfg.id, &cfg.name, url).await?;
+    disconnect(c, &cfg.id).await;
+    connect(c, &cfg).await?;
+    Ok(json!({"id": cfg.id}))
 }
 
 /// Longest connector result put into the composer (#53), in characters.

@@ -269,11 +269,30 @@ static CATALOG: &[CatalogEntry] = &[
         setup_hint: GOOGLE_HINT,
         keywords: "google gmail drive kalender workspace",
     },
+    CatalogEntry {
+        id: "collabhub",
+        name: "KI-CollabHub",
+        categories: &["Zusammenarbeit"],
+        provider: "mcp-http",
+        description: "Gemeinsamer Arbeitsplatz für Menschen und Agenten: Texte, Tabellen, Folien, Apps und Lerneinheiten anlegen, lesen und bearbeiten. Die Ansichten erscheinen im Chat; alles, was etwas ändert, fragt vorher.",
+        reads: &["Texte, Tabellen, Folien, Apps, Datenbanken und Lerneinheiten"],
+        writes: &[],
+        auth: "oauth",
+        runs: "MCP-Server im Netz",
+        fields: &[CatalogField { key: "url", label: "Adresse", hint: COLLABHUB_URL, secret: false, required: false }],
+        read_scopes: &[],
+        write_scopes: &[],
+        setup_hint: "Leer lassen für https://collabhub.pansophia.de. Du brauchst dort ein Konto; im Browser meldest du dich an und erlaubst AIS.ChatCraft den Zugriff. Was AIS.ChatCraft dort anlegt, steht unter deinem Namen.",
+        keywords: "collabhub kollaboration dokumente folien tabellen lerneinheit apps mcp pansophia",
+    },
 ];
+
+/// The KI-CollabHub everyone can use; other instances by their address.
+pub const COLLABHUB_URL: &str = "https://collabhub.pansophia.de";
 
 /// The categories in the order the catalog shows them.
 pub fn catalog_categories() -> &'static [&'static str] {
-    &["Mail", "Kalender", "Dateien"]
+    &["Mail", "Kalender", "Dateien", "Zusammenarbeit"]
 }
 
 fn fold(s: &str) -> String {
@@ -304,7 +323,10 @@ pub(crate) async fn catalog_cmd(_c: Ctx, p: Value) -> Result<Value> {
     let query = opt_str(&p, "query").unwrap_or_default();
     let category = opt_str(&p, "category").unwrap_or_default();
     if !category.trim().is_empty() && !catalog_categories().iter().any(|c| fold(c) == fold(category.trim())) {
-        return Err(Error::invalid(format!("Unbekannte Kategorie „{}“ (Mail, Kalender oder Dateien)", category.chars().take(40).collect::<String>())));
+        return Err(Error::invalid(format!(
+            "Unbekannte Kategorie „{}“ (Mail, Kalender, Dateien oder Zusammenarbeit)",
+            category.chars().take(40).collect::<String>()
+        )));
     }
     Ok(json!({"categories": catalog_categories(), "entries": catalog(&query, &category)}))
 }
@@ -315,12 +337,12 @@ pub(crate) type Opener = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 pub(crate) struct Runtime {
     /// Opens the sign-in page; `None` in engines in memory (tests inject their own).
-    opener: Mutex<Option<Opener>>,
+    pub(crate) opener: Mutex<Option<Opener>>,
     /// Test hook: every provider address goes to this local origin instead.
     origin: Mutex<Option<String>>,
-    timeout: Mutex<Duration>,
+    pub(crate) timeout: Mutex<Duration>,
     /// One token refresh at a time, so two calls do not use up a refresh token twice.
-    refresh: tokio::sync::Mutex<()>,
+    pub(crate) refresh: tokio::sync::Mutex<()>,
 }
 
 impl Runtime {
@@ -576,6 +598,9 @@ fn field(p: &Value, key: &str) -> String {
 /// (`id` of a connected app).
 pub(crate) async fn connect(c: Ctx, p: Value) -> Result<Value> {
     if let Some(id) = opt_str(&p, "id").filter(|i| !i.is_empty()) {
+        if !is_account(&id) {
+            return crate::tools::sign_in_again(&c, &id).await;
+        }
         return sign_in_again(&c, &id).await;
     }
     let entry_id = req_str(&p, "entry")?;
@@ -593,6 +618,13 @@ pub(crate) async fn connect(c: Ctx, p: Value) -> Result<Value> {
     }
     if e.provider == "mcp" {
         return connect_mcp(c, e, &p).await;
+    }
+    if e.provider == "mcp-http" {
+        // A remote MCP server with its own sign-in (#231): an ordinary connector.
+        let typed = Some(field(&p, "url")).filter(|u| !u.is_empty()).unwrap_or_else(|| COLLABHUB_URL.to_string());
+        let url = crate::mcp_auth::mcp_url(&typed)?;
+        let name = Some(field(&p, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| e.name.to_string());
+        return crate::tools::add(c, json!({"name": name, "url": url, "sign_in": true})).await;
     }
     let write = p.get("write").and_then(Value::as_bool).unwrap_or(false) && !e.writes.is_empty();
     let name = Some(field(&p, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| e.name.to_string());
