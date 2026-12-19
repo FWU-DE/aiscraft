@@ -641,7 +641,7 @@ fn onboarding_assistant_sets_up_the_chosen_services() {
     click_until(&mut h, "Überspringen", "second service", |h| h.query_by_label("Dienst 2 von 3").is_some());
     assert!(h.query_by_label("Ollama (lokal)").is_some());
     click_until(&mut h, "Hinzufügen", "CollabHub", |h| h.query_by_label("Dienst 3 von 3").is_some());
-    // CollabHub: a connector at <address>/mcp, the address suggested; here a closed local port.
+    // CollabHub: sign in at an address, the address suggested; here a closed local port.
     let address = || By::new().label("Adresse deiner CollabHub-Instanz").role(Role::TextInput);
     assert_eq!(h.get(address()).accesskit_node().value().as_deref(), Some("https://collabhub.pansophia.de"));
     h.get(address()).focus();
@@ -649,14 +649,12 @@ fn onboarding_assistant_sets_up_the_chosen_services() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.get(address()).type_text("http://127.0.0.1:9/");
     h.run_steps(3);
-    click_until(&mut h, "Hinzufügen", "summary", |h| h.query_by_label("Alles bereit").is_some());
-    assert!(
-        engine
-            .wait_for(std::time::Duration::from_secs(5), |s| s.connectors.iter().any(|c| c.name == "CollabHub" && c.target.contains("http://127.0.0.1:9/mcp"))),
-        "CollabHub connector at /mcp: {:?}",
-        engine.state().connectors.iter().map(|c| c.target.clone()).collect::<Vec<_>>()
-    );
-    step_until(&mut h, "CollabHub in the summary", |h| h.query_by_label("CollabHub (Konnektor)").is_some());
+    // The sign-in in the browser (#231); tests have no browser, so nothing is kept.
+    click_until(&mut h, "Im Browser anmelden", "summary", |h| h.query_by_label("Alles bereit").is_some());
+    h.run_steps(20);
+    assert!(!engine.state().connectors.iter().any(|c| c.name == "CollabHub"), "a sign-in that did not happen leaves no connector");
+    // Set up as the sign-in would have: then it counts as set up.
+    engine.call("connector.add", serde_json::json!({"name": "CollabHub", "url": "http://127.0.0.1:9/mcp"})).unwrap();
     assert!(
         engine.wait_for(std::time::Duration::from_secs(5), |s| s.backends.iter().any(|b| b.config.base_url == "http://127.0.0.1:11434/v1")),
         "Ollama was added"
