@@ -297,6 +297,36 @@ fn a_choice_card_is_answered_with_a_click() {
     assert_eq!(engine.state().messages.iter().filter(|m| m.role == aiscraft_core::Role::User).count(), 2, "one click, one message");
 }
 
+/// #225 (Nod 0.10.17): a card with `multiple` ticks options; „Auswahl senden“ sends the ticked ones as
+/// one message, one per line, and the card is answered with all of them.
+#[test]
+fn several_options_are_ticked_and_sent() {
+    fn cards(req: &str) -> Vec<Value> {
+        if req.matches("\"role\":\"user\"").count() <= 1 {
+            let text = "Wähle alle, die passen:\n\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Fächer?\",\"multiple\":true,\"options\":[{\"label\":\"Mathe\"},{\"label\":\"Deutsch\"},{\"label\":\"Kunst\"}]}\n```";
+            vec![json!({"choices":[{"delta":{"content": text}}]})]
+        } else {
+            vec![json!({"choices":[{"delta":{"content":"Notiert."}}]})]
+        }
+    }
+    let engine = engine_with(cards);
+    engine.call("chat.send", json!({"text": "Welche Fächer planen wir?"})).unwrap();
+    let mut h = harness(&engine);
+    step_until(&mut h, "the card shows", |h| h.query_by_label("Welche Fächer?").is_some() && h.query_by_label("Auswahl senden").is_some());
+    assert!(shows(&h, "Wähle alle, die passen, dann"), "it says how it works");
+    assert!(h.get_by_label("Auswahl senden").accesskit_node().is_disabled(), "nothing ticked, nothing to send");
+    click_until(&mut h, "Kunst", "Kunst ticked", |h| h.query_by_label("Auswahl senden (1)").is_some());
+    let users = |e: &Engine| e.state().messages.iter().filter(|m| m.role == aiscraft_core::Role::User).count();
+    assert_eq!(users(&engine), 1, "ticking sends nothing");
+    click_until(&mut h, "Mathe", "Mathe ticked", |h| h.query_by_label("Auswahl senden (2)").is_some());
+    let e = engine.clone();
+    click_until(&mut h, "Auswahl senden (2)", "both are sent", move |_| {
+        e.state().messages.iter().any(|m| m.role == aiscraft_core::Role::User && m.content == "Mathe\nKunst")
+    });
+    step_until(&mut h, "the card is answered", |h| shows(h, "Beantwortet: „Mathe“, „Kunst“") && shows(h, "Notiert."));
+    assert!(h.get_by_label("Deutsch").accesskit_node().is_disabled(), "answered, read-only");
+}
+
 /// Whether some node shows `text` as its name or its text.
 fn shows(h: &egui_kittest::Harness<'static, AisCraftApp>, text: &str) -> bool {
     h.query_all(egui_kittest::kittest::By::new()).any(|n| {

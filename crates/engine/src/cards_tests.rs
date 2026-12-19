@@ -40,7 +40,7 @@ fn picking_an_option_sends_it_as_the_owners_message() {
     let mid = card_answer(&engine);
     let states = choice_states(&engine.state().messages, &mid);
     assert_eq!(states.len(), 1);
-    assert!(states[0].open && states[0].answered.is_none());
+    assert!(states[0].open && states[0].answered.is_empty());
 
     // Hostile and wrong params are refused without sending anything.
     for bad in [
@@ -51,6 +51,10 @@ fn picking_an_option_sends_it_as_the_owners_message() {
         json!({"message_id": mid, "option": 0, "card": 3}),
         json!({"message_id": "gibt-es-nicht", "option": 0}),
         json!({"message_id": mid, "option": "1"}),
+        // A single choice takes one option only (#225).
+        json!({"message_id": mid, "options": [0, 1]}),
+        json!({"message_id": mid, "options": []}),
+        json!({"message_id": mid, "options": "0"}),
     ] {
         assert!(engine.call("chat.pick", bad.clone()).is_err(), "{bad}");
     }
@@ -63,7 +67,7 @@ fn picking_an_option_sends_it_as_the_owners_message() {
     assert_eq!(user.content, "Erweitert", "the label is the owner's message, nothing of the card");
     assert!(last_chat_request(&seen, "Erweitert").contains("Gut") || msgs.last().unwrap().content == "Gut, dann so.");
     let states = choice_states(&msgs, &mid);
-    assert_eq!(states[0].answered, Some(1));
+    assert_eq!(states[0].answered, vec![1]);
     assert!(!states[0].open, "answered cards stay visible, read-only");
     let again = engine.call("chat.pick", json!({"message_id": mid, "option": 0})).unwrap_err();
     assert!(again.to_string().contains("schon beantwortet"), "{again}");
@@ -78,7 +82,7 @@ fn a_card_is_answered_only_by_an_exact_owner_message() {
     let mid = card_answer(&engine);
     engine.call("chat.send", json!({"text": "Lieber etwas ganz anderes"})).unwrap();
     let states = choice_states(&engine.state().messages, &mid);
-    assert_eq!(states[0].answered, None, "an own answer does not pick an option");
+    assert!(states[0].answered.is_empty(), "an own answer does not pick an option");
     assert!(!states[0].open, "the chat went on: no pick any more");
     assert!(engine.call("chat.pick", json!({"message_id": mid, "option": 0})).is_err());
 
@@ -87,7 +91,7 @@ fn a_card_is_answered_only_by_an_exact_owner_message() {
     engine.call("chat.send", json!({"text": "Ein Arbeitsblatt zur Bruchrechnung"})).unwrap();
     let mid = card_answer(&engine);
     engine.call("chat.send", json!({"text": " Grundlegend "})).unwrap();
-    assert_eq!(choice_states(&engine.state().messages, &mid)[0].answered, Some(0));
+    assert_eq!(choice_states(&engine.state().messages, &mid)[0].answered, vec![0]);
 }
 
 #[test]
@@ -99,4 +103,37 @@ fn exports_show_cards_as_markdown() {
     assert!(!md.contains("```aiscraft-card"), "{md}");
     let js = engine.call("chat.export", json!({"format": "json"})).unwrap()["text"].as_str().unwrap().to_string();
     assert!(js.contains("aiscraft-card"), "the JSON export keeps what the model wrote");
+}
+
+const MULTI: &str =
+    "{\"type\":\"choice\",\"title\":\"Welche Fächer?\",\"multiple\":true,\"options\":[{\"label\":\"Mathe\"},{\"label\":\"Deutsch\"},{\"label\":\"Kunst\"}]}";
+
+fn asks_many(req: &str) -> Vec<Value> {
+    if req.matches("\"role\":\"user\"").count() <= 1 {
+        let text = format!("Wähle alle, die passen:\n\n```aiscraft-card\n{MULTI}\n```");
+        vec![json!({"choices":[{"delta":{"content": text}}]})]
+    } else {
+        vec![json!({"choices":[{"delta":{"content":"Notiert."}}]})]
+    }
+}
+
+/// #225 (Nod 0.10.17): on a card with `multiple` the owner picks several options; they go out as
+/// one message, one per line in the card's order, and answer the card.
+#[test]
+fn several_options_are_sent_together() {
+    let (engine, _) = engine_with(asks_many);
+    engine.call("chat.send", json!({"text": "Für welche Fächer planen wir?"})).unwrap();
+    let mid = card_answer(&engine);
+    assert!(choice_states(&engine.state().messages, &mid)[0].card.multiple);
+    for bad in [json!({"message_id": mid, "options": []}), json!({"message_id": mid, "options": [0, 5]}), json!({"message_id": mid, "options": [0, -1]})] {
+        assert!(engine.call("chat.pick", bad.clone()).is_err(), "{bad}");
+    }
+    let r = engine.call("chat.pick", json!({"message_id": mid, "options": [2, 0]})).unwrap();
+    assert_eq!(r["picked"], "Mathe\nKunst");
+    let msgs = engine.state().messages.clone();
+    assert_eq!(msgs.iter().rev().find(|m| m.role == aiscraft_core::Role::User).unwrap().content, "Mathe\nKunst");
+    let states = choice_states(&msgs, &mid);
+    assert_eq!(states[0].answered, vec![0, 2]);
+    assert!(!states[0].open);
+    assert!(engine.call("chat.pick", json!({"message_id": mid, "option": 1})).unwrap_err().to_string().contains("schon beantwortet"));
 }

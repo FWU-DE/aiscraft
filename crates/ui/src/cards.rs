@@ -1,6 +1,7 @@
 //! Answer cards (#150): lists, comparisons, schedules and choices from ```` ```aiscraft-card ````
 //! blocks ([`aiscraft_core::cards`]). A choice that is still open offers its options as buttons;
-//! a click is the owner's pick (the caller runs `chat.pick`). Answered choices stay visible,
+//! a click is the owner's pick (the caller runs `chat.pick`); on a card with `multiple` the
+//! owner ticks several and sends them with „Auswahl senden“ (#225). Answered choices stay visible,
 //! read-only. Only http(s) and mailto links are links; any other address is plain text.
 //!
 //! Every width comes from the space the card gets, so a card never sticks out of the chat.
@@ -12,18 +13,21 @@ use egui::{CornerRadius, FontId, Frame, Margin, RichText, Stroke, TextFormat, Ui
 use crate::theme::Tokens;
 
 /// How a choice card stands, for the chat (documents show every card read-only).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChoiceView {
-    /// The option a later owner message picked.
-    pub answered: Option<usize>,
+    /// The options a later owner message picked (several on a card with `multiple`, #225).
+    pub answered: Vec<usize>,
+    /// Where an open card with `multiple` keeps the ticked options between frames.
+    pub key: Option<egui::Id>,
     /// Whether options can still be picked.
     pub open: bool,
     /// In the chat (with a line on how the choice stands), not in a document.
     pub chat: bool,
 }
 
-/// Draw one card. Returns the option the owner clicked, for an open choice.
-pub fn show(ui: &mut Ui, t: &Tokens, card: &Card, choice: ChoiceView) -> Option<usize> {
+/// Draw one card. Returns the options the owner picked, for an open choice: one click on a
+/// single choice, the ticked ones and „Auswahl senden“ on a card with `multiple` (#225).
+pub fn show(ui: &mut Ui, t: &Tokens, card: &Card, choice: ChoiceView) -> Option<Vec<usize>> {
     let mut picked = None;
     Frame::new()
         .fill(t.surface)
@@ -177,10 +181,13 @@ fn option_text(ui: &Ui, t: &Tokens, label: &str, detail: &str, color: egui::Colo
     job
 }
 
-fn options(ui: &mut Ui, t: &Tokens, c: &ChoiceCard, choice: ChoiceView) -> Option<usize> {
+fn options(ui: &mut Ui, t: &Tokens, c: &ChoiceCard, choice: ChoiceView) -> Option<Vec<usize>> {
+    let ticking = c.multiple && choice.open;
+    let key = choice.key.unwrap_or_else(|| ui.scope_id().with("choice"));
+    let mut ticked: Vec<usize> = if ticking { ui.data(|d| d.get_temp::<Vec<usize>>(key)).unwrap_or_default() } else { Vec::new() };
     let mut picked = None;
     for (k, o) in c.options.iter().enumerate() {
-        let mine = choice.answered == Some(k);
+        let mine = choice.answered.contains(&k) || ticked.contains(&k);
         let color = if choice.open || mine { t.text } else { t.muted };
         let text = option_text(ui, t, &o.label, &o.detail, color);
         let mut b = egui::Button::new(text).min_size(egui::vec2(ui.available_width(), 34.0)).corner_radius(CornerRadius::same(8)).wrap();
@@ -191,16 +198,39 @@ fn options(ui: &mut Ui, t: &Tokens, c: &ChoiceCard, choice: ChoiceView) -> Optio
         } else {
             b.fill(t.surface).stroke(Stroke::new(1.0, t.border))
         };
-        let r = ui.add_enabled(choice.open, b);
-        let r = if choice.open { r.on_hover_text("Als deine Antwort senden") } else { r };
+        let r = ui.add_enabled(choice.open, b.selected(ticking && mine));
+        let r = match (choice.open, ticking) {
+            (true, true) => r.on_hover_text(if mine { "Abwählen" } else { "Auswählen" }),
+            (true, false) => r.on_hover_text("Als deine Antwort senden"),
+            _ => r,
+        };
         if r.clicked() {
-            picked = Some(k);
+            if ticking {
+                match ticked.iter().position(|x| *x == k) {
+                    Some(i) => {
+                        ticked.remove(i);
+                    }
+                    None => ticked.push(k),
+                }
+            } else {
+                picked = Some(vec![k]);
+            }
         }
     }
-    let note = match (choice.answered, choice.open) {
-        (Some(k), _) => format!("Beantwortet: „{}“", c.options.get(k).map(|o| o.label.trim()).unwrap_or("")),
-        (None, true) => "Antippen sendet die Option als deine Antwort. Du kannst auch selbst etwas schreiben.".to_string(),
-        (None, false) => "Nicht über eine Option beantwortet.".to_string(),
+    if ticking {
+        let n = ticked.len();
+        let label = if n == 0 { "Auswahl senden".to_string() } else { format!("Auswahl senden ({n})") };
+        if ui.add_enabled(n > 0, egui::Button::new(label)).clicked() {
+            picked = Some(std::mem::take(&mut ticked));
+        }
+        ui.data_mut(|d| d.insert_temp(key, ticked));
+    }
+    let answered: Vec<String> = choice.answered.iter().filter_map(|k| c.options.get(*k)).map(|o| format!("„{}“", o.label.trim())).collect();
+    let note = match (answered.is_empty(), choice.open) {
+        (false, _) => format!("Beantwortet: {}", answered.join(", ")),
+        (true, true) if c.multiple => "Wähle alle, die passen, dann „Auswahl senden“. Du kannst auch selbst etwas schreiben.".to_string(),
+        (true, true) => "Antippen sendet die Option als deine Antwort. Du kannst auch selbst etwas schreiben.".to_string(),
+        (true, false) => "Nicht über eine Option beantwortet.".to_string(),
     };
     if choice.chat {
         ui.add(egui::Label::new(RichText::new(note).small().color(t.muted)).wrap());
@@ -228,12 +258,13 @@ impl crate::app::AisCraftApp {
             });
             let msgs: Vec<aiscraft_core::Message> = std::iter::once(m.clone()).chain(later).collect();
             if let Some(s) = aiscraft_engine::cards::choice_states(&msgs, &m.id).get(index) {
-                view.answered = s.answered;
+                view.answered = s.answered.clone();
+                view.key = Some(egui::Id::unique(("choice", &m.id, index)));
                 view.open = s.open && !generating;
             }
         }
-        if let Some(option) = show(ui, &t, card, view) {
-            self.run("chat.pick", serde_json::json!({"message_id": m.id, "option": option, "card": index}));
+        if let Some(options) = show(ui, &t, card, view) {
+            self.run("chat.pick", serde_json::json!({"message_id": m.id, "options": options, "card": index}));
         }
     }
 }
