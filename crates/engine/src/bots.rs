@@ -16,7 +16,13 @@
 //! first, then the bot's chat protects them again). The bot answers in its chat, the owner stays
 //! where they are.
 //!
-//! Deleting a bot keeps its chat (the person's work) as a normal chat.
+//! Removing a bot (Nod v0.11.1, `bot.delete`) stops what runs in its chat and the tasks started
+//! there, deletes the schedules that answer into it and keeps its chat and files (the person's
+//! work) as a normal chat; [`removal_text`] says so before the owner confirms.
+//!
+//! A scheduled run that ends with a question (Nod v0.10.16) leaves it on the bot
+//! ([`Bot::question`]): the sidebar says „wartet auf dich“ and the notice shows the question, until
+//! the next answer starts in the bot's chat.
 
 use aiscraft_core::{Conversation, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -57,6 +63,10 @@ pub struct Bot {
     /// chat; gone once the chat has a message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ideas: Vec<String>,
+    /// The question a scheduled run ended with, waiting for the owner; gone once the next answer
+    /// starts in the bot's chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 pub(crate) static COMMANDS: &[CommandSpec] = &[
@@ -98,12 +108,21 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "bot.delete",
-        label: "Bot löschen",
+        label: "Bot entfernen",
         group: "Bots",
         shortcut: None,
-        params: "id: string. Der Chat des Bots bleibt als normaler Chat",
+        params: "id: string. Stoppt, was in seinem Chat läuft (auch Aufgaben von dort), löscht seine Zeitpläne; sein Chat und seine Dateien bleiben als normaler Chat",
         palette: false,
         run: |c, p| Box::pin(async move { delete(&c, &p) }),
+    },
+    CommandSpec {
+        id: "bot.removal",
+        label: "Was beim Entfernen passiert",
+        group: "Bots",
+        shortcut: None,
+        params: "id: string. Antwort: {text, schedules: [Titel], running: Anzahl}",
+        palette: false,
+        run: |c, p| Box::pin(async move { removal(&c, &p) }),
     },
     CommandSpec {
         id: "bot.send_to",
@@ -202,7 +221,18 @@ fn create(c: &Ctx, p: &Value) -> Result<Value> {
     let (backend_id, model_id) = model_for(c, p, None)?;
     let now = now_ms();
     let conversation = new_chat(c, &name, &backend_id, &model_id)?;
-    let bot = Bot { id: new_id(), name, color, backend_id, model_id, instructions, conversation_id: conversation.clone(), created_at: now, ideas: Vec::new() };
+    let bot = Bot {
+        id: new_id(),
+        name,
+        color,
+        backend_id,
+        model_id,
+        instructions,
+        conversation_id: conversation.clone(),
+        created_at: now,
+        ideas: Vec::new(),
+        question: None,
+    };
     let id = bot.id.clone();
     let mut all = c.state().bots.clone();
     all.push(bot);
@@ -308,7 +338,7 @@ fn update(c: &Ctx, p: &Value) -> Result<Value> {
 /// What a bot is doing: working (an answer runs in its chat), waiting for the owner (an
 /// approval or a question in its chat) or ready.
 pub fn status(s: &crate::State, bot: &Bot) -> &'static str {
-    if s.approvals.iter().any(|a| a.conversation_id == bot.conversation_id) {
+    if bot.question.is_some() || s.approvals.iter().any(|a| a.conversation_id == bot.conversation_id) {
         "wartet"
     } else if s.is_generating(&bot.conversation_id) {
         "arbeitet"
@@ -335,6 +365,7 @@ fn list(c: &Ctx) -> Value {
                 "conversation": b.conversation_id,
                 "status": status(&s, b),
                 "ideas": b.ideas,
+                "question": b.question,
             })
         })
         .collect();
@@ -351,16 +382,109 @@ async fn open(c: Ctx, p: Value) -> Result<Value> {
     crate::commands::chat_open(c, json!({"id": conv})).await
 }
 
+/// What removing `bot` does, before the owner confirms: what runs in its chat, the tasks started
+/// there and its schedules.
+pub struct Removal {
+    pub schedules: Vec<String>,
+    pub running: usize,
+}
+
+fn removal_of(s: &crate::State, bot: &Bot) -> Removal {
+    let conv = bot.conversation_id.as_str();
+    let schedules = s.schedules.iter().filter(|x| x.conversation_id.as_deref() == Some(conv)).map(|x| x.title.clone()).collect();
+    let answering = usize::from(s.is_generating(conv));
+    let tasks = s.tasks.iter().filter(|t| t.finished_at.is_none() && t.origin.as_deref() == Some(conv)).count();
+    Removal { schedules, running: answering + tasks }
+}
+
+/// The confirmation's words: what stops, what goes, what stays.
+pub fn removal_text(s: &crate::State, bot: &Bot) -> String {
+    let r = removal_of(s, bot);
+    let mut out = format!("Bot „{}“ entfernen?\n", bot.name);
+    out.push_str(&match r.running {
+        0 => "• Gerade läuft nichts in seinem Chat.\n".to_string(),
+        1 => "• Was gerade in seinem Chat läuft, wird gestoppt (1 Lauf).\n".to_string(),
+        n => format!("• Was gerade in seinem Chat läuft, wird gestoppt ({n} Läufe).\n"),
+    });
+    out.push_str(&match r.schedules.as_slice() {
+        [] => "• Er hat keine Zeitpläne.\n".to_string(),
+        [one] => format!("• Sein Zeitplan „{one}“ wird gelöscht.\n"),
+        many => format!("• Seine {} Zeitpläne werden gelöscht: {}.\n", many.len(), many.iter().map(|t| format!("„{t}“")).collect::<Vec<_>>().join(", ")),
+    });
+    out.push_str("• Sein Chat und seine Dateien bleiben als normaler Chat erhalten.");
+    out
+}
+
+fn removal(c: &Ctx, p: &Value) -> Result<Value> {
+    let bot = find(c, &req_str(p, "id")?)?;
+    let s = c.state();
+    let r = removal_of(&s, &bot);
+    Ok(json!({"text": removal_text(&s, &bot), "schedules": r.schedules, "running": r.running}))
+}
+
 fn delete(c: &Ctx, p: &Value) -> Result<Value> {
-    let id = req_str(p, "id")?;
-    let mut all = c.state().bots.clone();
-    let before = all.len();
-    all.retain(|b| b.id != id);
-    if all.len() == before {
-        return Err(Error::not_found("Bot nicht gefunden"));
+    let bot = find(c, &req_str(p, "id")?)?;
+    let conv = bot.conversation_id.clone();
+    // Stop first: its answer and the tasks started from its chat.
+    let tasks: Vec<String> =
+        c.state().tasks.iter().filter(|t| t.finished_at.is_none() && t.origin.as_deref() == Some(conv.as_str())).map(|t| t.id.clone()).collect();
+    let mut stopped = usize::from(crate::chat::stop(c, &conv));
+    for t in &tasks {
+        stopped += usize::from(crate::chat::stop(c, t));
     }
+    let schedules = crate::schedules::remove_for(c, &conv)?;
+    let mut all = c.state().bots.clone();
+    all.retain(|b| b.id != bot.id);
     save(c, all)?;
-    Ok(json!({}))
+    Ok(json!({"stopped": stopped, "schedules": schedules}))
+}
+
+/// The question an answer ends with: an open choice card's question, else its last line outside
+/// code when that asks. At most 200 characters.
+pub(crate) fn question_in(text: &str) -> Option<String> {
+    let short = |q: &str| -> String { q.trim().chars().take(200).collect() };
+    if let Some(card) = aiscraft_core::cards::choices(text).into_iter().next_back().filter(|c| !c.title.trim().is_empty()) {
+        return Some(short(&card.title));
+    }
+    let mut code = false;
+    let mut last = None;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if !code && !line.trim().is_empty() {
+            last = Some(line);
+        }
+    }
+    let line = last?.trim().trim_end_matches(['*', '_']).trim_end();
+    line.ends_with('?').then(|| short(line.trim_start_matches(['*', '_', '#', ' '])))
+}
+
+/// After a scheduled run in a bot's chat: the question it ended with stays on the bot.
+pub(crate) fn after_run(c: &Ctx, conv: &str, answer: &str) -> Option<String> {
+    let question = question_in(answer)?;
+    let mut all = c.state().bots.clone();
+    let bot = all.iter_mut().find(|b| b.conversation_id == conv)?;
+    bot.question = Some(question.clone());
+    if let Err(e) = save(c, all) {
+        log::warn!("Bot-Rückfrage speichern: {e}");
+    }
+    Some(question)
+}
+
+/// An answer starts in a chat: a bot's open question there is answered (or the chat moved on).
+pub(crate) fn answer_started(c: &Ctx, conv: &str) {
+    if !c.state().bots.iter().any(|b| b.conversation_id == conv && b.question.is_some()) {
+        return;
+    }
+    let mut all = c.state().bots.clone();
+    for b in all.iter_mut().filter(|b| b.conversation_id == conv) {
+        b.question = None;
+    }
+    if let Err(e) = save(c, all) {
+        log::warn!("Bot-Rückfrage löschen: {e}");
+    }
 }
 
 async fn send_to(c: Ctx, p: Value) -> Result<Value> {

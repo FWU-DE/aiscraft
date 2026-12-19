@@ -636,7 +636,11 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
         s.last_result = Some(text.chars().take(4000).collect());
         s.issue = None;
         update_one(c, &s)?;
-        let summary: String = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(140).collect();
+        // A bot's question stays visible (Nod v0.10.16): the notice shows it, not the first line.
+        let summary: String = match crate::bots::after_run(c, &conv_id, &text) {
+            Some(q) => format!("Rückfrage: {q}"),
+            None => text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(140).collect(),
+        };
         crate::inbox::notify(
             c,
             NoticeLevel::Info,
@@ -879,6 +883,18 @@ pub(crate) async fn delete(c: Ctx, p: Value) -> Result<Value> {
     }
     save(&c, &all)?;
     Ok(json!({}))
+}
+
+/// A removed bot's schedules (#226): the ones answering into its chat; their titles.
+pub(crate) fn remove_for(c: &Ctx, conv: &str) -> Result<Vec<String>> {
+    let mut all = load(c);
+    let gone: Vec<String> = all.iter().filter(|x| x.conversation_id.as_deref() == Some(conv)).map(|x| x.title.clone()).collect();
+    if gone.is_empty() {
+        return Ok(gone);
+    }
+    all.retain(|x| x.conversation_id.as_deref() != Some(conv));
+    save(c, &all)?;
+    Ok(gone)
 }
 
 pub(crate) async fn run_now(c: Ctx, p: Value) -> Result<Value> {

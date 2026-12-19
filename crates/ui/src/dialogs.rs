@@ -793,7 +793,8 @@ impl AisCraftApp {
                 ui.add_space(8.0);
                 let mut keep = true;
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Löschen").color(t.on_accent)).fill(t.danger)).clicked() {
+                    let label = if command == "bot.delete" { "Entfernen" } else { "Löschen" };
+                    if ui.add(egui::Button::new(RichText::new(label).color(t.on_accent)).fill(t.danger)).clicked() {
                         self.run(command, params.clone());
                         keep = false;
                     }

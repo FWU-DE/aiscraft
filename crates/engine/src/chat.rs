@@ -1128,6 +1128,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
     let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(conv_id.clone(), cancel_tx);
     c.update(|s| s.generating.push(conv_id.clone()));
+    crate::bots::answer_started(&c, &conv_id);
 
     let mut answer = new_answer(&conv_id, &model_name);
     put_message(&c, &conv_id, &answer);
@@ -1504,6 +1505,7 @@ async fn image_answer(c: Ctx, conv_id: String, prompt: String) -> Result<Value> 
     let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
     c.0.cancels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(conv_id.clone(), cancel_tx);
     c.update(|s| s.generating.push(conv_id.clone()));
+    crate::bots::answer_started(&c, &conv_id);
     let mut answer = new_answer(&conv_id, &c.state().model_name(&conv.backend_id, &conv.model_id));
     put_message(&c, &conv_id, &answer);
     sync_variants(&c, &conv_id);

@@ -146,3 +146,99 @@ fn a_new_bot_suggests_where_to_start_with_memory_on() {
     let bot = engine.state().bots.iter().find(|b| b.id == id).cloned().unwrap();
     assert_eq!(bot.ideas.len(), 2, "shown in the empty chat");
 }
+
+/// Nod v0.10.16: a scheduled run in a bot's chat that ends with a question leaves it on the bot
+/// („wartet“, the notice shows the question) until the next answer starts in its chat.
+#[test]
+fn a_question_from_a_scheduled_run_stays_until_answered() {
+    let (engine, _seen) = engine_with_recording("Entwurf steht.\n\nSoll ich ihn an die Klassenpflegschaft schicken?");
+    let out = engine.call("bot.create", json!({"name": "Elternbriefe"})).unwrap();
+    let (id, conv) = (out["id"].as_str().unwrap().to_string(), out["conversation"].as_str().unwrap().to_string());
+    engine.call("bot.open", json!({"id": id})).unwrap();
+    let sid =
+        engine.call("schedule.create", json!({"title": "Wochenbrief", "prompt": "Entwurf", "cron": "0 7 * * 1"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("chat.new", json!({})).unwrap();
+
+    engine.call("schedule.run", json!({"id": sid})).unwrap();
+    let bot = engine.state().bots.iter().find(|b| b.id == id).cloned().unwrap();
+    assert_eq!(bot.question.as_deref(), Some("Soll ich ihn an die Klassenpflegschaft schicken?"));
+    assert_eq!(crate::bots::status(&engine.state(), &bot), "wartet", "the sidebar says it waits for the owner");
+    assert_eq!(engine.call("bot.list", json!({})).unwrap()[0]["question"], "Soll ich ihn an die Klassenpflegschaft schicken?");
+    let notice = engine.state().inbox.iter().find(|n| n.text.starts_with("Rückfrage")).cloned().expect("a notice with the question");
+    assert_eq!(notice.title, "Wochenbrief");
+    assert_eq!(notice.text, "Rückfrage: Soll ich ihn an die Klassenpflegschaft schicken?", "the notice shows the question");
+
+    // The owner answers in the bot's chat: the question is gone (an ordinary answer sets none).
+    engine.call("bot.open", json!({"id": id})).unwrap();
+    engine.call("chat.send", json!({"text": "Ja, bitte."})).unwrap();
+    wait("the bot answers", || !engine.state().is_generating(&conv));
+    let bot = engine.state().bots.iter().find(|b| b.id == id).cloned().unwrap();
+    assert_eq!(bot.question, None);
+    assert_eq!(crate::bots::status(&engine.state(), &bot), "bereit");
+
+    // What counts as a question: the last line outside code, or an open choice card.
+    assert_eq!(crate::bots::question_in("Fertig."), None);
+    assert_eq!(crate::bots::question_in("Passt das?\n\nFertig."), None, "only the last line asks");
+    assert_eq!(crate::bots::question_in("**Passt das so?**\n```\nwas?\n```"), Some("Passt das so?".into()), "code does not count");
+    let card = "Wie weiter?\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Form?\",\"options\":[{\"label\":\"Brief\"},{\"label\":\"Mail\"}]}\n```";
+    assert_eq!(crate::bots::question_in(card), Some("Welche Form?".into()));
+}
+
+/// Nod v0.11.1: removing a bot says first what happens, then stops what runs in its chat and the
+/// tasks started there, deletes its schedules and keeps its chat; other schedules stay.
+#[test]
+fn removing_a_bot_stops_runs_deletes_schedules_and_keeps_the_chat() {
+    let (engine, _seen) = engine_with_recording("Gern.");
+    let out = engine.call("bot.create", json!({"name": "Klassenfahrt"})).unwrap();
+    let (id, conv) = (out["id"].as_str().unwrap().to_string(), out["conversation"].as_str().unwrap().to_string());
+    engine.call("bot.open", json!({"id": id})).unwrap();
+    for title in ["Packliste", "Elternabend"] {
+        engine.call("schedule.create", json!({"title": title, "prompt": "Erinnern", "cron": "0 7 * * 1"})).unwrap();
+    }
+    engine.call("chat.new", json!({})).unwrap();
+    let other =
+        engine.call("schedule.create", json!({"title": "Wetter", "prompt": "Wetter morgen", "cron": "0 6 * * *"})).unwrap()["id"].as_str().unwrap().to_string();
+
+    // Nothing runs yet.
+    let preview = engine.call("bot.removal", json!({"id": id})).unwrap();
+    assert_eq!(preview["schedules"], json!(["Packliste", "Elternabend"]));
+    assert_eq!(preview["running"], 0);
+    let text = preview["text"].as_str().unwrap();
+    assert!(text.starts_with("Bot „Klassenfahrt“ entfernen?"), "{text}");
+    assert!(text.contains("Seine 2 Zeitpläne werden gelöscht: „Packliste“, „Elternabend“."), "{text}");
+    assert!(text.contains("Chat und seine Dateien bleiben"), "{text}");
+    assert!(engine.call("bot.removal", json!({"id": "weg"})).is_err());
+
+    // An answer in its chat and a task started there are running.
+    let ctx = engine.ctx();
+    let task = "aufgabe-1".to_string();
+    let (answer_tx, answer_rx) = tokio::sync::watch::channel(false);
+    let (task_tx, task_rx) = tokio::sync::watch::channel(false);
+    ctx.0.cancels.lock().unwrap().insert(conv.clone(), answer_tx);
+    ctx.0.cancels.lock().unwrap().insert(task.clone(), task_tx);
+    ctx.update(|s| {
+        s.generating.push(conv.clone());
+        s.tasks.push(crate::tasks::TaskRecord {
+            id: task.clone(),
+            title: "Busse vergleichen".into(),
+            origin: Some(conv.clone()),
+            started_at: crate::now_ms(),
+            finished_at: None,
+            failed: false,
+            error: None,
+            result: None,
+        });
+    });
+    let preview = engine.call("bot.removal", json!({"id": id})).unwrap();
+    assert_eq!(preview["running"], 2);
+    assert!(preview["text"].as_str().unwrap().contains("wird gestoppt (2 Läufe)"));
+
+    let done = engine.call("bot.delete", json!({"id": id})).unwrap();
+    assert_eq!(done["stopped"], 2);
+    assert!(*answer_rx.borrow() && *task_rx.borrow(), "its answer and its task are stopped");
+    assert_eq!(done["schedules"], json!(["Packliste", "Elternabend"]));
+    let s = engine.state();
+    assert!(s.bots.iter().all(|b| b.id != id));
+    assert_eq!(s.schedules.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [other.as_str()], "other schedules stay");
+    assert!(s.conversation(&conv).is_some(), "its chat stays");
+}

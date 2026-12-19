@@ -12,7 +12,7 @@ use aiscraft_engine::{Engine, Options};
 use aiscraft_ui::AisCraftApp;
 use aiscraft_ui::theme::OmarchyTheme;
 use common::{click_until, step_until};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 fn harness(engine: &Engine) -> egui_kittest::Harness<'static, AisCraftApp> {
@@ -286,4 +286,20 @@ fn a_bot_takes_an_answer_from_another_chat() {
     click_until(&mut h, "Gesendet an Klassenfahrt", "the bot's chat opens", |_| engine.state().current.as_deref() == Some(c.as_str()));
     step_until(&mut h, "the bot's chip and both messages", |h| h.query_by_label("Bot: Klassenfahrt").is_some() && engine.state().messages.len() == 2);
     assert_eq!(engine.state().messages[1].content, "Gern.");
+
+    // #226 (Nod v0.11.1): „Entfernen“ at the bottom of its settings says what happens first;
+    // its schedule goes, its chat stays.
+    engine.call("schedule.create", json!({"title": "Packliste", "prompt": "Erinnern", "cron": "0 7 * * 1"})).unwrap();
+    let (reply, _r) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: format!("bot:{}", bot.id), reply }).unwrap();
+    step_until(&mut h, "the bot's settings", |h| h.query_by_label("Entfernen").is_some());
+    click_until(&mut h, "Entfernen", "what removing does", |h| h.query_by_label_contains("Sein Zeitplan „Packliste“ wird gelöscht").is_some());
+    let node = h.get_by_label_contains("entfernen?");
+    let a = node.accesskit_node();
+    let text = a.label().or_else(|| a.value()).unwrap_or_default().to_string();
+    assert!(text.contains("Bot „Klassenfahrt“ entfernen?") && text.contains("Chat und seine Dateien bleiben"), "{text}");
+    assert!(engine.state().bots.len() == 1, "nothing happens before the confirmation");
+    click_until(&mut h, "Entfernen", "the bot is removed", |_| engine.state().bots.is_empty());
+    assert!(engine.state().schedules.is_empty(), "its schedule is deleted");
+    assert!(engine.state().conversation(&conv).is_some(), "its chat stays");
 }
