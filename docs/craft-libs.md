@@ -7,11 +7,15 @@ AIS.ChatCraft uses the shared libraries of the storytold Craft apps
 ## Pin
 
 All craft-libs entries in the root `Cargo.toml` use the same source:
-`git = "https://github.com/storytold/craft-libs", rev = "249a41bd9306a1b34330ac94e596a1a8b881378a"`
-(main, 2026-11-23). The README and CHANGELOG describe a `v0.1.0` tag, but the repository has no
+`git = "https://github.com/storytold/craft-libs", rev = "abdeca16ab26f3d17a7736323fd94af64bc7fb59"`
+(main, 2026-12-19; before: `249a41bd…` from 2026-11-23). The README and CHANGELOG describe a `v0.1.0` tag, but the repository has no
 tags or releases yet (`gh api repos/storytold/craft-libs/tags` is empty), so we pin a full commit
 as `docs/versioning.md` allows. Switch to `tag = "vX.Y.Z"` once one exists. Update all entries
 together, never mix two revs (duplicate crate instances), run the tests, commit `Cargo.lock`.
+The egui and winit revs in `[patch.crates-io]` follow the ones craft-libs itself uses at the new
+rev (its root `Cargo.toml`). Crafti checks for a newer craft-libs every Monday and Thursday and
+moves the pin in one PR (owner's request, 2026-12-19). If `Cargo.lock` has a newer version of a
+crate craft-libs pins exactly (e.g. `toml = "=1.1.8"`), go back with `cargo update -p … --precise`.
 
 craft-libs `main` is on egui 0.37 (the README still says 0.36), the same as ours.
 
@@ -38,7 +42,7 @@ Fork = needs the storytold egui fork (`[patch.crates-io]`, see below).
 | craft-update | Release check and self-update | — | `check_for_update` reads FWU-DE/aiscraft's GitHub releases (published, stable only; drafts and pre-releases skipped), links and assets checked; its egui `StartupPrompt` is a modal with ArtCraft branding, so the hint is our own (`ui/src/update.rs`); `self_update::prepare_update` downloads, checks and swaps after the person's yes (#125) | no (without feature `egui`) | **adopted, check and self-update** (see below) |
 | craft-i18n | Translation catalogs, plurals, locale | German strings in code | UI is German only | no | no |
 | craft-font-catalog | Installed fonts on every platform, lookup by name | `fc-match` subprocess in `ui/theme.rs` (Linux only) | works, but the first lookup scans every font: 860 ms for 968 faces here vs 13 ms per `fc-match` | no | later (with a background scan) |
-| craft-text | Hyphenation (Liang patterns, German through hypher), bidi, line breaking | — | the German hyphenation points as syllables for the readability of an answer (`readability.rs`, #48); only the `hyphen` + `german` features | no | **adopted** (#48) |
+| craft-proof (was craft-text) | Spelling, grammar checks and hyphenation per language | — | the German hyphenation points as syllables for the readability of an answer (`readability.rs`, #48). Since 2026-12-19 the patterns are embedded at build time from a craft-i18n folder: we keep only `assets/craft-i18n/language-data/de/hyphenation.pat` (MIT, from storytold/craft-i18n) and `.cargo/config.toml` sets `CRAFT_I18N_DIR` to it and `CRAFT_PROOF_EMBED = "de"` | no | **adopted** (#48) |
 | craft-ui | egui widgets, icons, tabs, docking, theme, `fonts::UiFonts` (suite font stack with system fallback) | `ui/widgets.rs`, `ui/theme.rs` | `UiFonts` could replace our DejaVu fallbacks; widgets would touch sidebar/conversation | builds on stock egui 0.37 too; fork recommended | later (`UiFonts` first) |
 | craft-menu, craft-keymap, craft-window | Menu bar, shortcuts, window frame | palette shortcuts in `commands.rs`, eframe frame | would restructure shortcuts and chrome | yes | later |
 | craft-markdown + craft-docx | Markdown to a craft-wordmodel `Document`; DOCX written from it | — | exact: `import(md)` → `write(doc)` | no | **adopted** (#38: document export as Word, `document_file_create`) |
@@ -60,8 +64,8 @@ Fork = needs the storytold egui fork (`[patch.crates-io]`, see below).
 
 ## egui fork
 
-craft-libs builds against `storytold/egui` (rev `6d518fc7…`) and `storytold/winit` (rev
-`a517b384…`) through `[patch.crates-io]`; a git dependency's patches do not reach us, so a
+craft-libs builds against `storytold/egui` (rev `600b52a4…`) and `storytold/winit` (rev
+`60d49bec…`) through `[patch.crates-io]`; a git dependency's patches do not reach us, so a
 consumer adds the same block. Checked on 2026-11-23: with the block, the workspace builds without
 warnings, all tests (kittest included) pass, and the `--demo` snapshot is byte-identical to stock
 egui (the chat + settings snapshot differs only in the demo server's port). The switch is its own

@@ -160,20 +160,19 @@ pub fn syllables(word: &str) -> usize {
         prev = v;
     }
     // The patterns are unrestricted („Punk-t“): count only the pieces that hold a vowel.
-    let pieces = match craft_text::hyphen::Lang::for_language("de") {
-        Some(lang) if word.chars().count() <= 64 => {
-            let (points, _) = craft_text::hyphen::word_breaks_in(word, lang);
-            let mut start = 0;
-            let mut n = 0;
-            for end in points.into_iter().chain(std::iter::once(word.len())) {
-                if word.get(start..end).is_some_and(|p| p.to_lowercase().chars().any(is_vowel)) {
-                    n += 1;
-                }
-                start = end;
+    let pieces = if word.chars().count() <= 64 {
+        let (points, _) = craft_proof::hyphen::word_breaks_in(word, craft_proof::ProofLang::De);
+        let mut start = 0;
+        let mut n = 0;
+        for end in points.into_iter().chain(std::iter::once(word.len())) {
+            if word.get(start..end).is_some_and(|p| p.to_lowercase().chars().any(is_vowel)) {
+                n += 1;
             }
-            n
+            start = end;
         }
-        _ => 0,
+        n
+    } else {
+        0
     };
     pieces.max(groups).max(1)
 }

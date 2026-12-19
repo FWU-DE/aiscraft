@@ -60,6 +60,8 @@ mod style;
 mod tasks;
 pub mod templates;
 mod temporary;
+#[cfg(test)]
+mod test_zip;
 mod tool_images;
 pub mod tools;
 mod trust;

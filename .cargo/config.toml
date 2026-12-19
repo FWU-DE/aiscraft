@@ -8,3 +8,8 @@ xtask = "run --quiet --package xtask --"
 # ONNX Runtime at build time or linking a system copy found through pkg-config.
 ORT_LIB_LOCATION = "load-dynamic-at-run-time"
 LIBONNXRUNTIME_NO_PKG_CONFIG = "1"
+# German hyphenation (readability syllables, crates/engine/src/readability.rs): craft-proof embeds
+# its patterns from a craft-i18n folder at build time. We keep only the one file we need
+# (assets/craft-i18n/language-data/de/hyphenation.pat, MIT, from storytold/craft-i18n).
+CRAFT_I18N_DIR = { value = "assets/craft-i18n", relative = true }
+CRAFT_PROOF_EMBED = "de"

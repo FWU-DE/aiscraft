@@ -751,11 +751,7 @@ fn h5p_with_tools() {
 }
 
 fn package(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut w = craft_zip::Writer::new();
-    for (n, d) in entries {
-        w.add(n, d, craft_zip::Compression::Deflated).unwrap();
-    }
-    w.finish().unwrap()
+    crate::test_zip::zip(entries)
 }
 
 /// Opening `.h5p` files: a quiz of known types becomes editable and keeps its pictures and
