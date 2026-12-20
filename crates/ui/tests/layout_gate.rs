@@ -373,7 +373,7 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
         );
         call(&engine, "chat.new", json!({}));
         call(&engine, "chat.send", json!({"text": "Zeig mir die Termine der Woche"}));
-        settle(&mut h, &at("Chat mit Ansicht"), |h| label(h, "Ansicht öffnen"));
+        settle(&mut h, &at("Chat mit Ansicht"), |h| label(h, "Neben dem Chat öffnen"));
         check(&mut h, &at("Chat mit Ansicht"));
         call(&engine, "chat.open", json!({"id": chat}));
         settle(&mut h, &at("Chat"), |h| label(h, "Kopieren"));

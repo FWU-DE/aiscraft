@@ -721,8 +721,9 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     let covered = trust
         .as_ref()
         .is_some_and(|t| t.covered && (t.rule.is_some() || (settings.auto_allow_covered && (!is_app || current.as_deref() == Some(t.source.as_str())))));
-    // The owner trusts the whole connector (Einstellungen › Konnektoren › „ohne Rückfrage“).
-    let trusted = !is_app && settings.trusted_connectors.contains(&ready.conn.id);
+    // The owner trusts the whole connector (Einstellungen › Konnektoren › „ohne Rückfrage“): the
+    // model's calls, never those of a view (its page could loop calls nobody asked for).
+    let trusted = !is_app && !ev.from_view && settings.trusted_connectors.contains(&ready.conn.id);
     let auto = (covered || trusted) && !ready.tool.destructive && ready.secrets.is_empty();
     // The same action ended uncertain before: the person checks first, nothing reruns on its own.
     let hash = args_hash(&call.arguments);

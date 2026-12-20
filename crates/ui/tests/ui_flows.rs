@@ -315,7 +315,10 @@ fn readability_line_under_an_answer() {
     engine.call("chat.send", serde_json::json!({"text": "Leicht bitte"})).unwrap();
     let mut h = harness(&engine);
     h.run_steps(6);
+    // Behind „⋯“ (Mehr zu dieser Antwort), so the row stays one line.
+    click_until(&mut h, "Mehr zu dieser Antwort", "the menu opens", |h| h.query_by_label("Lesbarkeit").is_some());
     click_until(&mut h, "Lesbarkeit", "the line shows", |h| h.query_by_label_contains("11 Wörter · Flesch").is_some());
+    click_until(&mut h, "Mehr zu dieser Antwort", "the menu opens", |h| h.query_by_label("Lesbarkeit").is_some());
     click_until(&mut h, "Lesbarkeit", "the line hides", |h| h.query_by_label_contains("11 Wörter · Flesch").is_none());
 }
 

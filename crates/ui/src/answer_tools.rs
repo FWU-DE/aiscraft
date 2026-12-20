@@ -1,4 +1,5 @@
-//! Under an answer: „Speichern als …“ (Word, PDF, Excel, Markdown; #46; Kalenderdatei, #51), „Lesbarkeit“ (#48)
+//! Under an answer: „Speichern als …“ (Word, PDF, Excel, Markdown; #46; Kalenderdatei, #51), „⋯“ with
+//! „Als Whiteboard“, „Links prüfen“ and „Lesbarkeit“ (#48)
 //! and „Mit Kennzeichnung kopieren“ (#57). Each item dispatches a command.
 
 use aiscraft_core::Message;
@@ -49,13 +50,33 @@ impl AisCraftApp {
                 }
             }
         });
-        let shown = self.state.readability.contains_key(&m.id);
-        if pill(ui, t, if shown { Pill::Soft } else { Pill::Ghost }, None, "Lesbarkeit", 13.0, None)
-            .on_hover_text("Wortzahl, Lesbarkeit (Flesch, LIX), etwa welche Klassenstufe, lange Sätze. Wird auf diesem Rechner berechnet.")
-            .clicked()
-        {
-            self.run("message.readability", json!({"message_id": m.id, "show": !shown}));
-        }
+    }
+
+    /// „⋯“ at the end of the row: „Als Whiteboard“, „Links prüfen“ (with links) and „Lesbarkeit“.
+    pub(crate) fn more_answer_actions(&mut self, ui: &mut Ui, t: &Tokens, m: &Message) {
+        let r = crate::kit::icon_button(ui, t, crate::icons::Icon::More, "Mehr zu dieser Antwort", t.muted, 17.0, 32.0);
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(220.0);
+            if ui.button("Als Whiteboard").on_hover_text("Gliederung der Antwort als Mindmap öffnen").clicked() {
+                ui.close();
+                self.run("artifact.create", json!({"kind": "board", "from_message": m.id}));
+            }
+            if aiscraft_engine::has_links(&m.content)
+                && ui.button("Links prüfen").on_hover_text("Fragt jede Adresse in der Antwort einmal an; tote Links werden durchgestrichen").clicked()
+            {
+                ui.close();
+                self.run("message.check_links", json!({"message_id": m.id}));
+            }
+            let shown = self.state.readability.contains_key(&m.id);
+            if ui
+                .selectable_label(shown, "Lesbarkeit")
+                .on_hover_text("Wortzahl, Lesbarkeit (Flesch, LIX), etwa welche Klassenstufe, lange Sätze. Wird auf diesem Rechner berechnet.")
+                .clicked()
+            {
+                ui.close();
+                self.run("message.readability", json!({"message_id": m.id, "show": !shown}));
+            }
+        });
     }
 
     /// The readability line under an answer, when it was asked for.

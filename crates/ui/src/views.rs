@@ -43,10 +43,22 @@ impl AisCraftApp {
         let Some(view) = m.tool_result.as_ref().and_then(|r| r.view.as_ref()) else { return };
         let t = self.tokens.clone();
         let source = self.state.connectors.iter().find(|k| k.id == view.connector).map(|k| k.name.clone()).unwrap_or_else(|| "Konnektor".into());
+        // What the view shows: the result's own title (a document, a board) where it names one,
+        // else the connector's.
+        let named = view_title(view.structured.as_ref());
+        let title = named.as_ref().map(|x| format!("„{x}“")).unwrap_or_else(|| source.clone());
+        let open_here = self.state.panel_views.iter().find(|d| d.message == m.id).map(|d| d.id);
         card(&t).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Ansicht öffnen").clicked() {
+                    if let Some(open) = open_here {
+                        if ui.button("Schließen").on_hover_text("Die Ansicht neben dem Chat schließen").clicked() {
+                            self.run("view.close", json!({"id": open}));
+                        }
+                    } else if crate::widgets::accent_button(ui, &t, "Neben dem Chat öffnen")
+                        .on_hover_text("Öffnet abgeschottet in der Seitenleiste, ohne Netz außer den Adressen, die der Konnektor nennt. Aktionen daraus fragen wie sonst auch.")
+                        .clicked()
+                    {
                         // The look's colours go along, so the view fits in.
                         let (theme, styles) = look(&t);
                         // The side panel: embedded where the system webview can live in this
@@ -55,18 +67,56 @@ impl AisCraftApp {
                         self.run("view.open", json!({"message": m.id, "place": place, "theme": theme, "styles": styles}));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(format!("Ansicht von {source}")).strong()).truncate());
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&title).strong()).truncate());
+                            let state = if open_here.is_some() { "Neben dem Chat offen" } else { "Interaktive Ansicht" };
+                            let state = if named.is_some() { format!("{source} · {state}") } else { state.to_string() };
+                            ui.add(egui::Label::new(small_muted(&t, state)).truncate());
+                        });
                     });
                 });
             });
             if let Some(reason) = &view.cancelled {
                 ui.label(small_muted(&t, format!("Der Aufruf lief nicht ({reason}); die Ansicht zeigt das.")));
             }
-            ui.label(small_muted(
-                &t,
-                "Öffnet abgeschottet in der Seitenleiste, ohne Netz außer den Adressen, die der Konnektor nennt. Aktionen daraus fragen wie sonst auch.",
-            ));
         });
+    }
+
+    /// A view that came with the answer being written opens next to the chat by itself, once, if
+    /// no view is there yet. Views of answers that were already there (an older chat opened, the
+    /// app started) are only marked as seen.
+    pub(crate) fn auto_open_view(&mut self) {
+        let Some(conv) = self.state.current.clone() else { return };
+        let live = self.state.is_generating(&conv);
+        let fresh: Vec<(String, bool)> = self
+            .state
+            .messages
+            .iter()
+            .filter(|m| m.conversation_id == conv && !self.views_seen.contains(&m.id))
+            .filter_map(|m| {
+                let v = m.tool_result.as_ref()?.view.as_ref().filter(|v| v.cancelled.is_none())?;
+                Some((m.id.clone(), self.view_may_open_itself(v)))
+            })
+            .collect();
+        self.views_seen.extend(fresh.iter().map(|(id, _)| id.clone()));
+        // Opening takes a moment (the view is loaded and checked): all are marked first, so
+        // the next frame does not open another one meanwhile. The newest wins.
+        if let Some((id, _)) = fresh.last().filter(|(_, ok)| *ok && live && self.state.panel_views.is_empty()) {
+            let (theme, styles) = look(&self.tokens);
+            let place = view_place();
+            self.run("view.open", json!({"message": id, "place": place, "theme": theme, "styles": styles}));
+        }
+    }
+
+    /// Whether a view may open without a click: its connector is trusted („Ohne Rückfrage
+    /// erlauben“), or its tool changes something, so the call went through the trust check or
+    /// the person's yes. A read-only call runs unasked; a page it smuggled in (prompt injection)
+    /// waits for the button.
+    fn view_may_open_itself(&self, v: &aiscraft_core::ToolView) -> bool {
+        if self.state.settings.trusted_connectors.contains(&v.connector) {
+            return true;
+        }
+        self.state.connectors.iter().find(|k| k.id == v.connector).and_then(|k| k.tools.iter().find(|x| x.name == v.tool)).is_some_and(|x| !x.read_only)
     }
 
     /// The side panel of a docked view: its name and buttons on top; below, the place the
@@ -168,19 +218,54 @@ impl AisCraftApp {
         }
     }
 
-    /// What an open view put into the chat (`ui/message`, `ui/update-model-context`).
+    /// What an open view put into the chat (`ui/message`, `ui/update-model-context`). A message
+    /// shows in full; the context (what the view tells the model, sent again on every change) as
+    /// one quiet line that opens to the text.
     pub(crate) fn view_entry(&mut self, ui: &mut Ui, m: &Message) {
         let Some(r) = m.tool_result.as_ref() else { return };
         let t = self.tokens.clone();
-        let what = if r.from_view.as_deref() == Some("context") { "Kontext" } else { "Nachricht" };
         let mut text: String = m.content.chars().take(MAX_SHOWN).collect();
         if m.content.chars().count() > MAX_SHOWN {
             text.push('…');
         }
+        if r.from_view.as_deref() == Some("context") {
+            egui::CollapsingHeader::new(small_muted(&t, format!("Die Ansicht {} hat dem Modell gesagt, was sie zeigt", r.name)))
+                .id_salt(("view-context", &m.id))
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(small_muted(&t, text)).wrap());
+                    ui.label(small_muted(&t, "Kommt von der Ansicht, nicht von dir. Das Modell sieht es als fremden Inhalt; es erlaubt keine Aktion."));
+                });
+            return;
+        }
         card(&t).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(format!("{what} der Ansicht {}", r.name)).strong()).truncate());
+            ui.add(egui::Label::new(RichText::new(format!("Nachricht der Ansicht {}", r.name)).strong()).truncate());
             ui.add(egui::Label::new(text).wrap());
             ui.label(small_muted(&t, "Kommt von der Ansicht, nicht von dir. Das Modell sieht es als fremden Inhalt; es erlaubt keine Aktion."));
         });
+    }
+}
+
+/// The title a tool's structured result names for what its view shows: `title` at the top or
+/// one level down (`{"collabhub": {"title": …}}`), cut to one short line. None without one.
+pub(crate) fn view_title(structured: Option<&Value>) -> Option<String> {
+    let s = structured?;
+    let found = s.get("title").and_then(Value::as_str).or_else(|| s.as_object()?.values().find_map(|v| v.get("title").and_then(Value::as_str)))?;
+    let one: String = found.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+    (!one.is_empty()).then_some(one)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::view_title;
+    use serde_json::json;
+
+    #[test]
+    fn a_view_card_names_what_the_result_says_it_shows() {
+        assert_eq!(view_title(Some(&json!({"id": "d1", "title": "Witze\n  für  7b"}))).as_deref(), Some("Witze für 7b"));
+        assert_eq!(view_title(Some(&json!({"collabhub": {"title": "Elternbrief"}}))).as_deref(), Some("Elternbrief"));
+        assert_eq!(view_title(Some(&json!({"termine": 3}))), None);
+        assert_eq!(view_title(Some(&json!({"title": "   "}))), None);
+        assert_eq!(view_title(Some(&json!({"title": 5}))), None);
+        assert_eq!(view_title(None), None);
     }
 }

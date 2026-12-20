@@ -3,6 +3,26 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.11.0 (2026-12-20)
+
+- **Apps neben dem Chat:** Liefert ein Konnektor eine Ansicht (etwa ein KI-CollabHub-Dokument
+  oder ein Whiteboard), öffnet sie sich als Seitenleiste rechts neben dem Chat. Du arbeitest
+  darin direkt mit, und der Chat weiß, welches Dokument offen ist: „Schreib das ins Dokument“
+  landet dort. Ändert das Werkzeug etwas, öffnet sich die Ansicht von selbst.
+- **Übersichtlichere Konnektoren:** Deine Konnektoren und „Konnektor hinzufügen“ stehen jetzt
+  oben, die Freigaben darunter. Neu: „Ohne Rückfrage erlauben“ für einen Konnektor, dem du
+  vertraust. Löschendes und Aufrufe aus einer Ansicht fragen trotzdem.
+- **Claude-Abo:** Laufende Werkzeugaufrufe sind sichtbar, und Claude kennt die Ergebnisse
+  früherer Aufrufe im Chat. Claude und MCP-Konnektoren (npx, uvx) werden auch gefunden, wenn
+  du AIS.ChatCraft aus dem Dock startest.
+- **Ruhigere Antworten:** Unter einer Antwort stehen nur noch die häufigsten Aktionen;
+  „Als Whiteboard“, „Links prüfen“ und „Lesbarkeit“ findest du unter „⋯“. „Neu erzeugen“ steht
+  direkt neben „Kopieren“, und nach einem Werkzeugaufruf steht der Absender nur einmal da.
+- **Dienste:** Ein nicht angemeldeter Dienst sagt das. Ist der ausgewählte Dienst nicht
+  angemeldet, wählt AIS.ChatCraft einen angemeldeten.
+- **Mac-Update:** Ist ein Update nicht signiert, warnt AIS.ChatCraft und lässt dich trotzdem
+  installieren.
+
 ## 0.10.0 (2026-12-19)
 
 - **KI-CollabHub verbinden:** In den Konnektoren gibt es die neue Kategorie „Zusammenarbeit“
