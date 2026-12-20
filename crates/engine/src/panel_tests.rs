@@ -90,3 +90,30 @@ fn the_tabs_stay_within_their_limit() {
     assert_eq!(s.panel.active, ids.last().map(|id| art(id)), "the newest is in front");
     assert!(!s.panel.tabs.contains(&art(&ids[0])), "the oldest went first");
 }
+
+#[test]
+fn the_panel_opens_empty_and_closes_again() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    assert!(!engine.state().panel.empty_open);
+    assert_eq!(engine.call("panel.toggle", json!({})).unwrap()["open"], true);
+    assert!(engine.state().panel.empty_open, "open with nothing in it");
+    assert_eq!(engine.call("panel.toggle", json!({})).unwrap()["open"], false);
+    assert!(!engine.state().panel.empty_open);
+
+    // Closing the empty panel with its X.
+    engine.call("panel.toggle", json!({})).unwrap();
+    assert_eq!(engine.call("panel.close", json!({})).unwrap()["closed"], true);
+    assert!(!engine.state().panel.empty_open);
+    assert_eq!(engine.call("panel.close", json!({})).unwrap()["closed"], false, "nothing left to close");
+
+    // A content opened from the empty panel takes its place; closing it closes the panel.
+    engine.call("panel.toggle", json!({})).unwrap();
+    let a = doc(&engine, "Elternbrief");
+    let s = engine.state();
+    assert!(!s.panel.empty_open && s.panel.tabs == vec![art(&a)]);
+    drop(s);
+    assert_eq!(engine.call("panel.toggle", json!({})).unwrap()["open"], true, "with a tab it stays open");
+    engine.call("panel.close", json!({})).unwrap();
+    let s = engine.state();
+    assert!(s.panel.tabs.is_empty() && !s.panel.empty_open, "the last tab closes the panel, as before");
+}
