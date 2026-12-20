@@ -886,22 +886,11 @@ impl AisCraftApp {
                 {
                     self.run("artifact.create", json!({"kind": "document", "from_message": m.id}));
                 }
-                if pill(ui, &t, Pill::Ghost, Some(Icon::Note), "Als Whiteboard", 13.0, None)
-                    .on_hover_text("Gliederung der Antwort als Mindmap öffnen")
-                    .clicked()
-                {
-                    self.run("artifact.create", json!({"kind": "board", "from_message": m.id}));
-                }
                 // „Senden an“ a bot (#199).
                 self.send_to_bot(ui, &t, m);
-                if aiscraft_engine::has_links(&m.content)
-                    && pill(ui, &t, Pill::Ghost, Some(Icon::Link), "Links prüfen", 13.0, None)
-                        .on_hover_text("Fragt jede Adresse in der Antwort einmal an; tote Links werden durchgestrichen")
-                        .clicked()
-                {
-                    self.run("message.check_links", json!({"message_id": m.id}));
-                }
                 self.answer_tools(ui, &t, m);
+                // The rarer ones behind „⋯“, so the row stays one line.
+                self.more_answer_actions(ui, &t, m);
             });
             self.readability_line(ui, &t, m);
         } else if !generating && !m.content.is_empty() {
