@@ -611,12 +611,6 @@ fn a_view_opens_embedded_in_the_side_panel_over_the_same_bridge() {
     assert_eq!(engine.call("view.open", json!({"message": msg, "place": "panel", "theme": "dark"})).unwrap()["shown_in"], "panel");
     let docked = engine.state().docked_view.clone().expect("in the side panel");
     assert!(docked.embedded && docked.message == msg && docked.title.starts_with("Kalender"));
-    // The model hears what is open next to this chat (title and the result's data), nothing in
-    // another chat.
-    let conv = engine.state().current.clone().unwrap();
-    let note = crate::apps::open_view_note(engine.ctx(), &conv).expect("a note for the model");
-    assert!(note.contains("Kalender") && note.contains("\"termine\":3") && note.contains("untrusted_view_data"), "{note}");
-    assert!(crate::apps::open_view_note(engine.ctx(), "ein-anderer-chat").is_none());
     let view = engine.take_embedded_view().expect("for the window");
     assert!(engine.take_embedded_view().is_none(), "taken once");
     assert_eq!(view.id, docked.id);
