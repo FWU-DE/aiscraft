@@ -582,6 +582,18 @@ pub(crate) async fn now(c: &Ctx, p: &Value) -> Result<Value> {
     }
     let s = saved(c);
     let target = offer(s.latest, s.skipped.as_deref()).ok_or_else(|| Error::not_found("Keine neue Version bekannt. Prüf zuerst nach Updates."))?;
+    // The warning was about one version: if a check found another meanwhile, that one gets its
+    // own signature check first.
+    if unsigned && st.update.unsigned_tag.as_deref() != Some(target.tag.as_str()) {
+        c.update(|st| {
+            st.update.unsigned_offer = false;
+            st.update.unsigned_tag = None;
+            st.update.error = None;
+        });
+        return Err(Error::refused(
+            "Inzwischen gibt es eine andere Version als die, vor der gewarnt wurde. Wähle zuerst „Jetzt aktualisieren“, damit sie geprüft wird.",
+        ));
+    }
     let known = lock(&c.0.update_job.release).clone().filter(|r| r.tag == target.tag);
     let release = match known {
         Some(r) => r,
@@ -599,9 +611,11 @@ pub(crate) async fn now(c: &Ctx, p: &Value) -> Result<Value> {
     let stop = Arc::new(Stop::default());
     *lock(&c.0.update_job.stop) = Some(stop.clone());
     let version = release.version_label();
+    let tag = release.tag.clone();
     c.update(|st| {
         st.update.error = None;
         st.update.unsigned_offer = false;
+        st.update.unsigned_tag = None;
         st.update.restart = false;
         st.update.progress = Some(UpdateProgress { version: version.clone(), phase: UpdatePhase::Download, done: 0, total: 0 });
     });
@@ -634,6 +648,7 @@ pub(crate) async fn now(c: &Ctx, p: &Value) -> Result<Value> {
                 ctx.update(|st| {
                     st.update.progress = None;
                     st.update.unsigned_offer = offer_unsigned;
+                    st.update.unsigned_tag = offer_unsigned.then(|| tag.clone());
                     st.update.error = (!cancelled).then(|| text.clone());
                     if cancelled {
                         st.update.message = Some(text.clone());

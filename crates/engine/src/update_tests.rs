@@ -413,11 +413,45 @@ fn an_unsigned_package_still_needs_its_checksum() {
     wait_for(e, "failed", |u| u.progress.is_none() && u.error.is_some());
     assert!(!e.state().update.unsigned_offer, "a wrong checksum is no signature question");
     // Even with the offer forced, the checksum stops it.
-    e.ctx().update(|st| st.update.unsigned_offer = true);
+    e.ctx().update(|st| {
+        st.update.unsigned_offer = true;
+        st.update.unsigned_tag = st.update.available.as_ref().map(|a| a.tag.clone());
+    });
     e.call("app.update_now", json!({"unsigned": true})).unwrap();
     wait_for(e, "failed again", |u| u.progress.is_none() && u.error.is_some());
     let error = e.state().update.error.clone().unwrap_or_default();
     assert!(error.contains("Prüfsumme") && error.contains("nichts installiert"), "{error}");
     assert!(downloads(&s.dir).is_empty(), "{:?}", downloads(&s.dir));
+    assert_eq!(e.ctx().0.update_job.restarts.load(Ordering::SeqCst), 0);
+}
+
+/// #271: „Trotzdem installieren“ belongs to the version the warning was about. If the hourly
+/// check found another release meanwhile, it is refused and that release must go through
+/// „Jetzt aktualisieren“ (and its signature check) first.
+#[test]
+fn trotzdem_installieren_only_installs_the_warned_version() {
+    let package = b"unsigniert 99".repeat(1000);
+    let s = setup(package, None, false);
+    let e = &s.engine;
+    crate::update::use_unsigned_test_package(e.ctx()).unwrap();
+    e.call("app.check_update", json!({})).unwrap();
+    assert_eq!(e.call("app.update_now", json!({})).unwrap()["started"], true);
+    wait_for(e, "refused for the signature", |u| u.progress.is_none() && u.error.is_some());
+    let warned = e.state().update.unsigned_tag.clone();
+    assert!(warned.is_some() && e.state().update.unsigned_offer, "{:?}", e.state().update);
+    let asked = s.mirror.total();
+
+    // Meanwhile a check remembered another, newer release.
+    let mut saved = e.ctx().store(|st| st.setting("update")).unwrap().unwrap_or_default();
+    saved["latest"]["tag"] = json!("v99.9.9");
+    saved["latest"]["version"] = json!("99.9.9");
+    e.ctx().store(|st| st.set_setting("update", &saved)).unwrap();
+
+    let refused = e.call("app.update_now", json!({"unsigned": true})).unwrap_err();
+    assert_eq!(refused.kind, aiscraft_core::ErrorKind::Refused, "{refused}");
+    assert!(refused.to_string().contains("Jetzt aktualisieren"), "{refused}");
+    let u = e.state().update.clone();
+    assert!(!u.unsigned_offer && u.unsigned_tag.is_none() && u.progress.is_none(), "{u:?}");
+    assert_eq!(s.mirror.total(), asked, "nothing more was downloaded");
     assert_eq!(e.ctx().0.update_job.restarts.load(Ordering::SeqCst), 0);
 }
