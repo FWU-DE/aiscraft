@@ -366,3 +366,58 @@ fn whats_new_opens_once_after_an_update_and_on_request() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An unsigned package (#58) on a copy without a publisher's signature: craft-update refuses it,
+/// the card warns and offers „Trotzdem installieren“; only then `unsigned: true` installs it,
+/// still against `SHA256SUMS.txt`. Without the warning the parameter is refused.
+#[test]
+fn an_unsigned_package_installs_only_after_the_warning() {
+    let package = b"unsigniert 99".repeat(1000);
+    let s = setup(package.clone(), None, false);
+    let e = &s.engine;
+    crate::update::use_unsigned_test_package(e.ctx()).unwrap();
+    e.call("app.check_update", json!({})).unwrap();
+    // No warning yet: the parameter alone installs nothing.
+    let refused = e.call("app.update_now", json!({"unsigned": true})).unwrap_err();
+    assert_eq!(refused.kind, aiscraft_core::ErrorKind::Refused, "{refused}");
+    assert_eq!(s.mirror.total(), 0);
+
+    assert_eq!(e.call("app.update_now", json!({})).unwrap()["started"], true);
+    wait_for(e, "refused for the signature", |u| u.progress.is_none() && u.error.is_some());
+    let status = e.call("app.update_status", json!({})).unwrap();
+    assert_eq!(status["unsigned_offer"], true, "{status}");
+    let warning = status["error"].as_str().unwrap_or_default().to_string();
+    assert!(warning.contains("nicht vom Herausgeber signiert") && warning.contains("trotzdem installieren"), "{warning}");
+    assert_eq!(e.ctx().0.update_job.restarts.load(Ordering::SeqCst), 0);
+
+    // „Trotzdem installieren“: checked against the checksums, ready for the restart.
+    assert_eq!(e.call("app.update_now", json!({"unsigned": true})).unwrap()["started"], true);
+    assert!(!e.state().update.unsigned_offer, "the offer is used up");
+    wait_for(e, "ready", |u| u.progress.as_ref().is_some_and(|p| p.phase == UpdatePhase::Ready));
+    assert!(e.state().update.error.is_none());
+    assert!(s.mirror.asked("SHA256SUMS.txt") >= 1);
+    e.call("app.update_restart", json!({})).unwrap();
+    assert_eq!(e.ctx().0.update_job.restarts.load(Ordering::SeqCst), 1);
+}
+
+/// „Trotzdem installieren“ keeps the checksum check: a manipulated package is deleted and nothing
+/// is installed.
+#[test]
+fn an_unsigned_package_still_needs_its_checksum() {
+    let s = setup(b"manipuliert".repeat(500), Some("cd".repeat(32)), false);
+    let e = &s.engine;
+    crate::update::use_unsigned_test_package(e.ctx()).unwrap();
+    e.call("app.check_update", json!({})).unwrap();
+    // The checksum already fails craft-update's own attempt: no signature offer for that.
+    e.call("app.update_now", json!({})).unwrap();
+    wait_for(e, "failed", |u| u.progress.is_none() && u.error.is_some());
+    assert!(!e.state().update.unsigned_offer, "a wrong checksum is no signature question");
+    // Even with the offer forced, the checksum stops it.
+    e.ctx().update(|st| st.update.unsigned_offer = true);
+    e.call("app.update_now", json!({"unsigned": true})).unwrap();
+    wait_for(e, "failed again", |u| u.progress.is_none() && u.error.is_some());
+    let error = e.state().update.error.clone().unwrap_or_default();
+    assert!(error.contains("Prüfsumme") && error.contains("nichts installiert"), "{error}");
+    assert!(downloads(&s.dir).is_empty(), "{:?}", downloads(&s.dir));
+    assert_eq!(e.ctx().0.update_job.restarts.load(Ordering::SeqCst), 0);
+}

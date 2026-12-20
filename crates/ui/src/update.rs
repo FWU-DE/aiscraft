@@ -91,7 +91,18 @@ impl AisCraftApp {
             }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if u.can_install {
+                if u.can_install && u.unsigned_offer {
+                    if ui
+                        .button("Trotzdem installieren")
+                        .on_hover_text("Installiert die neue Version ohne Signaturprüfung; die Prüfsumme aus dem Release wird geprüft")
+                        .clicked()
+                    {
+                        self.run("app.update_now", json!({"unsigned": true}));
+                    }
+                    if ui.button("Herunterladen").on_hover_text("Öffnet den Download im Browser").clicked() {
+                        self.run("app.update_open", json!({"what": "download"}));
+                    }
+                } else if u.can_install {
                     let label = if u.error.is_some() { "Erneut versuchen" } else { "Jetzt aktualisieren" };
                     if accent_button(ui, &t, label).on_hover_text("Lädt die neue Version im Hintergrund, prüft sie und startet neu").clicked() {
                         self.run("app.update_now", json!({}));
@@ -200,7 +211,11 @@ impl AisCraftApp {
                 ui.label(RichText::new(e).small().color(t.danger));
             }
             ui.horizontal_wrapped(|ui| {
-                if u.can_install {
+                if u.can_install && u.unsigned_offer {
+                    if ui.button(format!("Version {} trotzdem installieren", a.version)).clicked() {
+                        self.run("app.update_now", json!({"unsigned": true}));
+                    }
+                } else if u.can_install {
                     if accent_button(ui, &t, &format!("Auf Version {} aktualisieren", a.version)).clicked() {
                         self.run("app.update_now", json!({}));
                     }
