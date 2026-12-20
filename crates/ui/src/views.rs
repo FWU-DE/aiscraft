@@ -82,6 +82,30 @@ impl AisCraftApp {
         });
     }
 
+    /// A view that came with the answer being written opens next to the chat by itself, once, if
+    /// no view is there yet. Views of answers that were already there (an older chat opened, the
+    /// app started) are only marked as seen.
+    pub(crate) fn auto_open_view(&mut self) {
+        let Some(conv) = self.state.current.clone() else { return };
+        let live = self.state.is_generating(&conv);
+        let fresh: Vec<String> = self
+            .state
+            .messages
+            .iter()
+            .filter(|m| m.conversation_id == conv && m.tool_result.as_ref().is_some_and(|r| r.view.as_ref().is_some_and(|v| v.cancelled.is_none())))
+            .map(|m| m.id.clone())
+            .filter(|id| !self.views_seen.contains(id))
+            .collect();
+        self.views_seen.extend(fresh.iter().cloned());
+        // Opening takes a moment (the view is loaded and checked): all are marked first, so
+        // the next frame does not open another one meanwhile. The newest wins.
+        if let Some(id) = fresh.last().filter(|_| live && self.state.docked_view.is_none()) {
+            let (theme, styles) = look(&self.tokens);
+            let place = if cfg!(any(target_os = "macos", target_os = "windows")) { "panel" } else { "docked" };
+            self.run("view.open", json!({"message": id, "place": place, "theme": theme, "styles": styles}));
+        }
+    }
+
     /// The side panel of a docked view: its name and buttons on top; below, the place the
     /// view's webview or window covers (a note shows while it loads or when it is hidden).
     pub(crate) fn view_dock(&mut self, ui: &mut Ui, docked: &aiscraft_engine::DockedView) {

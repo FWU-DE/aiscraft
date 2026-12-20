@@ -140,6 +140,9 @@ pub struct AisCraftApp {
     /// last sent to the view's window.
     pub(crate) dock_rect: Option<egui::Rect>,
     pub(crate) dock_sent: Option<serde_json::Value>,
+    /// Views that came with an answer while it was written: each opens by itself once, when the
+    /// side panel is free (as in Claude); views of older answers wait for their button.
+    pub(crate) views_seen: std::collections::HashSet<String>,
     /// The side panel's views embedded as sandboxed webviews (macOS, Windows), one per tab;
     /// only the front tab's is shown.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -357,6 +360,7 @@ impl AisCraftApp {
             last_current: None,
             dock_rect: None,
             dock_sent: None,
+            views_seen: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             embedded: Vec::new(),
             artifact: None,
@@ -1079,6 +1083,7 @@ impl eframe::App for AisCraftApp {
         self.dialogs(&ctx);
         self.palette_ui(&ctx);
         layout.overlay = self.dialog.is_some() || self.manual.is_some() || self.palette.is_some() || self.state.citation.is_some();
+        self.auto_open_view();
         self.sync_view_panel(&ctx, frame, layout.overlay || self.state.settings_view.open);
         self.panel_layout = layout;
         self.artifact_windows(&ctx, frame);
