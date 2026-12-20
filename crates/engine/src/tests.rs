@@ -2311,6 +2311,12 @@ fn collab_without_server_stays_local() {
     assert!(engine.call("collab.join", json!({"code": "kein code"})).is_err());
     assert!(engine.call("collab.leave", json!({"id": id})).is_err(), "not shared");
     assert!(engine.call("collab.set_server", json!({"url": "ftp://x"})).is_err());
+    // A KI-CollabHub address is no relay: the answer points to the connector, nothing is saved.
+    for hub in ["https://collabhub.pansophia.de", "collabhub.example.org/", "https://hub.example.org/mcp"] {
+        let e = engine.call("collab.set_server", json!({"url": hub})).unwrap_err();
+        assert!(e.message.contains("Konnektoren › Zusammenarbeit › KI-CollabHub"), "{hub}: {}", e.message);
+    }
+    assert_eq!(engine.state().collab.server, "", "nothing saved");
     assert_eq!(engine.call("collab.status", json!({"id": id})).unwrap()["shared"], false);
     // Saving works exactly as without the plug-in.
     engine.call("artifact.save", json!({"id": id, "text": "# Lokal\n\nText"})).unwrap();
