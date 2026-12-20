@@ -689,6 +689,10 @@ impl AisCraftApp {
         }
         self.download_cards(ui, m);
         if m.content.is_empty() && !m.tool_calls.is_empty() {
+            // Still at work between tool calls (the Claude CLI's steps come one by one).
+            if generating {
+                crate::waiting::show(ui, &t, &self.state.settings.wait_animation, &m.id, false);
+            }
             return;
         }
         let images: Vec<(usize, aiscraft_core::Attachment)> = m.attachments.iter().filter(|a| a.mime.starts_with("image/")).cloned().enumerate().collect();

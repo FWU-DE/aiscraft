@@ -136,6 +136,9 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
                 used.insert(conv.to_string());
             }
             let evidence = crate::trust::evidence(&c.store(|st| st.messages(conv)).unwrap_or_default());
+            // The chip shows „…“ while the call runs or waits for a yes, so the answer visibly
+            // goes on between the CLI's steps.
+            show_running(c, conv, &call);
             let (text, is_error, outcome) = crate::tools::run(c, conv, &call, &evidence, true).await;
             // A page read is a source of the answer; the chat adds it when the round ends.
             if let Some(link) = crate::tools::fetched_link(&call, &text).filter(|_| !is_error)
@@ -150,6 +153,17 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
             let images = crate::tool_images::take(c, &call.id);
             let sees = c.state().conversation(conv).is_some_and(|x| crate::tool_images::sees(c, &x.backend_id, &x.model_id));
             let (pictures, notes) = crate::tool_images::bridge_blocks(images, sees);
+            // A connector's view (MCP Apps, #74) gets its card „Ansicht öffnen“, as with the other
+            // backends.
+            let view = crate::tools::take_view(c, &call.id).or_else(|| crate::apps::cancelled_view(c, &call.name, outcome));
+            if let Some(view) = view {
+                let mut tool_msg = crate::chat::new_answer(conv, "");
+                tool_msg.role = aiscraft_core::Role::Tool;
+                tool_msg.model = None;
+                tool_msg.tool_result =
+                    Some(aiscraft_core::ToolResultInfo { call_id: call.id.clone(), name: call.name.clone(), is_error, view: Some(view), from_view: None });
+                crate::chat::put_message(c, conv, &tool_msg);
+            }
             record(c, conv, ToolCall { outcome: Some(outcome.to_string()), ..call });
             // „Namen schützen“ (#163): the result goes to the Claude CLI and on to Anthropic, so
             // it passes the chat's protection like every other outgoing text.
@@ -168,13 +182,27 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
     })
 }
 
-/// Show the call as a chip on the answer being written.
-fn record(c: &Ctx, conv: &str, call: ToolCall) {
+/// A running call as a chip („…“) on the answer being written; shown only, [`record`] keeps it.
+fn show_running(c: &Ctx, conv: &str, call: &ToolCall) {
     c.update(|s| {
         if s.current.as_deref() == Some(conv)
             && let Some(m) = s.messages.iter_mut().rev().find(|m| m.role == aiscraft_core::Role::Assistant)
         {
             m.tool_calls.push(call.clone());
+        }
+    });
+}
+
+/// Show the call as a chip on the answer being written (replacing its running chip) and keep it.
+fn record(c: &Ctx, conv: &str, call: ToolCall) {
+    c.update(|s| {
+        if s.current.as_deref() == Some(conv)
+            && let Some(m) = s.messages.iter_mut().rev().find(|m| m.role == aiscraft_core::Role::Assistant)
+        {
+            match m.tool_calls.iter_mut().find(|x| x.id == call.id) {
+                Some(x) => *x = call.clone(),
+                None => m.tool_calls.push(call.clone()),
+            }
         }
     });
     if let Ok(mut msgs) = c.store(|st| st.messages(conv))
