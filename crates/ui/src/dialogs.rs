@@ -1175,6 +1175,10 @@ impl AisCraftApp {
                                 });
                                 ui.label(RichText::new(message).small().color(t.danger));
                             }
+                            // Never signed in: say so instead of a grey dot alone.
+                            _ if !b.has_secret && b.config.kind != BackendKind::ClaudeCli => {
+                                ui.label(small_muted(&t, if b.config.kind == BackendKind::AisChat { "Nicht angemeldet" } else { "Noch kein Schlüssel" }));
+                            }
                             _ => {}
                         }
                         if b.config.kind == BackendKind::Vertex && b.has_secret {
@@ -1187,15 +1191,18 @@ impl AisCraftApp {
                     });
                     ui.add_space(6.0);
                 }
-                if ui.button("+ Dienst hinzufügen").clicked() {
-                    self.dialog = Some(Dialog::add_backend());
-                }
-                if ui.button("Einrichtungsassistent starten …").clicked() {
-                    self.dialog = Some(self.onboarding());
-                }
-                if ui.button("Chats aus claude.ai oder ChatGPT übernehmen …").clicked() {
-                    self.dialog = Some(Dialog::ImportChats);
-                }
+                // One row (wrapping when narrow): the first is what most people want.
+                ui.horizontal_wrapped(|ui| {
+                    if accent_button(ui, &t, "+ Dienst hinzufügen").clicked() {
+                        self.dialog = Some(Dialog::add_backend());
+                    }
+                    if ui.button("Einrichtungsassistent starten …").clicked() {
+                        self.dialog = Some(self.onboarding());
+                    }
+                    if ui.button("Chats aus claude.ai oder ChatGPT übernehmen …").clicked() {
+                        self.dialog = Some(Dialog::ImportChats);
+                    }
+                });
                 ui.add_space(10.0);
                 self.speech_section(ui);
                 ui.add_space(10.0);
@@ -1205,30 +1212,22 @@ impl AisCraftApp {
                 self.collab_settings(ui);
             }
             SettingsTab::Connectors => {
-                ui.label(muted(&t, "Konnektoren sind MCP-Server. Ihre Werkzeuge können Modelle aufrufen, die das unterstützen (OpenAI-kompatibel, Claude über API). AIS.chat über die Anmeldung und das Claude-Abo nutzen keine eigenen Werkzeuge."));
-                ui.add_space(6.0);
-                let st = self.state.settings.clone();
-                let mut tools = st.tools;
-                if ui.checkbox(&mut tools, "Werkzeuge anbieten (Verlauf durchsuchen, Dokumente, Konnektoren)").changed() {
-                    self.run("settings.set", json!({"key": "tools", "value": tools}));
+                // What people come here for first: their connectors and how to add one. The
+                // permissions below apply to all of them.
+                ui.label(muted(&t, "Konnektoren sind MCP-Server und verbundene Apps. Ihre Werkzeuge rufen Modelle mit Werkzeugen auf: OpenAI-kompatible Dienste, Claude über API und das Claude-Abo. AIS.chat über die Anmeldung nutzt keine eigenen Werkzeuge."));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Deine Konnektoren").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if accent_button(ui, &t, "+ Konnektor hinzufügen").clicked() {
+                            self.dialog = Some(Dialog::AddConnector { name: String::new(), command: String::new(), env: String::new(), url: String::new(), headers: String::new(), http: false });
+                        }
+                    });
+                });
+                if self.state.connectors.is_empty() {
+                    ui.label(small_muted(&t, "Noch keine. Verbinde unten eine App mit einer Anmeldung oder füge einen MCP-Server hinzu."));
                 }
-                let mut trust = st.trust_check;
-                if ui.checkbox(&mut trust, "Vertrauensprüfung: vor jeder Frage prüfen, ob deine Worte die Aktion decken").changed() {
-                    self.run("settings.set", json!({"key": "trust_check", "value": trust}));
-                }
-                let mut auto = st.auto_allow_covered;
-                if ui.add_enabled(trust, egui::Checkbox::new(&mut auto, "Ohne Nachfrage ausführen, was deine Bitte deckt, auch über mehrere Schritte (nie bei löschenden Werkzeugen und Tresor-Einträgen)")).changed() {
-                    self.run("settings.set", json!({"key": "auto_allow_covered", "value": auto}));
-                }
-                ui.add_space(8.0);
-                self.trust_rules_section(ui);
-                ui.add_space(8.0);
-                self.local_files_section(ui);
-                ui.add_space(8.0);
-                self.apps_catalog_section(ui);
-                ui.add_space(8.0);
-                self.extensions_section(ui);
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 for k in self.state.connectors.clone() {
                     card(&t).show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1293,9 +1292,29 @@ impl AisCraftApp {
                     });
                     ui.add_space(6.0);
                 }
-                if ui.button("+ Konnektor hinzufügen").clicked() {
-                    self.dialog = Some(Dialog::AddConnector { name: String::new(), command: String::new(), env: String::new(), url: String::new(), headers: String::new(), http: false });
+                ui.add_space(8.0);
+                self.apps_catalog_section(ui);
+                ui.add_space(8.0);
+                self.extensions_section(ui);
+                ui.add_space(14.0);
+                ui.label(RichText::new("Freigaben für alle Konnektoren").strong());
+                let st = self.state.settings.clone();
+                let mut tools = st.tools;
+                if ui.checkbox(&mut tools, "Werkzeuge anbieten (Verlauf durchsuchen, Dokumente, Konnektoren)").changed() {
+                    self.run("settings.set", json!({"key": "tools", "value": tools}));
                 }
+                let mut trust = st.trust_check;
+                if ui.checkbox(&mut trust, "Vertrauensprüfung: vor jeder Frage prüfen, ob deine Worte die Aktion decken").changed() {
+                    self.run("settings.set", json!({"key": "trust_check", "value": trust}));
+                }
+                let mut auto = st.auto_allow_covered;
+                if ui.add_enabled(trust, egui::Checkbox::new(&mut auto, "Ohne Nachfrage ausführen, was deine Bitte deckt, auch über mehrere Schritte (nie bei löschenden Werkzeugen und Tresor-Einträgen)")).changed() {
+                    self.run("settings.set", json!({"key": "auto_allow_covered", "value": auto}));
+                }
+                ui.add_space(8.0);
+                self.trust_rules_section(ui);
+                ui.add_space(8.0);
+                self.local_files_section(ui);
             }
             SettingsTab::Schedules => {
                 ui.label(muted(&t, "Zeitpläne schicken einen Auftrag wiederkehrend oder einmal ab; die Antwort landet in einem eigenen Chat. Sie laufen, solange AIS.ChatCraft läuft, und Werkzeuge, die eine Freigabe brauchen, werden dabei abgelehnt."));

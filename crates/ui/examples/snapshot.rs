@@ -24,6 +24,8 @@
 //! `["ui.wait", {"ms": 1500}]` lets the pictures arrive; `["ui.drop", {"paths": [..]}]` drops
 //! files on the window). `--theme modern|glas|system|…` (see `aiscraft_engine::THEMES`),
 //! `--system light|dark` for what "Wie das System" follows.
+//! `--demo-apps` adds the fake MCP server as a connector with a view (MCP App); a prompt with
+//! "Termine" calls it (`["view.open", {"message": "…", "place": "panel"}]` docks it).
 //! `--demo-claude` adds a local stand-in for the Claude API that cites attached files (#39).
 //! `--demo-vertex` adds a local stand-in for Google Vertex AI (service account, model checks).
 //! `--demo-update` hands the update check a made-up newer release (no request to GitHub) and
@@ -80,9 +82,25 @@ fn demo_server(engine: &Engine) -> String {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else { return };
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 1 << 16];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    // The whole request: headers and the body by content-length (with connector
+                    // tools it no longer fits one read; answering early resets the connection).
+                    let mut buf = Vec::new();
+                    let mut chunk = vec![0u8; 1 << 16];
+                    loop {
+                        let k = sock.read(&mut chunk).await.unwrap_or(0);
+                        if k == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..k]);
+                        let s = String::from_utf8_lossy(&buf);
+                        if let Some((head, body)) = s.split_once("\r\n\r\n") {
+                            let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                            if body.len() >= len {
+                                break;
+                            }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
                     if req.starts_with("HEAD /weg") || req.starts_with("GET /weg") {
                         let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n").await;
                         return;
@@ -190,6 +208,20 @@ fn demo_server(engine: &Engine) -> String {
                             let _ = sock.write_all(format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n").as_bytes()).await;
                             return;
                         }
+                    }
+                    // "Termine" + a connector tool named *__board (`--demo-apps`): call it, so the
+                    // answer carries the connector's view (MCP App) as a card.
+                    if user_text.contains("Termine") && let Some(name) = req.split('"').find(|p| p.ends_with("__board")) {
+                        let (c1, c2) = if req.contains("\"role\":\"tool\"") {
+                            (json!({"choices":[{"delta":{"content":"Hier sind die Termine der Woche. Ich habe sie neben dem Chat geöffnet."}}]}), json!({"choices":[{"delta":{},"finish_reason":"stop"}]}))
+                        } else {
+                            (
+                                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b1","function":{"name":name,"arguments":"{\"woche\":51}"}}]}}]}),
+                                json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
+                            )
+                        };
+                        let _ = sock.write_all(format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n").as_bytes()).await;
+                        return;
                     }
                     // "Linkliste": an answer with one working and one dead link (for "Links prüfen").
                     let links;
@@ -577,9 +609,17 @@ fn main() {
     let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
     if let Some(theme) = arg(&args, "--theme") {
         engine.call("settings.set", json!({"key": "theme", "value": theme})).unwrap();
+        // A look given here counts as chosen: no „sieht jetzt neu aus“ over the shot.
+        engine.call("settings.set", json!({"key": "look_chosen", "value": true})).unwrap();
     }
     if args.iter().any(|a| a == "--demo") {
         seed(&engine);
+    }
+    // `--demo-apps`: the fake MCP server (`cargo build -p aiscraft-mcp --example fake_server`) as the
+    // connector „Kalender“ with a view (MCP App); "Termine der Woche" calls it.
+    if args.iter().any(|a| a == "--demo-apps") {
+        let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/debug/examples/fake_server{}", std::env::consts::EXE_SUFFIX));
+        engine.call("connector.add", json!({"name": "Kalender", "command": bin.display().to_string(), "env": "FAKE_MCP_MODE=apps"})).unwrap();
     }
     if args.iter().any(|a| a == "--demo-ais") {
         demo_ais(&engine);
