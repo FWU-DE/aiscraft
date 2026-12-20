@@ -1,6 +1,7 @@
 //! stdio transport: a child process speaking newline-delimited JSON-RPC.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::Stdio as Pipe;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -40,6 +41,13 @@ pub(crate) fn spawn(command: &str, args: &[String], env: &BTreeMap<String, Strin
         return Err(Error::invalid("Für den Konnektor ist kein Programm angegeben."));
     }
     let mut cmd = Command::new(command);
+    // A desktop app started from the Dock lacks the shell's PATH: also search where installers
+    // put `npx`, `uvx` and `node` (#253). A PATH the connector sets itself wins.
+    if !env.keys().any(|k| k.eq_ignore_ascii_case("PATH"))
+        && let Some(path) = search_path(std::env::var_os("PATH"), home().as_deref())
+    {
+        cmd.env("PATH", path);
+    }
     cmd.args(args).envs(env).stdin(Pipe::piped()).stdout(Pipe::piped()).stderr(Pipe::piped()).kill_on_drop(true);
     if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
         if !std::path::Path::new(dir).is_dir() {
@@ -48,7 +56,10 @@ pub(crate) fn spawn(command: &str, args: &[String], env: &BTreeMap<String, Strin
         cmd.current_dir(dir);
     }
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => Error::not_found(format!("Das Programm „{command}“ wurde nicht gefunden. Ist es installiert und im Suchpfad?")),
+        std::io::ErrorKind::NotFound => Error::not_found(format!(
+            "Das Programm „{command}“ wurde nicht gefunden (gesucht in PATH, {}). Ist es installiert? Sonst trag den vollen Pfad ein (im Terminal: `command -v {command}`).",
+            install_dirs(home().as_deref()).iter().map(|d| shorten(d, home().as_deref())).collect::<Vec<_>>().join(", ")
+        )),
         std::io::ErrorKind::PermissionDenied => Error::refused(format!("Das Programm „{command}“ darf nicht ausgeführt werden.")),
         _ => Error::network(format!("Das Programm „{command}“ ließ sich nicht starten: {e}")),
     })?;
@@ -269,9 +280,79 @@ impl StderrRing {
     }
 }
 
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+/// Where installers put command-line programs, after `PATH`: the Claude installer and pipx
+/// (`~/.local/bin`), npm, Volta, Bun, the newest nvm Node first, Homebrew. Kept in step with
+/// `aiscraft_backends::programs` (same layer, so no shared crate).
+fn install_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".npm-global").join("bin"));
+        dirs.push(home.join(".volta").join("bin"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm").join("versions").join("node"))
+            .map(|d| d.flatten().map(|e| e.path().join("bin")).filter(|p| p.is_dir()).collect())
+            .unwrap_or_default();
+        nvm.sort_by(|a, b| b.cmp(a));
+        dirs.extend(nvm.into_iter().take(4));
+        if cfg!(windows) {
+            dirs.push(home.join("AppData").join("Roaming").join("npm"));
+        }
+    }
+    if !cfg!(windows) {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
+}
+
+/// `path` followed by [`install_dirs`], each once, as a `PATH` value; `None` when it can't be
+/// joined (then the program keeps the app's own).
+fn search_path(path: Option<std::ffi::OsString>, home: Option<&Path>) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend(install_dirs(home));
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()));
+    std::env::join_paths(dirs).ok()
+}
+
+fn shorten(d: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| d.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => d.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Dock-started app's PATH keeps its order; the install folders follow, nothing twice,
+    /// and the newest nvm Node comes before older ones.
+    #[test]
+    fn the_search_path_adds_install_folders() {
+        let home = std::env::temp_dir().join(format!("aiscraft-mcp-home-{}", std::process::id()));
+        for v in ["v18.20.0", "v22.11.0"] {
+            std::fs::create_dir_all(home.join(".nvm/versions/node").join(v).join("bin")).unwrap();
+        }
+        let base = std::env::join_paths([PathBuf::from("/usr/bin"), home.join(".local").join("bin")]).unwrap();
+        let joined = search_path(Some(base), Some(&home)).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/usr/bin")));
+        assert_eq!(dirs.iter().filter(|d| **d == home.join(".local").join("bin")).count(), 1);
+        let pos = |v: &str| dirs.iter().position(|d| *d == home.join(".nvm/versions/node").join(v).join("bin"));
+        assert!(pos("v22.11.0").is_some() && pos("v22.11.0") < pos("v18.20.0"), "{dirs:?}");
+        if !cfg!(windows) {
+            assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        }
+        assert_eq!(shorten(&home.join(".volta").join("bin"), Some(&home)), format!("~/{}", Path::new(".volta").join("bin").display()));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[tokio::test]
     async fn lines_are_capped() {
