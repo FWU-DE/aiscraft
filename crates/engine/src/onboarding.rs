@@ -4,7 +4,7 @@
 //! to their usual local ports. Nothing leaves the computer; the UI uses the answer to tick the
 //! services that are there already.
 
-use std::path::{Path, PathBuf};
+use aiscraft_backends::programs::{find_program, search_dirs};
 use std::time::Duration;
 
 use aiscraft_core::Result;
@@ -44,53 +44,4 @@ async fn detect(_c: Ctx, _p: Value) -> Result<Value> {
 async fn listening(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     matches!(tokio::time::timeout(PROBE, tokio::net::TcpStream::connect(addr)).await, Ok(Ok(_)))
-}
-
-/// `PATH`, then where the Claude installer and Homebrew put programs (a desktop app started from
-/// the Dock does not see the shell's `PATH`).
-fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
-        dirs.push(home.join(".local").join("bin"));
-        dirs.push(home.join(".claude").join("local"));
-        dirs.push(home.join(".npm-global").join("bin"));
-    }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs
-}
-
-/// The first file called `name` (on Windows also `name.exe` or `name.cmd`) in `dirs`.
-pub(crate) fn find_program(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let names: Vec<String> = if cfg!(windows) { vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_string()] } else { vec![name.to_string()] };
-    dirs.iter().filter(|d| !d.as_os_str().is_empty()).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| is_file(p))
-}
-
-fn is_file(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The program is found in the first directory that has it; directories without it, empty
-    /// entries and a directory of that name do not count.
-    #[test]
-    fn finds_the_program_file() {
-        let base = std::env::temp_dir().join(format!("aiscraft-detect-{}", std::process::id()));
-        let (a, b, c) = (base.join("a"), base.join("b"), base.join("c"));
-        for d in [&a, &b, &c] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        // A directory called like the program is no program.
-        std::fs::create_dir_all(a.join("claude")).unwrap();
-        let file = if cfg!(windows) { "claude.exe" } else { "claude" };
-        std::fs::write(c.join(file), b"#!/bin/sh\n").unwrap();
-        let dirs = vec![PathBuf::new(), a.clone(), b.clone(), c.clone()];
-        assert_eq!(find_program("claude", &dirs), Some(c.join(file)));
-        assert_eq!(find_program("claude", &[a, b]), None);
-        assert_eq!(find_program("gibtsnicht", &dirs), None);
-        let _ = std::fs::remove_dir_all(&base);
-    }
 }

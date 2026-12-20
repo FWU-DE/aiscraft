@@ -11,6 +11,7 @@ pub mod http;
 pub mod oauth;
 mod openai;
 pub mod picture;
+pub mod programs;
 mod sse;
 pub mod vertex;
 #[cfg(any(test, feature = "test-support"))]
