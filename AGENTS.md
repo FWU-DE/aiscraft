@@ -2,9 +2,14 @@
 
 **AIS.ChatCraft** is a native desktop client for [AIS.chat](https://app.ais-chat.schule) and other chat
 backends (OpenAI-compatible servers, Claude via API, the Claude subscription through the local Claude
-CLI). Rust only, egui/eframe, **no webview in the main app, no Electron, no Tauri**: HTML previews
-(learning apps) run in the separate `aiscraft-preview` process (wry), optional via the app's
-`preview` feature. It follows the conventions of the
+CLI). Rust only, egui/eframe, **no Electron, no Tauri**. HTML (learning apps, connector views) runs
+only **sandboxed**: in the separate `aiscraft-preview` process (wry, optional via the app's
+`preview` feature) or, where the owner decided it (e.g. connector views as a side panel), in a
+webview embedded in the main window with the same lockdown as the preview: its own origin per
+launch (custom scheme, never `file://`), a Content-Security-Policy without network except the
+domains a connector declares, incognito (nothing stored), no navigation away, no new windows or
+downloads, every permission refused, no WebRTC, and no channel to the app but the JSON-RPC bridge
+whose calls go through the normal approval rules. The egui UI itself never becomes HTML. It follows the conventions of the
 storytold Craft apps (see `~/code/photocraft/AGENTS.md`): never crash, every action is a command,
 tests are the gate. Product name in user-facing text: **AIS.ChatCraft** (AIS and AIS.chat are
 different things; never shorten to "AIS"). Machine names stay `aiscraft-*`. User-facing text is
