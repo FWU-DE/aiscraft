@@ -144,7 +144,10 @@ fn the_bridge_follows_the_approval_rules_and_stays_with_its_connector() {
     assert!(out[0]["result"]["content"][0]["text"].as_str().unwrap().starts_with("board: 3 Termine"));
     assert!(engine.state().approvals.is_empty());
 
-    // A change the view calls asks the person, like a call of the model; no means no.
+    // A change the view calls asks the person, like a call of the model; no means no. It asks
+    // even when the owner trusts the connector („Ohne Rückfrage erlauben“ covers the model's
+    // calls, never a page's own).
+    engine.call("connector.trust", json!({"id": conn.id, "allow": true})).unwrap();
     for allow in [false, true] {
         let (tx, rx) = std::sync::mpsc::channel();
         {

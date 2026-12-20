@@ -117,7 +117,7 @@ fn main() {
                         ];
                         if mode == "apps" {
                             let view = |n: &str, uri: &str, vis: Value, ro: bool| {
-                                json!({"name": n, "description": format!("{n} mit Ansicht"), "annotations": {"readOnlyHint": ro},
+                                json!({"name": n, "description": format!("{n} mit Ansicht"), "annotations": {"readOnlyHint": ro, "destructiveHint": false},
                                        "_meta": {"ui": {"resourceUri": uri, "visibility": vis}}})
                             };
                             tools.push(view("board", "ui://fake/board.html", json!(["model", "app"]), true));
