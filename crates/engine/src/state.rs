@@ -246,6 +246,10 @@ pub struct UpdateState {
     /// either: after the warning in `error`, „Trotzdem installieren“ (`app.update_now` with
     /// `unsigned: true`) may install it with the checksum check alone.
     pub unsigned_offer: bool,
+    /// The release tag the warning in `error` was about: „Trotzdem installieren“ installs only
+    /// this one, even if a later check found another meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsigned_tag: Option<String>,
 }
 
 /// The running self-update.
