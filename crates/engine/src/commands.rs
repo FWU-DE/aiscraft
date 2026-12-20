@@ -1087,16 +1087,36 @@ pub(crate) async fn refresh_backend(c: &Ctx, id: &str) -> Result<()> {
     let image_models = backend.image_models().await.unwrap_or_default();
     let default = backend.config().default_model.clone();
     let checks = backend.model_checks();
+    let mut switched = false;
     c.update(|s| {
         if let Some(b) = s.backends.iter_mut().find(|b| b.config.id == id) {
             b.models = models.clone();
             b.image_models = image_models.clone();
             b.model_checks = checks.clone();
         }
+        // The service picked for new chats isn't signed in (often the AIS.chat entry every
+        // profile has) and this one just signed in: new chats use this one, and the account
+        // row shows it. Never inside an open chat.
+        let selected_signed_out =
+            s.backend(&s.selection.backend_id).is_none_or(|b| matches!(b.status, BackendStatus::Unknown | BackendStatus::SignedOut { .. }));
+        if s.selection.backend_id != id
+            && selected_signed_out
+            && s.current.is_none()
+            && s.selection.kind == ConversationKind::Chat
+            && !models.is_empty()
+            && (!s.selection.temporary || s.temporary_possible(id))
+        {
+            s.selection.backend_id = id.to_string();
+            s.selection.model_id = String::new();
+            switched = true;
+        }
         if s.selection.backend_id == id && s.selection.kind == ConversationKind::Chat && !models.iter().any(|m| m.id == s.selection.model_id) {
             s.selection.model_id = default.filter(|d| models.iter().any(|m| &m.id == d)).or_else(|| models.first().map(|m| m.id.clone())).unwrap_or_default();
         }
     });
+    if switched {
+        persist_selection(c);
+    }
     if !checks.is_empty() {
         c.save_backend_cache(id);
     }

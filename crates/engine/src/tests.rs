@@ -69,6 +69,39 @@ pub(crate) fn engine_with_backend() -> (Engine, String) {
     (engine, id)
 }
 
+/// A profile with only a Claude subscription or another service: the AIS.chat entry every
+/// profile has is first, but once another service signs in, new chats and the account row use
+/// that one. A signed-in choice or an open chat is never changed.
+#[test]
+fn a_signed_in_service_replaces_a_signed_out_selection() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    assert_eq!(engine.state().selection.backend_id, "ais-chat");
+    let url = scripted_openai(&engine);
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url, "name": "Test"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    let sel = engine.state().selection.clone();
+    assert_eq!(sel.backend_id, id, "the signed-in service is picked");
+    assert_eq!(sel.model_id, "test-model");
+
+    // A second service signing in doesn't take over from a signed-in choice.
+    let url2 = scripted_openai(&engine);
+    let other = engine.call("backend.add", json!({"kind": "openai", "base_url": url2, "name": "Zweiter"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": other})).unwrap();
+    assert_eq!(engine.state().selection.backend_id, id);
+
+    // Inside an open chat nothing switches, even when the chosen service is signed out.
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    assert!(engine.state().current.is_some(), "a chat is open");
+    engine.ctx().update(|s| {
+        if let Some(b) = s.backends.iter_mut().find(|b| b.config.id == id) {
+            b.status = crate::BackendStatus::SignedOut { message: "abgemeldet".into() };
+        }
+    });
+    engine.call("backend.check", json!({"id": other})).unwrap();
+    assert_eq!(engine.state().selection.backend_id, id, "an open chat keeps its service");
+}
+
 #[test]
 fn default_ais_backend_exists_and_is_signed_out() {
     let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
