@@ -41,12 +41,26 @@ impl ClaudeCli {
     }
 
     fn command(&self) -> tokio::process::Command {
-        let mut c = tokio::process::Command::new(&self.program);
+        // Found like in a terminal, also when the app was started from the Dock (#249).
+        let mut c = crate::programs::command(&self.program);
         for k in STRIP_ENV {
             c.env_remove(k);
         }
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         c
+    }
+
+    /// Why the CLI did not start, with the next step.
+    fn start_error(&self, e: &std::io::Error) -> Error {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::not_found(format!(
+                "Claude-CLI „{}“ nicht gefunden (gesucht in: {}). Ist Claude Code installiert? Dann trag den vollen Pfad ein (im Terminal: `command -v claude`).",
+                self.program,
+                crate::programs::searched_for_message()
+            ))
+        } else {
+            Error::not_found(format!("Claude-CLI „{}“ lässt sich nicht starten: {e}", self.program))
+        }
     }
 }
 
@@ -346,7 +360,7 @@ impl Backend for ClaudeCli {
             let out = tokio::time::timeout(std::time::Duration::from_secs(20), c.output())
                 .await
                 .map_err(|_| Error::network("Claude-CLI antwortet nicht"))?
-                .map_err(|e| Error::not_found(format!("Claude-CLI „{}“ nicht gefunden: {e}", self.program)))?;
+                .map_err(|e| self.start_error(&e))?;
             let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
             if v.get("loggedIn").and_then(Value::as_bool) != Some(true) {
                 return Err(Error::auth("Claude-CLI ist nicht angemeldet. Im Terminal `claude auth login` ausführen."));
@@ -403,7 +417,7 @@ impl Backend for ClaudeCli {
             };
             let mcp_path = mcp_file.as_ref().map(|p| p.display().to_string());
             c.current_dir(&dir).args(cli_args(&req, mcp_path.as_deref()));
-            let mut child = c.spawn().map_err(|e| Error::not_found(format!("Claude-CLI „{}“ lässt sich nicht starten: {e}", self.program)))?;
+            let mut child = c.spawn().map_err(|e| self.start_error(&e))?;
             let mut stdin = child.stdin.take().ok_or_else(|| Error::protocol("Claude-CLI: keine Eingabe"))?;
             let stdout = child.stdout.take().ok_or_else(|| Error::protocol("Claude-CLI: keine Ausgabe"))?;
             let mut stderr = child.stderr.take();
@@ -665,6 +679,26 @@ mod tests {
         assert!(e.message.contains("noch einmal senden"), "{}", e.message);
         assert!(e.message.ends_with("Letzte Ausgabe: Speicherzugriffsfehler"), "{}", e.message);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A CLI that is nowhere to be found: the account check says where it looked and what to do,
+    /// instead of only "No such file or directory" (#249).
+    #[tokio::test]
+    async fn a_missing_cli_says_where_it_looked() {
+        let cfg = BackendConfig {
+            id: "cc".into(),
+            name: "Claude".into(),
+            kind: aiscraft_core::BackendKind::ClaudeCli,
+            base_url: "claude".into(),
+            default_model: None,
+            send_context: true,
+        };
+        let b = ClaudeCli::new(cfg, "aiscraft-gibt-es-nicht-claude".into()).unwrap();
+        let Err(e) = b.check().await else { panic!("not found expected") };
+        assert_eq!(e.kind, aiscraft_core::ErrorKind::NotFound);
+        assert!(e.message.starts_with("Claude-CLI „aiscraft-gibt-es-nicht-claude“ nicht gefunden (gesucht in: "), "{}", e.message);
+        assert!(e.message.contains(".local/bin"), "{}", e.message);
+        assert!(e.message.contains("vollen Pfad"), "{}", e.message);
     }
 
     #[test]
