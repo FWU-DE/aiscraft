@@ -38,6 +38,7 @@ use std::borrow::Cow;
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
 
+use aiscraft_core::web_sandbox::{BRIDGE_JS, NO_WEBRTC_JS, launch_label, launch_scheme, origin_of, same_origin};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -51,32 +52,6 @@ const MAX_PAGE: u64 = 4 * 1024 * 1024;
 /// Longest message between view and app.
 const MAX_MESSAGE: usize = 1024 * 1024;
 const MAX_DOMAINS: usize = 20;
-
-/// Stands in for `window.parent` of a view: posts go to the app, the app's answers come back as
-/// `message` events whose source is this stand-in.
-const BRIDGE_JS: &str = r#"(() => {
-  const host = { postMessage: (m) => { try { window.ipc.postMessage(typeof m === 'string' ? m : JSON.stringify(m)); } catch (e) {} } };
-  try { Object.defineProperty(window, 'parent', { get: () => host, configurable: false }); } catch (e) {}
-  Object.defineProperty(window, '__aiscraftDeliver', { value: (m) => {
-    const e = new MessageEvent('message', { data: m, origin: window.location.origin });
-    try { Object.defineProperty(e, 'source', { value: host }); } catch (_) {}
-    window.dispatchEvent(e);
-  }, writable: false, configurable: false });
-})();"#;
-
-/// Takes WebRTC away from the page: a peer connection would reach STUN servers past the policy
-/// (`connect-src` does not cover it) and tell them the device's addresses.
-const NO_WEBRTC_JS: &str = r#"(() => {
-  for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCIceCandidate', 'RTCSessionDescription', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCRtpTransceiver', 'RTCDtlsTransport', 'RTCIceTransport', 'RTCSctpTransport']) {
-    try { Object.defineProperty(window, k, { value: undefined, writable: false, configurable: false }); } catch (e) {}
-  }
-})();"#;
-
-/// WebView2's start arguments: wry's defaults, and WebRTC only through a proxy (there is none),
-/// so no UDP to STUN servers even if a page found a way around [`NO_WEBRTC_JS`].
-#[cfg(target_os = "windows")]
-const BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --webrtc-ip-handling-policy=disable_non_proxied_udp --force-webrtc-ip-handling-policy";
 
 /// The command line, read positionally: a flag that takes a value always takes the next
 /// argument, whatever it looks like, so a title like `--bridge` stays a title.
@@ -123,32 +98,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 fn fail(msg: &str) -> ! {
     eprintln!("aiscraft-preview: {msg}");
     std::process::exit(2)
-}
-
-/// A label for this launch, new each time: the page's origin carries it, so no two windows
-/// (learning apps, H5P, connector views) ever share an origin, its storage or its grants.
-fn launch_label() -> String {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default());
-    format!("{:016x}", h.finish())
-}
-
-/// The scheme of this launch: `<base>-<label>` (lower case letters, digits and dashes, so it is
-/// also a valid host label for WebView2).
-fn launch_scheme(base: &str, label: &str) -> String {
-    format!("{base}-{label}")
-}
-
-/// Where a custom scheme lives: WebView2 maps custom schemes to `http://<name>.localhost`.
-fn origin_of(scheme: &str) -> String {
-    if cfg!(target_os = "windows") { format!("http://{scheme}.localhost") } else { format!("{scheme}://localhost") }
-}
-
-/// Navigation stays on the page's own origin (and its path), never a look-alike host.
-fn same_origin(url: &str, origin: &str) -> bool {
-    url.strip_prefix(origin).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Every permission a page asks for (microphone, camera, location, clipboard, notifications …)
@@ -341,7 +290,7 @@ fn main() {
     #[cfg(target_os = "windows")]
     let builder = {
         use wry::WebViewBuilderExtWindows as _;
-        builder.with_additional_browser_args(BROWSER_ARGS)
+        builder.with_additional_browser_args(aiscraft_core::web_sandbox::BROWSER_ARGS)
     };
     let mut builder = if let Some((content, player)) = h5p_dirs {
         let scheme = launch_scheme(h5p::SCHEME, &label);

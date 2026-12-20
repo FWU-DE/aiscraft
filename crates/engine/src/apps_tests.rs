@@ -535,7 +535,7 @@ fn a_view_docks_as_the_side_panel_and_its_window_follows() {
 
     // Nothing docked: nothing to place.
     assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], false);
-    crate::apps::dock(&ctx, first);
+    crate::apps::dock(&ctx, first, "m1", false);
     assert_eq!(engine.state().docked_view.as_ref().map(|d| (d.id, d.title.as_str())), Some((first, "Kalender · erste")));
     assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], true);
     assert_eq!(
@@ -546,7 +546,7 @@ fn a_view_docks_as_the_side_panel_and_its_window_follows() {
     assert!(engine.call("view.dock", json!({"x": "rechts"})).is_err());
 
     // The next view takes the panel; the first becomes a window of its own.
-    crate::apps::dock(&ctx, second);
+    crate::apps::dock(&ctx, second, "m2", false);
     assert_eq!(recv(&mut first_lines), json!({"aiscraft/window": {"undock": true}}));
     assert_eq!(engine.state().docked_view.as_ref().map(|d| d.id), Some(second));
     // Hidden while the main window is minimized: a new place.
@@ -565,21 +565,66 @@ fn a_view_docks_as_the_side_panel_and_its_window_follows() {
     assert_eq!(engine.call("view.undock", json!({})).unwrap()["undocked"], false);
 
     // Closing the panel closes the view.
-    crate::apps::dock(&ctx, second);
+    crate::apps::dock(&ctx, second, "m2", false);
     assert_eq!(engine.call("view.close", json!({})).unwrap()["closed"], true);
     assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"close": true}}));
     assert!(engine.state().docked_view.is_none());
 
     // The small window on top leaves the panel.
-    crate::apps::dock(&ctx, second);
+    crate::apps::dock(&ctx, second, "m2", false);
     send(json!({"jsonrpc": "2.0", "id": 2, "method": "ui/request-display-mode", "params": {"mode": "pip"}}));
     assert_eq!(recv(&mut second_lines)["result"]["mode"], "pip");
     assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"mode": "pip"}}));
     assert!(engine.state().docked_view.is_none());
 
     // A view that closes leaves the panel empty.
-    crate::apps::dock(&ctx, first);
+    crate::apps::dock(&ctx, first, "m1", false);
     drop(first_lines);
     drop(_first_out);
     assert!(engine.wait_for(Duration::from_secs(10), |s| s.docked_view.is_none()), "gone with its window");
+}
+
+/// Jan: „gleich echte Webview“. A view opened as the embedded side panel needs no window of the
+/// engine: the main window takes the checked page with its policy and talks to it over the same
+/// bridge (the same rules as the preview's); closing the panel closes the view.
+#[test]
+fn a_view_opens_embedded_in_the_side_panel_over_the_same_bridge() {
+    let Some((engine, conn)) = setup() else { return };
+    let board = llm(&conn, "board");
+    let b2 = board.clone();
+    let (url, _) =
+        model(&engine, move |body| if last_role(body) == "tool" { text("Hier sind die Termine.") } else { calls(&[(b2.as_str(), json!({"woche": 48}))]) });
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Zeig mir die Termine der Woche"})).unwrap();
+    let msg = engine.state().messages.iter().find(|m| m.tool_result.as_ref().is_some_and(|r| r.view.is_some())).unwrap().id.clone();
+
+    assert!(engine.call("view.open", json!({"message": msg, "place": "irgendwo"})).is_err());
+    assert_eq!(engine.call("view.open", json!({"message": msg, "place": "panel", "theme": "dark"})).unwrap()["shown_in"], "panel");
+    let docked = engine.state().docked_view.clone().expect("in the side panel");
+    assert!(docked.embedded && docked.message == msg && docked.title.starts_with("Kalender"));
+    let view = engine.take_embedded_view().expect("for the window");
+    assert!(engine.take_embedded_view().is_none(), "taken once");
+    assert_eq!(view.id, docked.id);
+    assert!(view.html.contains("<") && view.csp.contains("connect-src https://api.example.org;") && view.csp.contains("default-src 'none'"));
+
+    // The bridge: initialize answers with the look; a garbage line is dropped.
+    let recv = || -> Value { serde_json::from_str(&view.to_view.recv_timeout(Duration::from_secs(10)).expect("a line in time")).unwrap() };
+    view.from_view.send("kein json".into()).unwrap();
+    view.from_view.send(json!({"jsonrpc": "2.0", "id": 1, "method": "ui/initialize", "params": {}}).to_string()).unwrap();
+    let init = recv();
+    assert_eq!((init["id"].as_i64(), init["result"]["hostContext"]["theme"].as_str()), (Some(1), Some("dark")));
+    view.from_view.send(json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"}).to_string()).unwrap();
+    assert_eq!(recv()["method"], "ui/notifications/tool-input");
+    assert_eq!(recv()["params"]["structuredContent"]["termine"], 3);
+
+    // Closing the panel tells the window, and the view is gone once the window lets go.
+    assert_eq!(engine.call("view.close", json!({})).unwrap()["closed"], true);
+    assert_eq!(recv(), json!({"aiscraft/window": {"close": true}}));
+    assert!(engine.state().docked_view.is_none());
+    drop(view);
+    let ctx = engine.ctx().clone();
+    assert!(engine.wait_for(Duration::from_secs(10), |_| crate::apps::open_count(&ctx) == 0), "the view closed");
 }

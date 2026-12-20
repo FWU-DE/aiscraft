@@ -22,6 +22,8 @@ mod conversation;
 mod dialogs;
 mod documents_view;
 mod downloads;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod embedded_view;
 mod explore;
 mod extensions;
 mod h5p_panel;

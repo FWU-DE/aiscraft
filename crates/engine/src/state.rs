@@ -160,6 +160,11 @@ pub struct State {
 pub struct DockedView {
     pub id: u64,
     pub title: String,
+    /// The tool message the view belongs to.
+    pub message: String,
+    /// Embedded in the main window (a sandboxed webview there), else the preview window lies
+    /// over the panel.
+    pub embedded: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -140,6 +140,9 @@ pub struct AisCraftApp {
     /// last sent to the view's window.
     pub(crate) dock_rect: Option<egui::Rect>,
     pub(crate) dock_sent: Option<serde_json::Value>,
+    /// The side panel's view embedded as a sandboxed webview (macOS, Windows).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) embedded: Option<crate::embedded_view::Panel>,
     pub(crate) artifact: Option<crate::artifact_panel::ArtifactView>,
     /// Contents in their own window (#75): their views and what the windows did.
     pub(crate) windows: crate::windows::Windows,
@@ -350,6 +353,8 @@ impl AisCraftApp {
             last_current: None,
             dock_rect: None,
             dock_sent: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            embedded: None,
             artifact: None,
             windows: Default::default(),
             in_window: None,
@@ -1070,7 +1075,7 @@ impl eframe::App for AisCraftApp {
         self.dialogs(&ctx);
         self.palette_ui(&ctx);
         layout.overlay = self.dialog.is_some() || self.manual.is_some() || self.palette.is_some() || self.state.citation.is_some();
-        self.sync_dock(&ctx, layout.overlay || self.state.settings_view.open);
+        self.sync_view_panel(&ctx, frame, layout.overlay || self.state.settings_view.open);
         self.panel_layout = layout;
         self.artifact_windows(&ctx, frame);
 

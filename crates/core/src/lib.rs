@@ -9,6 +9,7 @@ mod memory;
 mod model;
 pub mod net;
 pub mod notice;
+pub mod web_sandbox;
 pub mod worksheet;
 
 pub use attribution::attribution_headers;
