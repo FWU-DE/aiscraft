@@ -1352,6 +1352,11 @@ pub(crate) struct ForView {
 }
 
 impl ForView {
+    /// Structured result and `_meta` of a call made elsewhere (KI-CollabHub, #269).
+    pub(crate) fn of_result(res: &aiscraft_mcp::ToolResult) -> Self {
+        Self::of(res)
+    }
+
     fn of(res: &aiscraft_mcp::ToolResult) -> Self {
         let capped = |v: &Option<Value>| v.clone().filter(|v| v.to_string().len() <= MAX_VIEW_STRUCTURED);
         Self { structured: capped(&res.structured_content), meta: capped(&res.meta) }

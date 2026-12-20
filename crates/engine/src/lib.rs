@@ -21,6 +21,7 @@ mod chat_import;
 pub mod citations;
 #[cfg(feature = "collab")]
 mod collab;
+pub mod collabhub;
 mod commands;
 pub(crate) mod computer;
 mod disk;
@@ -445,6 +446,7 @@ impl Engine {
             update::start(&engine.ctx);
             whats_new::start(&engine.ctx);
             learn::h5p_player::refresh(&engine.ctx);
+            collabhub::load(&engine.ctx);
             #[cfg(feature = "collab")]
             collab::load(&engine.ctx);
         }
@@ -920,6 +922,8 @@ mod bot_tests;
 mod cards_tests;
 #[cfg(test)]
 mod chatux_tests;
+#[cfg(test)]
+mod collabhub_tests;
 #[cfg(test)]
 mod computer_tests;
 #[cfg(test)]

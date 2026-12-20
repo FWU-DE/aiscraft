@@ -29,6 +29,12 @@ pub(crate) fn look(t: &Tokens) -> (&'static str, Value) {
     (if t.dark { "dark" } else { "light" }, styles)
 }
 
+/// Where a view opens as the side panel: embedded where the system webview can live in this
+/// window, else the preview window docked over it.
+pub(crate) fn view_place() -> &'static str {
+    if cfg!(any(target_os = "macos", target_os = "windows")) { "panel" } else { "docked" }
+}
+
 /// Longest text of a view's entry shown in the chat.
 const MAX_SHOWN: usize = 2000;
 
@@ -45,7 +51,7 @@ impl AisCraftApp {
                         let (theme, styles) = look(&t);
                         // The side panel: embedded where the system webview can live in this
                         // window, else the preview window docked over it.
-                        let place = if cfg!(any(target_os = "macos", target_os = "windows")) { "panel" } else { "docked" };
+                        let place = view_place();
                         self.run("view.open", json!({"message": m.id, "place": place, "theme": theme, "styles": styles}));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

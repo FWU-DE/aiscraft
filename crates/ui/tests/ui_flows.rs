@@ -911,8 +911,8 @@ fn quick_entry_keeps_the_draft() {
     assert!(has_draft(&h), "the draft is still in the composer");
 }
 
-/// „Teilen“ (#60) opens a dialog with the two ways. „Gemeinsam bearbeiten“ without a server points
-/// to the settings instead of asking for an address; „Bereitstellen“ lists exactly the files of
+/// „Teilen“ (#60) opens a dialog with the two ways. „Gemeinsam bearbeiten“ without KI-CollabHub
+/// (#269) points to the connector settings; „Bereitstellen“ lists exactly the files of
 /// the artifact's kind.
 #[test]
 fn share_dialog_has_two_ways_and_the_files_of_the_kind() {
@@ -924,8 +924,8 @@ fn share_dialog_has_two_ways_and_the_files_of_the_kind() {
     assert!(h.query_by_label("Gemeinsam bearbeiten").is_some(), "both ways as cards");
     assert!(h.query_by_label("Beitreten").is_none(), "joining is not part of sharing");
     click_until(&mut h, "Gemeinsam bearbeiten", "the way is chosen", |h| chosen(h, "Gemeinsam bearbeiten"));
-    assert!(h.query_by_label("Server in den Einstellungen eintragen").is_some(), "no server: a link to the settings");
-    assert!(h.query_by_label("Teilen starten").is_none());
+    assert!(h.query_by_label("KI-CollabHub verbinden").is_some(), "no CollabHub: a link to the settings");
+    assert!(h.query_by_label("Teilen starten").is_none() && h.query_by_label("Server in den Einstellungen eintragen").is_none(), "no relay any more");
     click_until(&mut h, "Bereitstellen", "the files show", |h| h.query_by_label("Arbeitsblatt als PDF").is_some());
     for f in ["Arbeitsblatt als PDF", "Lösungsblatt als PDF", "Arbeitsblatt als Word", "Lösungsblatt als Word"] {
         assert!(h.query_by_label(f).is_some(), "worksheet: {f}");
@@ -947,7 +947,7 @@ fn share_dialog_has_two_ways_and_the_files_of_the_kind() {
     }
     click_until(&mut h, "Fertig", "the dialog closes", |h| h.query_by_label("Bereitstellen").is_none());
 
-    // A document: Word, PDF and Markdown; the settings link leads to the server fields.
+    // A document: Word, PDF and Markdown; the settings link leads to the connectors.
     let doc = engine.call("artifact.create", serde_json::json!({"kind": "document", "content": "# Elternbrief"})).unwrap()["id"].as_str().unwrap().to_string();
     step_until(&mut h, "the document opens", |_| engine.state().open_artifact.as_deref() == Some(doc.as_str()));
     h.run_steps(6);
@@ -955,8 +955,8 @@ fn share_dialog_has_two_ways_and_the_files_of_the_kind() {
     click_until(&mut h, "Bereitstellen", "the files show", |h| h.query_by_label("Word (DOCX)").is_some());
     assert!(h.query_by_label("PDF").is_some() && h.query_by_label("Markdown").is_some());
     assert!(h.query_by_label("Arbeitsblatt als PDF").is_none() && h.query_by_label("HTML-Datei").is_none());
-    click_until(&mut h, "Gemeinsam bearbeiten", "the way is chosen", |h| h.query_by_label("Server in den Einstellungen eintragen").is_some());
-    click_until(&mut h, "Server in den Einstellungen eintragen", "the settings open", |h| h.query_by_label("Server speichern").is_some());
+    click_until(&mut h, "Gemeinsam bearbeiten", "the way is chosen", |h| h.query_by_label("KI-CollabHub verbinden").is_some());
+    click_until(&mut h, "KI-CollabHub verbinden", "the settings open", |h| h.query_by_label("+ Konnektor hinzufügen").is_some());
     assert!(h.query_by_label("Bereitstellen").is_none(), "the share dialog made way for the settings");
 }
 

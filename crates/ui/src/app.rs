@@ -154,6 +154,9 @@ pub struct AisCraftApp {
     /// Settings › Dienste › Live-Zusammenarbeit: relay address and key being typed.
     pub(crate) collab_url: String,
     pub(crate) collab_key: String,
+    /// The share dialog's KI-CollabHub choices (#269): for the whole team, a person's address.
+    pub(crate) hub_team: bool,
+    pub(crate) hub_email: String,
     /// Settings › Konnektoren › Apps verbinden (#26): the search and the category shown.
     pub(crate) catalog_query: String,
     /// The list of all open background jobs below the chat is open (#224).
@@ -362,6 +365,8 @@ impl AisCraftApp {
             attach_artifact: None,
             collab_url: String::new(),
             collab_key: String::new(),
+            hub_team: false,
+            hub_email: String::new(),
             catalog_query: String::new(),
             jobs_open: false,
             catalog_category: String::new(),

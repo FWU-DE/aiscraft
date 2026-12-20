@@ -442,9 +442,9 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
         let what = at(&format!("Teilen › Bereitstellen › {view}"));
         settle(&mut h, &what, |h| label(h, "Fertig"));
         check(&mut h, &what);
-        common::click_until(&mut h, "Gemeinsam bearbeiten", "the way to work together shows", |h| label(h, "Server in den Einstellungen eintragen"));
+        common::click_until(&mut h, "Gemeinsam bearbeiten", "the way to work together shows", |h| label(h, "KI-CollabHub verbinden"));
         let what = at(&format!("Teilen › Gemeinsam bearbeiten › {view}"));
-        settle(&mut h, &what, |h| label(h, "Server in den Einstellungen eintragen"));
+        settle(&mut h, &what, |h| label(h, "KI-CollabHub verbinden"));
         check(&mut h, &what);
         show(&mut h, &tx, "none");
         settle(&mut h, &at("Teilen geschlossen"), |h| !h.state().panel_layout().overlay);
