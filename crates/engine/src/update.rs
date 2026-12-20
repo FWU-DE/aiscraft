@@ -4,6 +4,12 @@
 //! computer's package, check it against the release's `SHA256SUMS.txt` (on Windows also the
 //! signature), put it in place and start the restart helper.
 //!
+//! An unsigned package (none of our releases is signed yet, #58, #251) is refused by craft-update. When
+//! the running copy carries no publisher's signature either, nothing is lost by taking it anyway:
+//! the card warns and offers „Trotzdem installieren“ (`app.update_now` with `unsigned: true`),
+//! which downloads the package against `SHA256SUMS.txt` and installs it with craft-update's own
+//! macOS installer, minus the signature check.
+//!
 //! Background checks run at start and then at most once an hour, and stay silent on errors; the
 //! manual check (`app.check_update`) says what went wrong. Nothing is downloaded or installed
 //! without the yes. „Später“ (`app.update_later`) hides the hint for some hours, or until the
@@ -113,6 +119,9 @@ pub(crate) struct Runtime {
 enum Pending {
     /// craft-update's restart helper, started when the window closes.
     Helper(self_update::Restart),
+    /// An unsigned update already in place (macOS): this app bundle opens once we have exited.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Open(std::path::PathBuf),
     /// Tests: the restart only counts.
     Test,
 }
@@ -123,7 +132,12 @@ struct TestInstall {
     mirror: String,
     /// craft-update's folders (downloads) for this test.
     dir: std::path::PathBuf,
+    /// The package fails the signature check, like an unsigned macOS app does.
+    unsigned: bool,
 }
+
+/// What craft-update reports when a package fails only because of its signature.
+const UNSIGNED_TEST_ERROR: &str = "the app isn't signed by its developer, so it wasn't installed";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -136,8 +150,17 @@ pub(crate) fn use_test_install(c: &Ctx, mirror: &str, dir: std::path::PathBuf) -
     if c.0.pictures_online {
         return Err(Error::refused("Nur ohne Datenordner (Tests, Vorschau) erlaubt"));
     }
-    *lock(&c.0.update_job.test) = Some(TestInstall { mirror: mirror.trim_end_matches('/').to_string(), dir });
+    *lock(&c.0.update_job.test) = Some(TestInstall { mirror: mirror.trim_end_matches('/').to_string(), dir, unsigned: false });
     c.update(|st| st.update.can_install = true);
+    Ok(())
+}
+
+/// Tests: from now on the package fails the signature check (an unsigned build).
+#[cfg(test)]
+pub(crate) fn use_unsigned_test_package(c: &Ctx) -> Result<()> {
+    let mut test = lock(&c.0.update_job.test);
+    let t = test.as_mut().ok_or_else(|| Error::refused("Nur nach use_test_install"))?;
+    t.unsigned = true;
     Ok(())
 }
 
@@ -525,6 +548,7 @@ pub(crate) fn status(c: &Ctx) -> Result<Value> {
         "remind_at": u.remind_at,
         "restart": u.restart,
         "last_check": u.last_check,
+        "unsigned_offer": u.unsigned_offer,
     }))
 }
 
@@ -532,7 +556,8 @@ pub(crate) fn status(c: &Ctx) -> Result<Value> {
 /// checks it against the release's checksums, waits for running answers, puts it in place
 /// (Windows: after the restart) and prepares the restart. The person's click is the yes; nothing
 /// runs without it.
-pub(crate) async fn now(c: &Ctx) -> Result<Value> {
+pub(crate) async fn now(c: &Ctx, p: &Value) -> Result<Value> {
+    let unsigned = p.get("unsigned").and_then(Value::as_bool).unwrap_or(false);
     let st = c.state();
     if let Some(p) = &st.update.progress {
         let reason = if p.phase == UpdatePhase::Ready { "bereit zum Neustart" } else { "läuft schon" };
@@ -546,6 +571,13 @@ pub(crate) async fn now(c: &Ctx) -> Result<Value> {
     if !st.update.can_install {
         return Err(Error::unsupported(
             "Diese Installation kann sich nicht selbst aktualisieren. Lade die neue Version über „Herunterladen“ (öffnet die Release-Seite).",
+        ));
+    }
+    // Only after the warning: craft-update refused the package for its signature alone, and
+    // this copy has none to lose (`unsigned_offer`).
+    if unsigned && !st.update.unsigned_offer {
+        return Err(Error::refused(
+            "Ohne Signaturprüfung installiert AIS.ChatCraft nur nach der Warnung, und nur wenn die laufende Version selbst nicht signiert ist. Wähle zuerst „Jetzt aktualisieren“.",
         ));
     }
     let s = saved(c);
@@ -569,15 +601,23 @@ pub(crate) async fn now(c: &Ctx) -> Result<Value> {
     let version = release.version_label();
     c.update(|st| {
         st.update.error = None;
+        st.update.unsigned_offer = false;
         st.update.restart = false;
         st.update.progress = Some(UpdateProgress { version: version.clone(), phase: UpdatePhase::Download, done: 0, total: 0 });
     });
     let ctx = c.clone();
     c.spawn(async move {
         let job = ctx.clone();
-        let result = tokio::task::spawn_blocking(move || install(&job, &release, test.as_ref(), &stop))
-            .await
-            .unwrap_or_else(|e| Err(format!("the update stopped ({e})")));
+        let result = tokio::task::spawn_blocking(move || {
+            let result =
+                if unsigned { install_unsigned(&job, &release, test.as_ref(), &stop) } else { install(&job, &release, test.as_ref(), &stop) };
+            // Asked here, off the async threads: `codesign` looks at the running copy.
+            let offer = !unsigned && matches!(&result, Err(e) if failed_signature_only(e)) && may_skip_signature(test.as_ref());
+            (result, offer)
+        })
+        .await
+        .unwrap_or_else(|e| (Err(format!("the update stopped ({e})")), false));
+        let (result, offer_unsigned) = result;
         *lock(&ctx.0.update_job.stop) = None;
         match result {
             Ok(pending) => {
@@ -590,10 +630,11 @@ pub(crate) async fn now(c: &Ctx) -> Result<Value> {
             }
             Err(e) => {
                 let cancelled = e.trim() == craft_update::protocol::CANCELLED;
-                let text = install_german(&e);
+                let text = if offer_unsigned { UNSIGNED_WARNING.to_string() } else { install_german(&e) };
                 log::warn!("Update: {e}");
                 ctx.update(|st| {
                     st.update.progress = None;
+                    st.update.unsigned_offer = offer_unsigned;
                     st.update.error = (!cancelled).then(|| text.clone());
                     if cancelled {
                         st.update.message = Some(text.clone());
@@ -646,13 +687,150 @@ fn install(c: &Ctx, release: &Release, test: Option<&TestInstall>, stop: &Stop) 
     };
     let last = || -> std::result::Result<(), String> {
         wait_for_answers(c, stop)?;
-        if test.is_some() { Err(TEST_READY.into()) } else { Ok(()) }
+        match test {
+            Some(t) if t.unsigned => Err(UNSIGNED_TEST_ERROR.into()),
+            Some(_) => Err(TEST_READY.into()),
+            None => Ok(()),
+        }
     };
     match self_update::prepare_update(&APP, &install, release, platform, &http, &paths, stop, &mut phase, &last, Some(CURRENT_VERSION)) {
         Ok(restart) => Ok(Pending::Helper(restart)),
         Err(e) if test.is_some() && e == TEST_READY => Ok(Pending::Test),
         Err(e) => Err(e),
     }
+}
+
+/// The card's warning when craft-update refused the package for its signature alone and the
+/// running copy has none either.
+const UNSIGNED_WARNING: &str = "Das Paket ist nicht vom Herausgeber signiert und wurde deshalb nicht installiert. Deine installierte Version ist auch nicht signiert. Du kannst es trotzdem installieren: AIS.ChatCraft prüft dann nur die Prüfsumme aus dem Release (FWU-DE/aiscraft auf GitHub). Tu das nur, wenn du diesem Release vertraust.";
+
+/// Whether craft-update refused a package only for its signature (no signature, another
+/// developer's, or one `codesign` rejected); checksum and version were fine.
+fn failed_signature_only(e: &str) -> bool {
+    e.contains("isn't signed by its developer") || e.contains("failed its signature check")
+}
+
+/// Whether this copy may take an unsigned update: tests that ask for it, and on macOS an app that
+/// carries no publisher's (Developer ID) signature itself. A Developer-ID-signed copy keeps
+/// craft-update's check: an unsigned package would be a step down. Elsewhere never.
+fn may_skip_signature(test: Option<&TestInstall>) -> bool {
+    if let Some(t) = test {
+        return t.unsigned;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(Install::MacApp(bundle)) = self_update::current(&APP) {
+        return !developer_id_signed(&bundle);
+    }
+    false
+}
+
+/// Whether `bundle` has a valid Developer ID signature (any team). `true` also when `codesign`
+/// can't tell, so a copy that couldn't be checked never loses its check.
+#[cfg(target_os = "macos")]
+fn developer_id_signed(bundle: &std::path::Path) -> bool {
+    // Apple's Developer ID CA and the Developer ID Application leaf (Apple's OIDs).
+    const REQUIREMENT: &str =
+        "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists";
+    let Some(path) = bundle.to_str() else { return true };
+    match craft_update::process::run_detailed("/usr/bin/codesign", &["--verify", "-R", REQUIREMENT, path], std::time::Duration::from_secs(60)) {
+        Ok(_) => true,
+        // codesign(1): 3 = valid, but not to this requirement; 1 = no or a broken signature.
+        Err(craft_update::process::HelperFailure::Exited { code: 1 | 3, .. }) => false,
+        Err(_) => true,
+    }
+}
+
+/// „Trotzdem installieren“: this computer's package, downloaded and checked against the release's
+/// `SHA256SUMS.txt` like craft-update does, then put in place by craft-update's macOS installer
+/// with every check but the signature (the bundle's version must be the release's). Tests stop
+/// after the checked download.
+fn install_unsigned(c: &Ctx, release: &Release, test: Option<&TestInstall>, stop: &Stop) -> std::result::Result<Pending, String> {
+    let http = craft_update::Http::new(&agent())?;
+    let (platform, paths, kind) = match test {
+        Some(t) => (Platform { os: craft_update::Os::Linux, arch: craft_update::Arch::X64 }, Paths::under(&t.dir), craft_update::PackageKind::AppImage),
+        None if cfg!(target_os = "macos") => {
+            (Platform::current().ok_or("this copy can't update itself")?, Paths::for_app(&APP)?, craft_update::PackageKind::Dmg)
+        }
+        None => return Err("this copy can't update itself".into()),
+    };
+    let (asset, _) = craft_update::pick_asset(release, &[APP.id], platform, &[kind])
+        .ok_or_else(|| format!("{} {} has no package for this computer", APP.name, release.version_label()))?;
+    let asset = asset.clone();
+    if test.is_none() {
+        craft_update::install::check_download_link(&APP, release, &asset)?;
+    }
+    if !craft_update::release::valid_file_name(&asset.name) {
+        return Err("the release has an unexpected file name".into());
+    }
+    let sha = match &asset.sha256 {
+        Some(s) => Some(s.clone()),
+        None => match release.sums_asset() {
+            Some(sums) => http
+                .get_text(&sums.url)
+                .map_err(|e| format!("couldn't fetch the release's checksums ({e}). Try again"))?
+                .and_then(|text| craft_update::release::parse_sha256sums(&text).into_iter().find(|(_, n)| *n == asset.name).map(|(h, _)| h)),
+            None => None,
+        },
+    };
+    let sha = sha.ok_or_else(|| format!("the release publishes no checksum for {}, so it wasn't installed", asset.name))?;
+    let dest = craft_update::install::download_path(&paths, &asset);
+    let mut shown = None;
+    http.download(&asset.url, &dest, asset.size, &sha, stop, &mut |t| {
+        let (craft_update::http::Transfer::Bytes { done, total } | craft_update::http::Transfer::Reconnecting { done, total }) = t;
+        let step = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+        if shown != Some(step) {
+            shown = Some(step);
+            set_phase(c, UpdatePhase::Download, done, total);
+        }
+    })?;
+    set_phase(c, UpdatePhase::Verify, 0, 0);
+    wait_for_answers(c, stop)?;
+    if test.is_some() {
+        return Ok(Pending::Test);
+    }
+    set_phase(c, UpdatePhase::Install, 0, 0);
+    let placed = place_unsigned(&paths, release, &dest, stop);
+    let _ = std::fs::remove_file(&dest);
+    placed.map(Pending::Open)
+}
+
+/// The macOS part of [`install_unsigned`]: replaces the running bundle with the app in `dmg`.
+#[cfg(target_os = "macos")]
+fn place_unsigned(paths: &Paths, release: &Release, dmg: &std::path::Path, stop: &Stop) -> std::result::Result<std::path::PathBuf, String> {
+    use craft_update::install::macos::{CheckTurn, Expect, install_dmg};
+    let Some(Install::MacApp(bundle)) = self_update::current(&APP) else { return Err("this copy can't update itself".into()) };
+    let existing = craft_update::Installed {
+        version: None,
+        source: craft_update::InstallSource::MacApp,
+        location: bundle.display().to_string(),
+        package: None,
+        externally_managed: false,
+        origin: None,
+        installation: None,
+    };
+    // Every check craft-update makes for a self-update, except the developer's signature.
+    let expect = Expect { team: None, version: release.version.as_ref(), quit_first: false };
+    install_dmg(&APP, dmg, Some(&existing), None, false, paths, &expect, CheckTurn { stop, phase: &mut |_| {} })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn place_unsigned(_: &Paths, _: &Release, _: &std::path::Path, _: &Stop) -> std::result::Result<std::path::PathBuf, String> {
+    Err("this copy can't update itself".into())
+}
+
+/// Opens `app` once this process has exited (at most a minute's wait), like craft-update's
+/// restart helper.
+fn open_after_exit(app: &std::path::Path) -> std::result::Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("nur auf dem Mac".into());
+    }
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(r#"pid=$1; shift; i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; exec /usr/bin/open "$@""#)
+        .arg("sh")
+        .arg(std::process::id().to_string())
+        .arg(app);
+    craft_update::process::spawn_detached(cmd)
 }
 
 fn set_phase(c: &Ctx, phase: UpdatePhase, done: u64, total: u64) {
@@ -732,6 +910,16 @@ pub(crate) fn restart(c: &Ctx, p: &Value) -> Result<Value> {
                 return Err(Error::unsupported(text));
             }
         }
+        Pending::Open(app) => {
+            if let Err(e) = open_after_exit(&app) {
+                let text = format!("Die neue Version ist installiert, ließ sich aber nicht starten ({e}). Öffne AIS.ChatCraft bitte selbst.");
+                c.update(|st| {
+                    st.update.progress = None;
+                    st.update.error = Some(text.clone());
+                });
+                return Err(Error::unsupported(text));
+            }
+        }
         Pending::Test => {
             c.0.update_job.restarts.fetch_add(1, Ordering::SeqCst);
         }
@@ -766,9 +954,9 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         label: "Jetzt aktualisieren",
         group: "App",
         shortcut: None,
-        params: "",
+        params: "unsigned?: bool (nur nach der Warnung „nicht signiert“, solange update_status unsigned_offer zeigt: installiert ohne Signaturprüfung, mit Prüfsumme)",
         palette: true,
-        run: |c, _| Box::pin(async move { now(&c).await }),
+        run: |c, p| Box::pin(async move { now(&c, &p).await }),
     },
     CommandSpec {
         id: "app.update_later",

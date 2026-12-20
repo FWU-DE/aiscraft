@@ -220,6 +220,10 @@ pub struct UpdateState {
     pub error: Option<String>,
     /// The restart was started: the window closes so the new version can start.
     pub restart: bool,
+    /// The package failed only its signature check, and this copy is not signed by a publisher
+    /// either: after the warning in `error`, „Trotzdem installieren“ (`app.update_now` with
+    /// `unsigned: true`) may install it with the checksum check alone.
+    pub unsigned_offer: bool,
 }
 
 /// The running self-update.
