@@ -1025,7 +1025,7 @@ impl eframe::App for AisCraftApp {
         self.dock_rect = None;
         let front_view = self.state.active_view().cloned();
         let front = self.panel_artifact();
-        if front_view.is_some() || front.is_some() {
+        if front_view.is_some() || front.is_some() || self.state.panel.empty_open {
             let w = ui.available_width();
             layout.artifact_default = (w * 0.46).clamp(380.0, 760.0);
             let panel = egui::Panel::right("artifact")
@@ -1052,7 +1052,7 @@ impl eframe::App for AisCraftApp {
                     match (&front_view, &front) {
                         (Some(docked), _) => self.view_dock(ui, docked),
                         (None, Some(open)) => self.artifact_view(ui, open),
-                        (None, None) => {}
+                        (None, None) => self.panel_empty(ui),
                     }
                 });
             layout.artifact = Some(panel.response.rect);

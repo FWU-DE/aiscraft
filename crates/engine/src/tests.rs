@@ -1482,6 +1482,7 @@ fn every_command_has_a_functional_test() {
         include_str!("ext/tests.rs"),
         include_str!("ext/plugin_tests.rs"),
         include_str!("apps_tests.rs"),
+        include_str!("panel_tests.rs"),
         include_str!("archive_tests.rs"),
         include_str!("background_tests.rs"),
         include_str!("update_tests.rs"),

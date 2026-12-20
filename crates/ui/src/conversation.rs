@@ -185,6 +185,14 @@ impl AisCraftApp {
                     egui::Popup::menu(&more).show(|ui| self.chat_menu(ui, c, crate::chat_menu::Place::Header));
                 }
                 self.inbox_button(ui);
+                // The side panel on the right, also with nothing in it (it shows what goes there).
+                if self.state.panel.tabs.is_empty() {
+                    let (tip, color) =
+                        if self.state.panel.empty_open { ("Seitenleiste rechts schließen", t.accent) } else { ("Seitenleiste rechts öffnen", t.text2) };
+                    if crate::kit::icon_button(ui, &t, crate::icons::Icon::Panel, tip, color, 19.0, 36.0).clicked() {
+                        self.run("panel.toggle", json!({}));
+                    }
+                }
                 if conv.is_some() {
                     if crate::kit::icon_button(ui, &t, crate::icons::Icon::Share, "Chat als Datei speichern (Strg+Umschalt+E)", t.text2, 19.0, 36.0).clicked() {
                         self.export_dialog();

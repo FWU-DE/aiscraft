@@ -34,6 +34,10 @@ pub struct PanelTabs {
     pub tabs: Vec<PanelTab>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<PanelTab>,
+    /// Opened with nothing in it (`panel.toggle`): it shows the empty state. Gone as soon as a
+    /// tab opens, so closing the last tab closes the panel as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_open: bool,
 }
 
 impl State {
@@ -128,6 +132,10 @@ pub(crate) fn sync(s: &mut State, before: Option<&str>) {
             None => p.tabs.last().cloned(),
         };
     }
+    // Something is in it now: no longer the empty panel.
+    if !p.tabs.is_empty() {
+        p.empty_open = false;
+    }
     // A content in front is the one shown next to the chat.
     if let Some(PanelTab::Artifact { id }) = &p.active
         && s.open_artifact.as_deref() != Some(id.as_str())
@@ -170,7 +178,11 @@ pub(crate) async fn show(c: Ctx, p: Value) -> Result<Value> {
 /// `panel.close`: close a tab (the front one without params). A view closes; a content only
 /// leaves the panel and stays saved.
 pub(crate) async fn close(c: Ctx, p: Value) -> Result<Value> {
-    let Some(tab) = tab_param(&c.state(), &p)? else { return Ok(json!({"closed": false})) };
+    let Some(tab) = tab_param(&c.state(), &p)? else {
+        // No tab: the empty panel closes, if it is open.
+        let was_open = c.update(|s| std::mem::replace(&mut s.panel.empty_open, false));
+        return Ok(json!({"closed": was_open}));
+    };
     if !c.state().panel.tabs.contains(&tab) {
         return Ok(json!({"closed": false}));
     }
@@ -188,6 +200,20 @@ pub(crate) async fn close(c: Ctx, p: Value) -> Result<Value> {
         }),
     }
     Ok(json!({"closed": true}))
+}
+
+/// `panel.toggle`: open the side panel with nothing in it (its empty state), or close it again.
+/// With tabs in it the panel is open anyway and stays so.
+pub(crate) async fn toggle(c: Ctx, _p: Value) -> Result<Value> {
+    let open = c.update(|s| {
+        if s.panel.tabs.is_empty() {
+            s.panel.empty_open = !s.panel.empty_open;
+            s.panel.empty_open
+        } else {
+            true
+        }
+    });
+    Ok(json!({"open": open}))
 }
 
 /// `panel.next`: the next tab to the front (`back: true` the one before), round.
@@ -239,5 +265,14 @@ pub(crate) static COMMANDS: &[crate::CommandSpec] = &[
         params: "back?: bool (der vorige statt der nächste)",
         palette: true,
         run: |c, p| Box::pin(next(c, p)),
+    },
+    crate::CommandSpec {
+        id: "panel.toggle",
+        label: "Seitenleiste rechts ein/aus",
+        group: "Ansicht",
+        shortcut: None,
+        params: "",
+        palette: true,
+        run: |c, p| Box::pin(toggle(c, p)),
     },
 ];
