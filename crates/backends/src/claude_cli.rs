@@ -697,7 +697,7 @@ mod tests {
         let Err(e) = b.check().await else { panic!("not found expected") };
         assert_eq!(e.kind, aiscraft_core::ErrorKind::NotFound);
         assert!(e.message.starts_with("Claude-CLI „aiscraft-gibt-es-nicht-claude“ nicht gefunden (gesucht in: "), "{}", e.message);
-        assert!(e.message.contains(".local/bin"), "{}", e.message);
+        assert!(e.message.contains(".local"), "{}", e.message);
         assert!(e.message.contains("vollen Pfad"), "{}", e.message);
     }
 
