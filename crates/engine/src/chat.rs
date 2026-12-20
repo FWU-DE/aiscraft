@@ -853,7 +853,7 @@ const MAX_CITATIONS: usize = 200;
 /// At most this many model rounds per answer (each round may call tools).
 const MAX_TOOL_ROUNDS: usize = 10;
 
-fn new_answer(conv_id: &str, model_name: &str) -> Message {
+pub(crate) fn new_answer(conv_id: &str, model_name: &str) -> Message {
     Message {
         id: new_id(),
         conversation_id: conv_id.to_string(),

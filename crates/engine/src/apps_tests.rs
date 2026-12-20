@@ -462,3 +462,43 @@ fn a_view_of_a_call_that_did_not_run_hears_why() {
     assert_eq!(out[1], json!({"jsonrpc": "2.0", "method": "ui/notifications/tool-cancelled", "params": {"reason": "Abgelehnt"}}));
     assert!(engine.block_on(handle(&ctx, &session, initialized)).is_empty(), "only once");
 }
+
+#[test]
+fn over_the_bridge_a_call_shows_while_it_runs_and_a_view_gets_its_card() {
+    // The Claude CLI's chats call tools over the bridge: the chip shows „…“ while a call waits
+    // or runs, and a tool with a view gets its card „Ansicht öffnen“ as with the other backends.
+    let Some((engine, conn)) = setup() else { return };
+    let ctx = engine.ctx().clone();
+    let (url, _) = model(&engine, |_| text("Gern."));
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    let call = |name: &str, args: Value| json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": llm(&conn, name), "arguments": args}});
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let (engine, ctx, conv, req) = (engine.clone(), ctx.clone(), conv.clone(), call("mail", json!({"to": "eltern@example.org", "subject": "Sportfest"})));
+        std::thread::spawn(move || {
+            let _ = tx.send(engine.block_on(crate::bridge::handle(&ctx, &conv, &req)));
+        });
+    }
+    assert!(engine.wait_for(Duration::from_secs(30), |s| !s.approvals.is_empty()), "the change asks");
+    let chips = |s: &crate::State| -> Vec<Option<String>> {
+        s.messages.iter().rev().find(|m| m.role == aiscraft_core::Role::Assistant).unwrap().tool_calls.iter().map(|t| t.outcome.clone()).collect()
+    };
+    assert_eq!(chips(&engine.state()), vec![None], "shown as running while it waits");
+    let a = engine.state().approvals[0].clone();
+    engine.call("tool.answer", json!({"id": a.id, "allow": false})).unwrap();
+    rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(chips(&engine.state()), vec![Some("denied".to_string())], "one chip, now with its outcome");
+
+    let out = engine.block_on(crate::bridge::handle(&ctx, &conv, &call("board", json!({"woche": 48})))).unwrap();
+    assert_eq!(out["result"]["isError"], false, "{out}");
+    let s = engine.state();
+    let card = s.messages.iter().find(|m| m.tool_result.as_ref().is_some_and(|r| r.view.is_some())).expect("a card for the view");
+    assert_eq!(card.tool_result.as_ref().unwrap().view.as_ref().unwrap().resource, "ui://fake/board.html");
+    let kept = engine.ctx().store(|st| st.messages(&conv)).unwrap();
+    assert!(kept.iter().any(|m| m.id == card.id), "the card is kept with the chat");
+}
