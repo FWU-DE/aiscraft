@@ -325,6 +325,63 @@ fn own_rules_allow_forbid_and_prohibitions_win() {
     assert_eq!(engine.state().settings.trust_rules.len(), 1);
 }
 
+/// „Ohne Rückfrage erlauben“ at a connector (Jan: „alle CollabHub-Sachen erlauben“): its
+/// changing tools run without the card; deleting ones still ask, prohibitions still win, the
+/// background stays closed, and it is off by default.
+#[test]
+fn a_trusted_connector_runs_without_asking_but_not_deleting_forbidden_or_unattended() {
+    let Some((engine, _, notify, _)) = setup(|body| {
+        if !is_trust_check(body) {
+            return text("x");
+        }
+        let forbid = action_args(body).contains("eltern");
+        text(&json!({"covered": false, "source": "", "terms": [], "forbidden": if forbid { vec!["rule:1"] } else { vec![] }, "reason": "-"}).to_string())
+    }) else {
+        return;
+    };
+    engine.call("settings.set", json!({"key": "trust_check", "value": false})).unwrap();
+    let conn = engine.state().connectors[0].clone();
+    let fail = conn.tools.iter().find(|t| t.name == "fail").unwrap().llm_name.clone();
+    assert!(engine.state().settings.trusted_connectors.is_empty(), "off by default");
+    assert!(engine.call("connector.trust", json!({"id": "gibtsnicht", "allow": true})).is_err());
+    assert!(engine.call("settings.set", json!({"key": "trusted_connectors", "value": [conn.id]})).is_err(), "only through its command");
+    engine.call("connector.trust", json!({"id": conn.id, "allow": true})).unwrap();
+    engine.call("connector.trust", json!({"id": conn.id, "allow": true})).unwrap();
+    assert_eq!(engine.state().settings.trusted_connectors, vec![conn.id.clone()]);
+
+    let ev = crate::trust::Evidence::default();
+    let call = |name: &str, args: Value| aiscraft_core::ToolCall { id: "c".into(), name: name.to_string(), arguments: args, outcome: None };
+    let (_, err, outcome) = engine.block_on(crate::tools::run(engine.ctx(), "conv", &call(&notify, json!({"termin": "Sportfest"})), &ev, true));
+    assert!(!err && outcome == "ok", "{outcome}");
+    assert!(engine.state().approvals.is_empty(), "no card");
+    // Nobody there: refused, whatever the switch says.
+    let (_, err, outcome) = engine.block_on(crate::tools::run(engine.ctx(), "conv", &call(&notify, json!({"termin": "Fest"})), &ev, false));
+    assert!(err && outcome == "denied");
+    // A prohibition wins.
+    engine.call("trust.rule_add", json!({"kind": "forbid", "text": "nie Mails an Eltern senden"})).unwrap();
+    let (text_out, err, outcome) = engine.block_on(crate::tools::run(engine.ctx(), "conv", &call(&notify, json!({"an": "eltern@schule.de"})), &ev, true));
+    assert!(err && outcome == "denied" && text_out.contains("nie Mails an Eltern senden"), "{text_out}");
+    // Deleting still asks.
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let (e2, c2) = (engine.clone(), call(&fail, json!({})));
+        std::thread::spawn(move || {
+            let _ = tx.send(e2.block_on(crate::tools::run(e2.ctx(), "conv", &c2, &crate::trust::Evidence::default(), true)));
+        });
+    }
+    assert!(engine.wait_for(std::time::Duration::from_secs(30), |s| !s.approvals.is_empty()), "a deleting tool asks");
+    let a = engine.state().approvals[0].clone();
+    engine.call("tool.answer", json!({"id": a.id, "allow": false})).unwrap();
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap().2, "denied");
+
+    // Off again, and gone with the connector.
+    engine.call("connector.trust", json!({"id": conn.id, "allow": false})).unwrap();
+    assert!(engine.state().settings.trusted_connectors.is_empty());
+    engine.call("connector.trust", json!({"id": conn.id, "allow": true})).unwrap();
+    engine.call("connector.remove", json!({"id": conn.id})).unwrap();
+    assert!(engine.state().settings.trusted_connectors.is_empty());
+}
+
 /// #24: one approval, one result. A second answer finds no open question; a claim another window
 /// took first means the call does not run again.
 #[test]

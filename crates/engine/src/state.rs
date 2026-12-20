@@ -602,6 +602,10 @@ pub struct Settings {
     /// The owner's own rules for the trust check (#22); changed with `trust.rule_add` and
     /// `trust.rule_remove`.
     pub trust_rules: Vec<TrustRule>,
+    /// Connectors whose changing tools run without asking in a chat with the person (Jan's
+    /// „alle CollabHub-Sachen erlauben“): deleting tools and vault values still ask, prohibitions
+    /// still win, tasks and schedules still refuse. Changed with `connector.trust`.
+    pub trusted_connectors: Vec<String>,
     /// Backup models in order (#66): when a model request fails because of the model, the answer
     /// continues on the first one that may take it. Changed with `fallback.set`.
     pub fallback_models: Vec<crate::fallback::FallbackModel>,
@@ -683,6 +687,7 @@ impl Default for Settings {
             ai_label: "ais-chat".into(),
             ai_label_prompt: false,
             trust_rules: Vec::new(),
+            trusted_connectors: Vec::new(),
             fallback_models: Vec::new(),
             fallback_other_services: false,
             tray: true,

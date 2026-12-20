@@ -1269,6 +1269,17 @@ impl AisCraftApp {
                         if let Some(e) = &k.error {
                             ui.label(RichText::new(e).small().color(t.danger));
                         }
+                        // „Immer erlauben“ for a whole connector, off by default.
+                        if k.tools.iter().any(|x| !x.read_only) {
+                            let mut trusted = self.state.settings.trusted_connectors.contains(&k.id);
+                            if ui
+                                .checkbox(&mut trusted, "Ohne Rückfrage erlauben")
+                                .on_hover_text("Ändernde Werkzeuge dieses Konnektors laufen ohne Freigabekarte. Löschendes und Tresor-Einträge fragen weiter, deine Verbote gelten weiter, Aufgaben und Zeitpläne bleiben gesperrt.")
+                                .changed()
+                            {
+                                self.run("connector.trust", json!({"id": k.id, "allow": trusted}));
+                            }
+                        }
                         if !k.tools.is_empty() {
                             egui::CollapsingHeader::new(small_muted(&t, "Werkzeuge")).id_salt(("ktools", &k.id)).show(ui, |ui| {
                                 for tool in &k.tools {

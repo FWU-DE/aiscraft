@@ -538,6 +538,9 @@ static COMMANDS: &[CommandSpec] = &[
             if key == "trust_rules" {
                 return Err(Error::invalid("Regeln ändern trust.rule_add und trust.rule_remove"));
             }
+            if key == "trusted_connectors" {
+                return Err(Error::invalid("„Ohne Rückfrage“ ändert connector.trust"));
+            }
             if key == "fallback_models" || key == "fallback_other_services" {
                 return Err(Error::invalid("Ersatzmodelle ändert fallback.set"));
             }
@@ -700,6 +703,15 @@ static COMMANDS: &[CommandSpec] = &[
     ),
     cmd!("connector.remove", "Konnektor entfernen", "Konnektoren", None, "id: string", false, |c, p| Box::pin(crate::tools::remove(c, p))),
     cmd!("connector.toggle", "Konnektor ein/aus", "Konnektoren", None, "id: string, enabled: bool", false, |c, p| Box::pin(crate::tools::toggle(c, p))),
+    cmd!(
+        "connector.trust",
+        "Konnektor ohne Rückfrage erlauben",
+        "Konnektoren",
+        None,
+        "id: string, allow: bool (true: ändernde Werkzeuge laufen in Chats mit der Person ohne Rückfrage; Löschendes und Tresor-Einträge fragen weiter)",
+        false,
+        |c, p| Box::pin(crate::tools::trust_connector(c, p))
+    ),
     cmd!("connector.refresh", "Konnektor neu verbinden", "Konnektoren", None, "id: string", false, |c, p| Box::pin(crate::tools::refresh(c, p))),
     cmd!(
         "connector.catalog",
@@ -2045,6 +2057,7 @@ mod external_tests {
             "sandbox.set",
             "connector.add",
             "connector.toggle",
+            "connector.trust",
             "tool.answer",
             "tool.editing",
             "trust.rule_add",

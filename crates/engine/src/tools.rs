@@ -721,7 +721,9 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     let covered = trust
         .as_ref()
         .is_some_and(|t| t.covered && (t.rule.is_some() || (settings.auto_allow_covered && (!is_app || current.as_deref() == Some(t.source.as_str())))));
-    let auto = covered && !ready.tool.destructive && ready.secrets.is_empty();
+    // The owner trusts the whole connector (Einstellungen › Konnektoren › „ohne Rückfrage“).
+    let trusted = !is_app && settings.trusted_connectors.contains(&ready.conn.id);
+    let auto = (covered || trusted) && !ready.tool.destructive && ready.secrets.is_empty();
     // The same action ended uncertain before: the person checks first, nothing reruns on its own.
     let hash = args_hash(&call.arguments);
     if c.store(|st| st.uncertain_claim(conv, &call.name, &hash)).unwrap_or(true) {
@@ -735,6 +737,8 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     if auto {
         let why = match &trust {
             Some(t) if t.rule.is_some() => crate::action_log::Why::Rule(t.rule.clone().unwrap_or_default()),
+            Some(t) if covered => crate::action_log::Why::Request { source: t.source.clone(), quote: t.quote.clone() },
+            _ if trusted => crate::action_log::Why::Rule(format!("{} ohne Rückfrage erlaubt", ready.conn.name)),
             Some(t) => crate::action_log::Why::Request { source: t.source.clone(), quote: t.quote.clone() },
             None => crate::action_log::Why::Approved,
         };
@@ -1187,6 +1191,24 @@ pub(crate) async fn rule_remove(c: Ctx, p: Value) -> Result<Value> {
     Ok(json!({}))
 }
 
+/// „Ohne Rückfrage“ for one connector: its changing tools run without the card (never deleting
+/// ones or vault values, never without the person present).
+pub(crate) async fn trust_connector(c: Ctx, p: Value) -> Result<Value> {
+    let id = req_str(&p, "id")?;
+    let allow = p.get("allow").and_then(Value::as_bool).ok_or_else(|| Error::invalid("allow fehlt"))?;
+    if allow && !c.state().connectors.iter().any(|k| k.id == id) {
+        return Err(Error::not_found("Konnektor nicht gefunden"));
+    }
+    let mut settings = c.state().settings.clone();
+    settings.trusted_connectors.retain(|x| *x != id);
+    if allow {
+        settings.trusted_connectors.push(id);
+    }
+    c.store(|st| st.set_setting("settings", &serde_json::to_value(&settings)?))?;
+    c.update(|s| s.settings = settings);
+    Ok(json!({}))
+}
+
 // ---- presets --------------------------------------------------------------------------------
 
 /// Obsidian vaults from Obsidian's own list (`obsidian.json`), per platform.
@@ -1551,6 +1573,9 @@ pub(crate) async fn remove(c: Ctx, p: Value) -> Result<Value> {
         cl.close().await;
     }
     c.update(|s| s.connectors.retain(|v| v.id != id));
+    if c.state().settings.trusted_connectors.contains(&id) {
+        trust_connector(c, json!({"id": id, "allow": false})).await?;
+    }
     Ok(json!({}))
 }
 
