@@ -31,9 +31,9 @@ pub(crate) struct ToolRuntime {
     files: Mutex<HashMap<String, Vec<aiscraft_core::Attachment>>>,
     /// Views of tool results (#74) by call id, until the chat loop puts them on the tool message.
     views: Mutex<HashMap<String, aiscraft_core::ToolView>>,
-    /// Structured results of calls from a view, by call id, until the view that made the call
-    /// gets them (two views calling the same tool never get each other's).
-    structured: Mutex<HashMap<String, Value>>,
+    /// Structured results and `_meta` of calls from a view, by call id, until the view that made
+    /// the call gets them (two views calling the same tool never get each other's).
+    structured: Mutex<HashMap<String, ForView>>,
     /// Views open right now (#74), for host events.
     pub(crate) open_views: crate::apps::OpenViews,
     /// Checked pictures of connector results (#144) by call id, until the chat loop or the
@@ -1341,18 +1341,44 @@ pub(crate) async fn client(c: &Ctx, id: &str) -> Result<Arc<McpClient>> {
     client_for(c, id).await
 }
 
-/// Largest structured result kept for a view.
+/// Largest structured result (and `_meta`) kept for a view.
 const MAX_VIEW_STRUCTURED: usize = 256 * 1024;
+
+/// What a view gets of a result besides its text: `structuredContent` and `_meta`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ForView {
+    pub structured: Option<Value>,
+    pub meta: Option<Value>,
+}
+
+impl ForView {
+    fn of(res: &aiscraft_mcp::ToolResult) -> Self {
+        let capped = |v: &Option<Value>| v.clone().filter(|v| v.to_string().len() <= MAX_VIEW_STRUCTURED);
+        Self { structured: capped(&res.structured_content), meta: capped(&res.meta) }
+    }
+
+    /// Puts both into a result for the view (`structuredContent`, `_meta`).
+    pub(crate) fn add_to(self, result: &mut Value) {
+        let Some(o) = result.as_object_mut() else { return };
+        if let Some(sc) = self.structured {
+            o.insert("structuredContent".into(), sc);
+        }
+        if let Some(meta) = self.meta.filter(Value::is_object) {
+            o.insert("_meta".into(), meta);
+        }
+    }
+}
 
 /// A tool with a view (#74): remember where its view is, with the structured result it shows.
 fn remember_view(c: &Ctx, r: &Ready, res: &aiscraft_mcp::ToolResult) {
-    let structured = res.structured_content.clone().filter(|v| v.to_string().len() <= MAX_VIEW_STRUCTURED);
+    let extra = ForView::of(res);
     if let Some(uri) = &r.tool.ui_resource {
         let view = aiscraft_core::ToolView {
             connector: r.conn.id.clone(),
             tool: r.tool.name.clone(),
             resource: uri.clone(),
-            structured: structured.clone(),
+            structured: extra.structured.clone(),
+            meta: extra.meta.clone(),
             cancelled: None,
         };
         let mut views = c.0.tools.views.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1366,10 +1392,11 @@ fn remember_view(c: &Ctx, r: &Ready, res: &aiscraft_mcp::ToolResult) {
         if s.len() > 200 {
             s.clear();
         }
-        match structured {
-            Some(v) => s.insert(r.call.id.clone(), v),
-            None => s.remove(&r.call.id),
-        };
+        if extra == ForView::default() {
+            s.remove(&r.call.id);
+        } else {
+            s.insert(r.call.id.clone(), extra);
+        }
     }
 }
 
@@ -1378,16 +1405,16 @@ pub(crate) fn take_view(c: &Ctx, call_id: &str) -> Option<aiscraft_core::ToolVie
     c.0.tools.views.lock().unwrap_or_else(PoisonError::into_inner).remove(call_id)
 }
 
-/// The structured result of the view call `call_id`, taken out (once).
-fn take_structured(c: &Ctx, call_id: &str) -> Option<Value> {
-    c.0.tools.structured.lock().unwrap_or_else(PoisonError::into_inner).remove(call_id)
+/// The structured result and `_meta` of the view call `call_id`, taken out (once).
+fn take_structured(c: &Ctx, call_id: &str) -> ForView {
+    c.0.tools.structured.lock().unwrap_or_else(PoisonError::into_inner).remove(call_id).unwrap_or_default()
 }
 
 /// Tests: a structured result waiting for another view's call.
 #[cfg(test)]
 pub(crate) fn plant_structured(c: &Ctx, call_id: &str, v: Value) -> bool {
     let mut s = c.0.tools.structured.lock().unwrap_or_else(PoisonError::into_inner);
-    s.insert(call_id.to_string(), v);
+    s.insert(call_id.to_string(), ForView { structured: Some(v), meta: None });
     s.contains_key(call_id)
 }
 
@@ -1403,7 +1430,7 @@ const VIEW_CALL: &str = "view-";
 /// person behind it, so a read runs and everything else asks. Also gives the call's structured
 /// result, found by this call's own id, so a view never gets the result of another view's call
 /// of the same tool.
-pub(crate) async fn run_from_view(c: &Ctx, conv: &str, llm_name: &str, arguments: Value) -> (Outcome, Option<Value>) {
+pub(crate) async fn run_from_view(c: &Ctx, conv: &str, llm_name: &str, arguments: Value) -> (Outcome, ForView) {
     let call = ToolCall { id: format!("{VIEW_CALL}{}", new_id()), name: llm_name.to_string(), arguments, outcome: None };
     let ev = crate::trust::Evidence { from_view: true, ..Default::default() };
     let out = run(c, conv, &call, &ev, true).await;

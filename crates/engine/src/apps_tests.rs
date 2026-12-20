@@ -56,6 +56,11 @@ fn a_tool_with_a_view_gets_a_card_and_the_view_is_checked_before_it_opens() {
     assert_eq!((view.connector.as_str(), view.tool.as_str(), view.resource.as_str()), (conn.id.as_str(), "board", "ui://fake/board.html"));
     assert_eq!(view.structured.as_ref().unwrap()["termine"], 3);
     assert!(msg.content.contains("3 Termine"), "the text stays as the fallback");
+    // The result's `_meta` (a server's key for its view) goes to the view, never into the
+    // saved conversation and never to the model.
+    assert!(view.meta.as_ref().unwrap()["fake/embed"]["key"].as_str().unwrap().starts_with("schluessel-"));
+    assert!(!serde_json::to_string(&msg).unwrap().contains("schluessel-"));
+    assert!(!msg.content.contains("schluessel-"));
 
     // Loaded and checked: type, size, network only to the declared domain, no camera.
     let checked = engine.call("view.check", json!({"message": msg.id})).unwrap();
@@ -176,6 +181,7 @@ fn the_bridge_follows_the_approval_rules_and_stays_with_its_connector() {
     let out = send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "board", "arguments": {"woche": 49}}}));
     assert_eq!(out[0]["result"]["structuredContent"]["args"]["woche"], 49, "{out:?}");
     assert!(out[0]["result"]["structuredContent"].get("fremd").is_none());
+    assert!(out[0]["result"]["_meta"]["fake/embed"]["key"].is_string(), "a view's own call gets its _meta too");
     assert!(crate::tools::structured_waits(&ctx, other), "the other view's result is still there");
 
     // A view refused again and again is held back for a while, without asking the person.
@@ -618,7 +624,9 @@ fn a_view_opens_embedded_in_the_side_panel_over_the_same_bridge() {
     assert_eq!((init["id"].as_i64(), init["result"]["hostContext"]["theme"].as_str()), (Some(1), Some("dark")));
     view.from_view.send(json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"}).to_string()).unwrap();
     assert_eq!(recv()["method"], "ui/notifications/tool-input");
-    assert_eq!(recv()["params"]["structuredContent"]["termine"], 3);
+    let first = recv();
+    assert_eq!(first["params"]["structuredContent"]["termine"], 3);
+    assert!(first["params"]["_meta"]["fake/embed"]["key"].as_str().unwrap().starts_with("schluessel-"), "{first}");
 
     // Closing the panel tells the window, and the view is gone once the window lets go.
     assert_eq!(engine.call("view.close", json!({})).unwrap()["closed"], true);

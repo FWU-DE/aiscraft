@@ -270,9 +270,8 @@ async fn session_for(c: &Ctx, p: &Value) -> Result<(Session, CheckedView, String
     let arguments = s.messages.iter().flat_map(|m| m.tool_calls.iter()).find(|tc| tc.id == call_id).map(|tc| tc.arguments.clone()).unwrap_or(json!({}));
     let text = s.messages.iter().find(|m| m.id == message).map(|m| crate::tools::unwrap_untrusted(&m.content)).unwrap_or_default();
     let mut result = json!({"content": [{"type": "text", "text": text}]});
-    if let (Some(sc), Some(o)) = (view.structured.clone(), result.as_object_mut()) {
-        o.insert("structuredContent".into(), sc);
-    }
+    // `_meta` too: MCP Apps servers hand their view its keys there (CollabHub's document key).
+    crate::tools::ForView { structured: view.structured.clone(), meta: view.meta.clone() }.add_to(&mut result);
     let theme = match p.get("theme").and_then(Value::as_str) {
         Some("dark") => "dark",
         _ => "light",
@@ -830,7 +829,7 @@ pub(crate) fn cancelled_view(c: &Ctx, llm_name: &str, outcome: &str) -> Option<T
     s.connectors.iter().find_map(|k| {
         let t = k.tools.iter().find(|t| t.llm_name == llm_name)?;
         let resource = t.ui_resource.clone()?;
-        Some(ToolView { connector: k.id.clone(), tool: t.name.clone(), resource, structured: None, cancelled: Some(reason.into()) })
+        Some(ToolView { connector: k.id.clone(), tool: t.name.clone(), resource, structured: None, meta: None, cancelled: Some(reason.into()) })
     })
 }
 
@@ -924,14 +923,12 @@ pub(crate) async fn handle(c: &Ctx, s: &Session, msg: Value) -> Vec<Value> {
                 return vec![error(&id, -32000, "Diese Ansicht wurde gerade mehrmals abgelehnt; sie kann in einer Minute wieder fragen")];
             }
             // The same rules as the model's calls: reads run, the rest asks the person.
-            let ((text, is_error, outcome), structured) = crate::tools::run_from_view(c, &s.conversation, &tool.llm_name, args).await;
+            let ((text, is_error, outcome), extra) = crate::tools::run_from_view(c, &s.conversation, &tool.llm_name, args).await;
             if outcome == "denied" {
                 s.live().denials.push(std::time::Instant::now());
             }
             let mut result = json!({"content": [{"type": "text", "text": crate::tools::unwrap_untrusted(&text)}], "isError": is_error});
-            if let (Some(sc), Some(o)) = (structured, result.as_object_mut()) {
-                o.insert("structuredContent".into(), sc);
-            }
+            extra.add_to(&mut result);
             vec![reply(&id, result)]
         }
         "resources/read" => {

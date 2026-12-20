@@ -197,7 +197,7 @@ fn main() {
                     n if n.starts_with("board") => result(
                         &out,
                         &id,
-                        json!({"content": [{"type": "text", "text": format!("{n}: 3 Termine")}], "structuredContent": {"termine": 3, "args": args}}),
+                        json!({"content": [{"type": "text", "text": format!("{n}: 3 Termine")}], "structuredContent": {"termine": 3, "args": args}, "_meta": {"fake/embed": {"key": format!("schluessel-{n}")}}}),
                     ),
                     "huge" => {
                         // A line over the 16 MiB cap with this request's id, then the real answer.
