@@ -47,13 +47,13 @@ impl AisCraftApp {
         // else the connector's.
         let named = view_title(view.structured.as_ref());
         let title = named.as_ref().map(|x| format!("„{x}“")).unwrap_or_else(|| source.clone());
-        let open_here = self.state.docked_view.as_ref().is_some_and(|d| d.message == m.id);
+        let open_here = self.state.panel_views.iter().find(|d| d.message == m.id).map(|d| d.id);
         card(&t).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if open_here {
+                    if let Some(open) = open_here {
                         if ui.button("Schließen").on_hover_text("Die Ansicht neben dem Chat schließen").clicked() {
-                            self.run("view.close", json!({}));
+                            self.run("view.close", json!({"id": open}));
                         }
                     } else if crate::widgets::accent_button(ui, &t, "Neben dem Chat öffnen")
                         .on_hover_text("Öffnet abgeschottet in der Seitenleiste, ohne Netz außer den Adressen, die der Konnektor nennt. Aktionen daraus fragen wie sonst auch.")
@@ -69,7 +69,7 @@ impl AisCraftApp {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.vertical(|ui| {
                             ui.add(egui::Label::new(RichText::new(&title).strong()).truncate());
-                            let state = if open_here { "Neben dem Chat offen" } else { "Interaktive Ansicht" };
+                            let state = if open_here.is_some() { "Neben dem Chat offen" } else { "Interaktive Ansicht" };
                             let state = if named.is_some() { format!("{source} · {state}") } else { state.to_string() };
                             ui.add(egui::Label::new(small_muted(&t, state)).truncate());
                         });
@@ -101,9 +101,9 @@ impl AisCraftApp {
         self.views_seen.extend(fresh.iter().map(|(id, _)| id.clone()));
         // Opening takes a moment (the view is loaded and checked): all are marked first, so
         // the next frame does not open another one meanwhile. The newest wins.
-        if let Some((id, _)) = fresh.last().filter(|(_, ok)| *ok && live && self.state.docked_view.is_none()) {
+        if let Some((id, _)) = fresh.last().filter(|(_, ok)| *ok && live && self.state.panel_views.is_empty()) {
             let (theme, styles) = look(&self.tokens);
-            let place = if cfg!(any(target_os = "macos", target_os = "windows")) { "panel" } else { "docked" };
+            let place = view_place();
             self.run("view.open", json!({"message": id, "place": place, "theme": theme, "styles": styles}));
         }
     }
