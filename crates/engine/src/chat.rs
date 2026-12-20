@@ -1202,6 +1202,12 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         (Some(k), None) => Some(k.block()),
         (None, ctx) => ctx,
     };
+    // What a connector's view shows next to this chat, so „das Dokument“ means that one.
+    let context = match (crate::apps::open_view_note(&c, &conv_id), context) {
+        (Some(v), Some(ctx)) => Some(format!("{v}\n\n{ctx}")),
+        (Some(v), None) => Some(v),
+        (None, ctx) => ctx,
+    };
     // „Namen schützen“ (#55): the single point every request of this chat passes. The system
     // prompt and the context (memory, project instructions, recalled chats, an attached document)
     // are protected here, the messages per round below.
