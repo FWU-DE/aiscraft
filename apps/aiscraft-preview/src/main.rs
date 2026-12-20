@@ -1,5 +1,5 @@
 //! `aiscraft-preview --file <page.html> [--title <t>] [--watch-stdin]`
-//! `aiscraft-preview --file <view.html> --bridge [--connect <https://host>]… [--resource <https://host>]…`
+//! `aiscraft-preview --file <view.html> --bridge [--docked] [--connect <https://host>]… [--resource <https://host>]…`
 //!
 //! Shows one learning app (a local HTML file AIS.ChatCraft wrote into its data folder) in a
 //! single webview window, in its own process, so the main app never links a webview.
@@ -23,7 +23,11 @@
 //! `--connect` (requests) and `--resource` (scripts, styles, images, fonts), each checked again
 //! here: `https://host[:port]` or `https://*.host`, never `*`. Lines `{"aiscraft/window": …}`
 //! from the app steer the window instead (the size a view asked for, within caps; the small
-//! window on top for the `pip` display mode) and never reach the view.
+//! window on top for the `pip` display mode) and never reach the view. With `--docked` the window
+//! is the side panel of AIS.ChatCraft's main window: frameless, it lies where the app says
+//! (`dock`: place, on top while the app has the front, hidden while the app is minimized),
+//! until `undock` makes it a normal window again or `close` closes it. A docked window the app
+//! never places becomes a normal window after a few seconds.
 // No console window next to the preview on Windows (#58); stdin/stdout stay usable, the app
 // talks to the preview through pipes it creates itself.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -34,7 +38,8 @@ use std::borrow::Cow;
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
 
-use tao::dpi::LogicalSize;
+use aiscraft_core::web_sandbox::{BRIDGE_JS, NO_WEBRTC_JS, launch_label, launch_scheme, origin_of, same_origin};
+use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
@@ -48,32 +53,6 @@ const MAX_PAGE: u64 = 4 * 1024 * 1024;
 const MAX_MESSAGE: usize = 1024 * 1024;
 const MAX_DOMAINS: usize = 20;
 
-/// Stands in for `window.parent` of a view: posts go to the app, the app's answers come back as
-/// `message` events whose source is this stand-in.
-const BRIDGE_JS: &str = r#"(() => {
-  const host = { postMessage: (m) => { try { window.ipc.postMessage(typeof m === 'string' ? m : JSON.stringify(m)); } catch (e) {} } };
-  try { Object.defineProperty(window, 'parent', { get: () => host, configurable: false }); } catch (e) {}
-  Object.defineProperty(window, '__aiscraftDeliver', { value: (m) => {
-    const e = new MessageEvent('message', { data: m, origin: window.location.origin });
-    try { Object.defineProperty(e, 'source', { value: host }); } catch (_) {}
-    window.dispatchEvent(e);
-  }, writable: false, configurable: false });
-})();"#;
-
-/// Takes WebRTC away from the page: a peer connection would reach STUN servers past the policy
-/// (`connect-src` does not cover it) and tell them the device's addresses.
-const NO_WEBRTC_JS: &str = r#"(() => {
-  for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCIceCandidate', 'RTCSessionDescription', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCRtpTransceiver', 'RTCDtlsTransport', 'RTCIceTransport', 'RTCSctpTransport']) {
-    try { Object.defineProperty(window, k, { value: undefined, writable: false, configurable: false }); } catch (e) {}
-  }
-})();"#;
-
-/// WebView2's start arguments: wry's defaults, and WebRTC only through a proxy (there is none),
-/// so no UDP to STUN servers even if a page found a way around [`NO_WEBRTC_JS`].
-#[cfg(target_os = "windows")]
-const BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --webrtc-ip-handling-policy=disable_non_proxied_udp --force-webrtc-ip-handling-policy";
-
 /// The command line, read positionally: a flag that takes a value always takes the next
 /// argument, whatever it looks like, so a title like `--bridge` stays a title.
 #[derive(Debug, Default, PartialEq)]
@@ -83,6 +62,9 @@ struct Args {
     h5p: Option<String>,
     player: Option<String>,
     bridge: bool,
+    /// Start as the side panel of the main window: hidden and frameless until the app says
+    /// where the panel is (`{"aiscraft/window": {"dock": …}}`).
+    docked: bool,
     watch_stdin: bool,
     connect: Vec<String>,
     resources: Vec<String>,
@@ -102,6 +84,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--connect" => out.connect.push(value()?),
             "--resource" => out.resources.push(value()?),
             "--bridge" => out.bridge = true,
+            "--docked" => out.docked = true,
             "--watch-stdin" => out.watch_stdin = true,
             other => return Err(format!("unbekanntes Argument: {}", other.chars().filter(|c| !c.is_control()).take(40).collect::<String>())),
         }
@@ -115,32 +98,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 fn fail(msg: &str) -> ! {
     eprintln!("aiscraft-preview: {msg}");
     std::process::exit(2)
-}
-
-/// A label for this launch, new each time: the page's origin carries it, so no two windows
-/// (learning apps, H5P, connector views) ever share an origin, its storage or its grants.
-fn launch_label() -> String {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default());
-    format!("{:016x}", h.finish())
-}
-
-/// The scheme of this launch: `<base>-<label>` (lower case letters, digits and dashes, so it is
-/// also a valid host label for WebView2).
-fn launch_scheme(base: &str, label: &str) -> String {
-    format!("{base}-{label}")
-}
-
-/// Where a custom scheme lives: WebView2 maps custom schemes to `http://<name>.localhost`.
-fn origin_of(scheme: &str) -> String {
-    if cfg!(target_os = "windows") { format!("http://{scheme}.localhost") } else { format!("{scheme}://localhost") }
-}
-
-/// Navigation stays on the page's own origin (and its path), never a look-alike host.
-fn same_origin(url: &str, origin: &str) -> bool {
-    url.strip_prefix(origin).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Every permission a page asks for (microphone, camera, location, clipboard, notifications …)
@@ -172,6 +129,8 @@ const MAX_SIZE: (f64, f64) = (1600.0, 1200.0);
 /// The normal window and the small one on top (`pip`).
 const NORMAL_SIZE: (f64, f64) = (1100.0, 800.0);
 const PIP_SIZE: (f64, f64) = (420.0, 320.0);
+/// Largest side of the side panel (logical pixels).
+const MAX_DOCK: f64 = 8000.0;
 
 #[derive(Debug, PartialEq)]
 enum Steer {
@@ -179,7 +138,16 @@ enum Steer {
     Size(f64, f64),
     /// `true`: small and on top; `false`: the normal window.
     Pip(bool),
+    /// The side panel's place (logical screen pixels), on top or not, shown or not.
+    Dock { x: f64, y: f64, width: f64, height: f64, front: bool, visible: bool },
+    /// A normal window again.
+    Undock,
+    /// The app closed the side panel.
+    Close,
 }
+
+/// A docked window the app has not placed within this time becomes a normal window.
+const DOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 #[derive(Debug, PartialEq)]
 enum Incoming {
@@ -196,6 +164,25 @@ fn incoming(line: &str) -> Option<Incoming> {
     }
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     if let Some(w) = v.get(WINDOW_KEY) {
+        if w.get("undock").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Some(Incoming::Window(Steer::Undock));
+        }
+        if w.get("close").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Some(Incoming::Window(Steer::Close));
+        }
+        if let Some(d) = w.get("dock") {
+            // Anywhere on the screens (even left of or above the main one), never absurd.
+            let num = |k: &str| d.get(k).and_then(serde_json::Value::as_f64).filter(|x| x.is_finite() && x.abs() < 100_000.0);
+            let flag = |k: &str| d.get(k).and_then(serde_json::Value::as_bool).unwrap_or(true);
+            return Some(Incoming::Window(Steer::Dock {
+                x: num("x")?,
+                y: num("y")?,
+                width: num("width")?.clamp(1.0, MAX_DOCK),
+                height: num("height")?.clamp(1.0, MAX_DOCK),
+                front: flag("front"),
+                visible: flag("visible"),
+            }));
+        }
         if let Some(mode) = w.get("mode").and_then(serde_json::Value::as_str) {
             return match mode {
                 "pip" => Some(Incoming::Window(Steer::Pip(true))),
@@ -278,9 +265,12 @@ fn main() {
             let _ = proxy.send_event(UserEvent::ParentGone);
         });
     }
+    let docked = bridge && args.docked;
     let window = match WindowBuilder::new()
         .with_title(format!("{} – Vorschau (AIS.ChatCraft)", title.chars().filter(|c| !c.is_control()).take(80).collect::<String>()))
         .with_inner_size(LogicalSize::new(1100.0, 800.0))
+        .with_visible(!docked)
+        .with_decorations(!docked)
         .build(&event_loop)
     {
         Ok(w) => w,
@@ -300,7 +290,7 @@ fn main() {
     #[cfg(target_os = "windows")]
     let builder = {
         use wry::WebViewBuilderExtWindows as _;
-        builder.with_additional_browser_args(BROWSER_ARGS)
+        builder.with_additional_browser_args(aiscraft_core::web_sandbox::BROWSER_ARGS)
     };
     let mut builder = if let Some((content, player)) = h5p_dirs {
         let scheme = launch_scheme(h5p::SCHEME, &label);
@@ -374,18 +364,54 @@ fn main() {
         Err(e) => fail(&format!("Webview: {e}")),
     };
 
+    // Docked: the side panel, until the app makes it a window. `placed`: the app said where.
+    let mut docked = docked;
+    let mut placed = false;
+    let started = std::time::Instant::now();
+    let to_window = |window: &tao::window::Window| {
+        window.set_decorations(true);
+        window.set_always_on_top(false);
+        window.set_inner_size(LogicalSize::new(NORMAL_SIZE.0, NORMAL_SIZE.1));
+        window.set_visible(true);
+        window.set_focus();
+    };
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        *control_flow = if docked && !placed { ControlFlow::WaitUntil(started + DOCK_WAIT) } else { ControlFlow::Wait };
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(UserEvent::ParentGone) => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. }
+            | Event::UserEvent(UserEvent::ParentGone)
+            | Event::UserEvent(UserEvent::Window(Steer::Close)) => *control_flow = ControlFlow::Exit,
             Event::UserEvent(UserEvent::Deliver(js)) => {
                 let _ = webview.evaluate_script(&js);
             }
-            Event::UserEvent(UserEvent::Window(Steer::Size(w, h))) => window.set_inner_size(LogicalSize::new(w, h)),
+            // The panel keeps the place the app gives it.
+            Event::UserEvent(UserEvent::Window(Steer::Size(w, h))) if !docked => window.set_inner_size(LogicalSize::new(w, h)),
             Event::UserEvent(UserEvent::Window(Steer::Pip(pip))) => {
+                if docked {
+                    docked = false;
+                    window.set_decorations(true);
+                    window.set_visible(true);
+                }
                 window.set_always_on_top(pip);
                 let (w, h) = if pip { PIP_SIZE } else { NORMAL_SIZE };
                 window.set_inner_size(LogicalSize::new(w, h));
+            }
+            Event::UserEvent(UserEvent::Window(Steer::Dock { x, y, width, height, front, visible })) if docked => {
+                placed = true;
+                window.set_outer_position(LogicalPosition::new(x, y));
+                window.set_inner_size(LogicalSize::new(width, height));
+                // On top only while AIS.ChatCraft has the front, so it never covers other programs.
+                window.set_always_on_top(front && visible);
+                window.set_visible(visible);
+            }
+            Event::UserEvent(UserEvent::Window(Steer::Undock)) if docked => {
+                docked = false;
+                to_window(&window);
+            }
+            // Never placed: a normal window instead of an invisible one.
+            Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) if docked && !placed => {
+                docked = false;
+                to_window(&window);
             }
             _ => {}
         }
@@ -410,6 +436,8 @@ mod tests {
         let a = args(&["--file", "a.html", "--title", "--connect", "--watch-stdin"]).unwrap();
         assert_eq!(a.title.as_deref(), Some("--connect"));
         assert!(a.connect.is_empty() && a.watch_stdin);
+        assert!(args(&["--file", "v.html", "--bridge", "--docked"]).unwrap().docked);
+        assert!(!args(&["--file", "v.html", "--bridge"]).unwrap().docked);
         let a = args(&["--file", "v.html", "--title", "Kalender", "--bridge", "--connect", "https://api.example.org", "--resource", "https://cdn.example.org"])
             .unwrap();
         assert!(a.bridge && a.connect == ["https://api.example.org"] && a.resources == ["https://cdn.example.org"]);
@@ -478,6 +506,15 @@ mod tests {
         assert_eq!(incoming(r#"{"aiscraft/window":{"width":500,"height":400}}"#), Some(Incoming::Window(Steer::Size(500.0, 400.0))));
         assert_eq!(incoming(r#"{"aiscraft/window":{"width":99999,"height":1}}"#), Some(Incoming::Window(Steer::Size(MAX_SIZE.0, MIN_SIZE.1))));
         assert_eq!(incoming(r#"{"aiscraft/window":{"mode":"pip"}}"#), Some(Incoming::Window(Steer::Pip(true))));
+        // The side panel: place, front and shown; undock and close.
+        assert_eq!(
+            incoming(r#"{"aiscraft/window":{"dock":{"x":-1200,"y":40,"width":99999,"height":600,"front":false}}}"#),
+            Some(Incoming::Window(Steer::Dock { x: -1200.0, y: 40.0, width: MAX_DOCK, height: 600.0, front: false, visible: true }))
+        );
+        assert_eq!(incoming(r#"{"aiscraft/window":{"undock":true}}"#), Some(Incoming::Window(Steer::Undock)));
+        assert_eq!(incoming(r#"{"aiscraft/window":{"close":true}}"#), Some(Incoming::Window(Steer::Close)));
+        assert_eq!(incoming(r#"{"aiscraft/window":{"dock":{"x":"links","y":0,"width":10,"height":10}}}"#), None);
+        assert_eq!(incoming(r#"{"aiscraft/window":{"dock":{"x":1e300,"y":0,"width":10,"height":10}}}"#), None);
         assert_eq!(incoming(r#"{"aiscraft/window":{"mode":"fullscreen"}}"#), Some(Incoming::Window(Steer::Pip(false))));
         for bad in [
             r#"{"aiscraft/window":{"mode":"inline"}}"#,

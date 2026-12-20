@@ -86,6 +86,7 @@ use serde_json::Value;
 
 pub use accounts::{BUILTIN_GOOGLE_CLIENT_ID, BUILTIN_MICROSOFT_CLIENT_ID, CatalogEntry, CatalogField, catalog as connector_catalog, catalog_categories};
 pub use aiscraft_backends::SESSION_COOKIE;
+pub use apps::EmbeddedView;
 pub use artifacts::{change_blocks, doc_replace, doc_text, markdown_html, merge_states};
 pub use attach::{AIS_ACCEPTS, AttachmentPreview, RangeKind};
 pub use background::{BackgroundState, System as BackgroundSystem, TRAY_HINT, keep_awake_wanted, what_stops};
@@ -626,6 +627,12 @@ impl Engine {
 
     pub fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
         self._rt.block_on(f)
+    }
+
+    /// A connector view opened as the embedded side panel (`view.open` with `place: panel`),
+    /// for the window to show in its sandboxed webview; taken once.
+    pub fn take_embedded_view(&self) -> Option<EmbeddedView> {
+        apps::take_embedded(self.ctx())
     }
 }
 

@@ -136,6 +136,13 @@ pub struct AisCraftApp {
     /// Pictures still to decode this frame, so a full grid never stalls one frame.
     pub(crate) decode_budget: usize,
     last_current: Option<String>,
+    /// The side panel of a connector view: where its content goes (this frame) and the place
+    /// last sent to the view's window.
+    pub(crate) dock_rect: Option<egui::Rect>,
+    pub(crate) dock_sent: Option<serde_json::Value>,
+    /// The side panel's view embedded as a sandboxed webview (macOS, Windows).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) embedded: Option<crate::embedded_view::Panel>,
     pub(crate) artifact: Option<crate::artifact_panel::ArtifactView>,
     /// Contents in their own window (#75): their views and what the windows did.
     pub(crate) windows: crate::windows::Windows,
@@ -344,6 +351,10 @@ impl AisCraftApp {
             persona_textures: Default::default(),
             decode_budget: 0,
             last_current: None,
+            dock_rect: None,
+            dock_sent: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            embedded: None,
             artifact: None,
             windows: Default::default(),
             in_window: None,
@@ -999,6 +1010,18 @@ impl eframe::App for AisCraftApp {
 
         self.sync_artifact();
         self.sync_windows();
+        // A connector's view as the side panel (#74): its own window lies over this panel.
+        self.dock_rect = None;
+        if let Some(docked) = self.state.docked_view.clone() {
+            let w = ui.available_width();
+            egui::Panel::right("view-dock")
+                .resizable(true)
+                .show_separator_line(false)
+                .default_size((w * 0.4).clamp(340.0, 640.0))
+                .size_range(280.0..=(w - 360.0).max(300.0))
+                .frame(frames.panel)
+                .show(ui, |ui| self.view_dock(ui, &docked));
+        }
         if let Some(open) = self.panel_artifact() {
             let w = ui.available_width();
             layout.artifact_default = (w * 0.46).clamp(380.0, 760.0);
@@ -1052,6 +1075,7 @@ impl eframe::App for AisCraftApp {
         self.dialogs(&ctx);
         self.palette_ui(&ctx);
         layout.overlay = self.dialog.is_some() || self.manual.is_some() || self.palette.is_some() || self.state.citation.is_some();
+        self.sync_view_panel(&ctx, frame, layout.overlay || self.state.settings_view.open);
         self.panel_layout = layout;
         self.artifact_windows(&ctx, frame);
 

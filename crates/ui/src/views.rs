@@ -1,5 +1,7 @@
 //! The card under a connector tool's result that has an interactive view (MCP Apps, #74). The
-//! view opens in the separate preview window, never in this app. What an open view puts into
+//! view opens as the side panel: on macOS and Windows a sandboxed webview embedded over the panel
+//! (`embedded_view`, AGENTS.md: HTML only sandboxed), elsewhere the separate preview window lying
+//! frameless over it; „Als Fenster“ shows it in the preview window of its own. What an open view puts into
 //! the chat shows as an entry of its own, marked as coming from the view, not from the person.
 
 use aiscraft_core::Message;
@@ -41,7 +43,10 @@ impl AisCraftApp {
                     if ui.button("Ansicht öffnen").clicked() {
                         // The look's colours go along, so the view fits in.
                         let (theme, styles) = look(&t);
-                        self.run("view.open", json!({"message": m.id, "theme": theme, "styles": styles}));
+                        // The side panel: embedded where the system webview can live in this
+                        // window, else the preview window docked over it.
+                        let place = if cfg!(any(target_os = "macos", target_os = "windows")) { "panel" } else { "docked" };
+                        self.run("view.open", json!({"message": m.id, "place": place, "theme": theme, "styles": styles}));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(format!("Ansicht von {source}")).strong()).truncate());
@@ -53,9 +58,107 @@ impl AisCraftApp {
             }
             ui.label(small_muted(
                 &t,
-                "Öffnet in einem eigenen Fenster, ohne Netz außer den Adressen, die der Konnektor nennt. Aktionen daraus fragen wie sonst auch.",
+                "Öffnet abgeschottet in der Seitenleiste, ohne Netz außer den Adressen, die der Konnektor nennt. Aktionen daraus fragen wie sonst auch.",
             ));
         });
+    }
+
+    /// The side panel of a docked view: its name and buttons on top; below, the place the
+    /// view's own window covers (a note shows while it loads or when it is hidden).
+    pub(crate) fn view_dock(&mut self, ui: &mut Ui, docked: &aiscraft_engine::DockedView) {
+        let t = self.tokens.clone();
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("✕").on_hover_text("Ansicht schließen").clicked() {
+                    self.run("view.close", json!({}));
+                }
+                if ui.small_button("Als Fenster").on_hover_text("Die Ansicht in einem eigenen Fenster zeigen").clicked() {
+                    let (theme, styles) = look(&t);
+                    self.run("view.undock", json!({"theme": theme, "styles": styles}));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&docked.title).strong()).truncate());
+                });
+            });
+        });
+        ui.separator();
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Ansicht wird geladen …", egui::FontId::proportional(13.0), t.muted);
+        ui.allocate_rect(rect, egui::Sense::hover());
+        self.dock_rect = Some(rect);
+    }
+
+    /// The side panel's view this frame: the embedded webview placed over the panel (shown,
+    /// fed with what the engine says, closed with the panel), or the docked preview window told
+    /// where the panel is.
+    #[allow(unused_variables)]
+    pub(crate) fn sync_view_panel(&mut self, ctx: &egui::Context, frame: &eframe::Frame, covered: bool) {
+        let docked = self.state.docked_view.clone();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        match docked.as_ref().filter(|d| d.embedded) {
+            Some(d) => {
+                if self.embedded.as_ref().map(|p| p.id) != Some(d.id) {
+                    self.embedded = None;
+                    if let Some(view) = self.engine.take_embedded_view().filter(|v| v.id == d.id) {
+                        match crate::embedded_view::Panel::open(frame, view) {
+                            Ok(p) => self.embedded = Some(p),
+                            Err(e) => {
+                                log::warn!("Seitenleiste: {e}");
+                                self.run("view.close", json!({}));
+                            }
+                        }
+                    }
+                }
+                let zoom = ctx.zoom_factor();
+                let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                let rect = self.dock_rect;
+                if let Some(p) = &mut self.embedded {
+                    if p.deliver() {
+                        match rect {
+                            Some(r) => p.place(
+                                egui::Rect::from_min_max((r.min.to_vec2() * zoom).to_pos2(), (r.max.to_vec2() * zoom).to_pos2()),
+                                !covered && !minimized,
+                            ),
+                            None => p.place(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)), false),
+                        }
+                    } else {
+                        self.embedded = None;
+                    }
+                }
+            }
+            None => self.embedded = None,
+        }
+        if docked.is_some_and(|d| !d.embedded) {
+            self.sync_dock(ctx, covered);
+        } else {
+            self.dock_sent = None;
+        }
+    }
+
+    /// Tell the docked view's window where the panel is now: on the screen, on top while this
+    /// window has the front, hidden while it is minimized or something lies over the panel.
+    pub(crate) fn sync_dock(&mut self, ctx: &egui::Context, covered: bool) {
+        let Some(rect) = self.dock_rect else {
+            self.dock_sent = None;
+            return;
+        };
+        let (inner, focused, minimized) =
+            ctx.input(|i| (i.viewport().inner_rect, i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
+        let Some(inner) = inner else { return };
+        // egui points are logical pixels times the app's zoom.
+        let z = ctx.zoom_factor();
+        let place = json!({
+            "x": ((inner.min.x + rect.min.x) * z).round(),
+            "y": ((inner.min.y + rect.min.y) * z).round(),
+            "width": (rect.width() * z).round(),
+            "height": (rect.height() * z).round(),
+            "front": focused,
+            "visible": !minimized && !covered,
+        });
+        if self.dock_sent.as_ref() != Some(&place) {
+            self.run("view.dock", place.clone());
+            self.dock_sent = Some(place);
+        }
     }
 
     /// What an open view put into the chat (`ui/message`, `ui/update-model-context`).

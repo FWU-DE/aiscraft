@@ -95,10 +95,20 @@ pub fn cli_ended(code: Option<i32>, last_output: &str) -> Error {
     Error::network(msg)
 }
 
-/// The conversation so far as one prompt: earlier turns as a transcript, the last user message
-/// as the request, attachments as content blocks.
+/// Longest earlier tool result in the transcript; the CLI runs this turn's tools itself.
+const MAX_EARLIER_TOOL: usize = 4000;
+
+/// The conversation so far as one prompt: earlier turns as a transcript (with the results of
+/// earlier tool calls, capped, so ids and titles from them stay known), the last user message as
+/// the request, attachments as content blocks.
 pub fn input_message(req: &ChatRequest) -> Value {
-    let msgs: Vec<&Message> = req.messages.iter().filter(|m| m.role == Role::User || (m.role == Role::Assistant && !m.content.is_empty())).collect();
+    let msgs: Vec<&Message> =
+        req.messages.iter().filter(|m| m.role == Role::User || (matches!(m.role, Role::Assistant | Role::Tool) && !m.content.is_empty())).collect();
+    // Tool results after the last request belong to this turn; the CLI has them itself.
+    let mut msgs = msgs;
+    while msgs.last().is_some_and(|m| m.role == Role::Tool) {
+        msgs.pop();
+    }
     let (last, earlier) = match msgs.split_last() {
         Some((l, e)) if l.role == Role::User => (Some(*l), e),
         _ => (None, msgs.as_slice()),
@@ -107,6 +117,16 @@ pub fn input_message(req: &ChatRequest) -> Value {
     if !earlier.is_empty() {
         text.push_str("<bisheriger_verlauf>\n");
         for m in earlier {
+            if m.role == Role::Tool {
+                let name: String =
+                    m.tool_result.as_ref().map(|r| r.name.as_str()).unwrap_or("").chars().filter(|c| c.is_alphanumeric() || " ·-_.".contains(*c)).collect();
+                let mut body: String = m.content.chars().take(MAX_EARLIER_TOOL).collect();
+                if m.content.chars().count() > MAX_EARLIER_TOOL {
+                    body.push_str(" …");
+                }
+                text.push_str(&format!("<Werkzeug name=\"{name}\">\n{body}\n</Werkzeug>\n"));
+                continue;
+            }
             let who = if m.role == Role::User { "Person" } else { "Assistent" };
             text.push_str(&format!("<{who}>\n{}\n</{who}>\n", crate::anthropic::text_with_files(m)));
         }
@@ -536,6 +556,38 @@ mod tests {
         assert!(text.contains("<Person>\nHallo\n</Person>"));
         assert!(text.contains("<Assistent>\nHi!\n</Assistent>"));
         assert!(text.ends_with("Und jetzt?"));
+    }
+
+    #[test]
+    fn earlier_tool_results_stay_in_the_transcript_this_turns_do_not() {
+        let tool = |c: &str| {
+            let mut t = m(Role::Tool, c);
+            t.tool_result = Some(aiscraft_core::ToolResultInfo { name: "CollabHub · Öffnen\"".into(), ..Default::default() });
+            t
+        };
+        let req = ChatRequest {
+            conversation_id: "c".into(),
+            model: "claude-haiku-5-5".into(),
+            system: None,
+            messages: vec![
+                m(Role::User, "Leg ein Dokument an"),
+                tool(&format!("{{\"id\":\"d-42\",\"title\":\"Neues Dokument\"}}{}", "x".repeat(5000))),
+                m(Role::Assistant, "Erledigt."),
+                m(Role::User, "Schreib 3 Witze hinein"),
+                tool("schon in dieser Runde"),
+            ],
+            tools: vec![],
+            tool_bridge: None,
+            persona: None,
+            web: false,
+            effort: None,
+        };
+        let v = input_message(&req);
+        let text = v.pointer("/message/content/0/text").and_then(Value::as_str).unwrap();
+        assert!(text.contains("<Werkzeug name=\"CollabHub · Öffnen\">\n{\"id\":\"d-42\""), "{text}");
+        assert!(text.contains(" …\n</Werkzeug>") && text.len() < 4800, "capped");
+        assert!(text.ends_with("Schreib 3 Witze hinein"));
+        assert!(!text.contains("schon in dieser Runde"));
     }
 
     #[test]

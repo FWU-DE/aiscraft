@@ -236,6 +236,10 @@ pub struct ToolView {
     /// The tool's structured result, for the view (capped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured: Option<serde_json::Value>,
+    /// The result's `_meta`, for the view only (capped). Never saved: servers put short-lived
+    /// keys there, so after a restart the view opens without them.
+    #[serde(skip)]
+    pub meta: Option<serde_json::Value>,
     /// Why the call did not run (refused, not asked, cut off midway): the view gets
     /// `ui/notifications/tool-cancelled` instead of a result.
     #[serde(default, skip_serializing_if = "Option::is_none")]

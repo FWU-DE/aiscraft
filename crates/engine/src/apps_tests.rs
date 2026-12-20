@@ -56,6 +56,11 @@ fn a_tool_with_a_view_gets_a_card_and_the_view_is_checked_before_it_opens() {
     assert_eq!((view.connector.as_str(), view.tool.as_str(), view.resource.as_str()), (conn.id.as_str(), "board", "ui://fake/board.html"));
     assert_eq!(view.structured.as_ref().unwrap()["termine"], 3);
     assert!(msg.content.contains("3 Termine"), "the text stays as the fallback");
+    // The result's `_meta` (a server's key for its view) goes to the view, never into the
+    // saved conversation and never to the model.
+    assert!(view.meta.as_ref().unwrap()["fake/embed"]["key"].as_str().unwrap().starts_with("schluessel-"));
+    assert!(!serde_json::to_string(&msg).unwrap().contains("schluessel-"));
+    assert!(!msg.content.contains("schluessel-"));
 
     // Loaded and checked: type, size, network only to the declared domain, no camera.
     let checked = engine.call("view.check", json!({"message": msg.id})).unwrap();
@@ -176,6 +181,7 @@ fn the_bridge_follows_the_approval_rules_and_stays_with_its_connector() {
     let out = send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "board", "arguments": {"woche": 49}}}));
     assert_eq!(out[0]["result"]["structuredContent"]["args"]["woche"], 49, "{out:?}");
     assert!(out[0]["result"]["structuredContent"].get("fremd").is_none());
+    assert!(out[0]["result"]["_meta"]["fake/embed"]["key"].is_string(), "a view's own call gets its _meta too");
     assert!(crate::tools::structured_waits(&ctx, other), "the other view's result is still there");
 
     // A view refused again and again is held back for a while, without asking the person.
@@ -501,4 +507,132 @@ fn over_the_bridge_a_call_shows_while_it_runs_and_a_view_gets_its_card() {
     assert_eq!(card.tool_result.as_ref().unwrap().view.as_ref().unwrap().resource, "ui://fake/board.html");
     let kept = engine.ctx().store(|st| st.messages(&conv)).unwrap();
     assert!(kept.iter().any(|m| m.id == card.id), "the card is kept with the chat");
+}
+
+/// Jan: the view as a side panel. The main window has no web engine, so the view's own window
+/// lies over a panel it keeps free and follows it (`view.dock`); one view at a time, the one
+/// before becomes a window; „Als Fenster“ and closing; while docked the view's size requests do
+/// not move the panel, and the small window on top (`pip`) leaves it.
+#[test]
+fn a_view_docks_as_the_side_panel_and_its_window_follows() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Some((engine, conn)) = setup() else { return };
+    let ctx = engine.ctx().clone();
+    // Two views, each served over in-memory pipes; `lines` reads what goes to its window.
+    let open = |title: &str| {
+        let mut session = session_for(&conn, "board", "conv");
+        session.title = title.into();
+        let attached = crate::apps::attach(&ctx, &session).unwrap();
+        let id = attached.id();
+        let (app_side, view_side) = tokio::io::duplex(1 << 16);
+        let (app_in, app_out) = tokio::io::split(app_side);
+        let ctx2 = ctx.clone();
+        ctx.spawn(async move { crate::apps::serve(&ctx2, attached, session, app_in, app_out).await });
+        let (view_in, view_out) = tokio::io::split(view_side);
+        (id, tokio::io::BufReader::new(view_in).lines(), view_out)
+    };
+    let (first, mut first_lines, _first_out) = open("Kalender · erste");
+    let (second, mut second_lines, mut second_out) = open("Kalender · zweite");
+    let recv = |lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>| -> Value {
+        let line = engine.block_on(async { tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await }).expect("a line in time").unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let place = json!({"x": 900.4, "y": 80, "width": 420, "height": 700, "front": true, "visible": true});
+
+    // Nothing docked: nothing to place.
+    assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], false);
+    crate::apps::dock(&ctx, first, "m1", false);
+    assert_eq!(engine.state().docked_view.as_ref().map(|d| (d.id, d.title.as_str())), Some((first, "Kalender · erste")));
+    assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], true);
+    assert_eq!(
+        recv(&mut first_lines),
+        json!({"aiscraft/window": {"dock": {"x": 900.0, "y": 80.0, "width": 420.0, "height": 700.0, "front": true, "visible": true}}})
+    );
+    assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], false, "the same place goes out once");
+    assert!(engine.call("view.dock", json!({"x": "rechts"})).is_err());
+
+    // The next view takes the panel; the first becomes a window of its own.
+    crate::apps::dock(&ctx, second, "m2", false);
+    assert_eq!(recv(&mut first_lines), json!({"aiscraft/window": {"undock": true}}));
+    assert_eq!(engine.state().docked_view.as_ref().map(|d| d.id), Some(second));
+    // Hidden while the main window is minimized: a new place.
+    engine.call("view.dock", json!({"x": 900, "y": 80, "width": 420, "height": 700, "front": false, "visible": false})).unwrap();
+    assert_eq!(recv(&mut second_lines)["aiscraft/window"]["dock"]["visible"], false);
+    // Its size requests do not move the panel (the ping's answer comes first).
+    let mut send = |v: Value| engine.block_on(async { second_out.write_all(format!("{v}\n").as_bytes()).await.unwrap() });
+    send(json!({"jsonrpc": "2.0", "method": "ui/notifications/size-changed", "params": {"width": 500, "height": 300}}));
+    send(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}));
+    assert_eq!(recv(&mut second_lines)["id"], 1);
+
+    // „Als Fenster“: the panel goes, the window stays.
+    assert_eq!(engine.call("view.undock", json!({})).unwrap()["undocked"], true);
+    assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"undock": true}}));
+    assert!(engine.state().docked_view.is_none());
+    assert_eq!(engine.call("view.undock", json!({})).unwrap()["undocked"], false);
+
+    // Closing the panel closes the view.
+    crate::apps::dock(&ctx, second, "m2", false);
+    assert_eq!(engine.call("view.close", json!({})).unwrap()["closed"], true);
+    assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"close": true}}));
+    assert!(engine.state().docked_view.is_none());
+
+    // The small window on top leaves the panel.
+    crate::apps::dock(&ctx, second, "m2", false);
+    send(json!({"jsonrpc": "2.0", "id": 2, "method": "ui/request-display-mode", "params": {"mode": "pip"}}));
+    assert_eq!(recv(&mut second_lines)["result"]["mode"], "pip");
+    assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"mode": "pip"}}));
+    assert!(engine.state().docked_view.is_none());
+
+    // A view that closes leaves the panel empty.
+    crate::apps::dock(&ctx, first, "m1", false);
+    drop(first_lines);
+    drop(_first_out);
+    assert!(engine.wait_for(Duration::from_secs(10), |s| s.docked_view.is_none()), "gone with its window");
+}
+
+/// Jan: „gleich echte Webview“. A view opened as the embedded side panel needs no window of the
+/// engine: the main window takes the checked page with its policy and talks to it over the same
+/// bridge (the same rules as the preview's); closing the panel closes the view.
+#[test]
+fn a_view_opens_embedded_in_the_side_panel_over_the_same_bridge() {
+    let Some((engine, conn)) = setup() else { return };
+    let board = llm(&conn, "board");
+    let b2 = board.clone();
+    let (url, _) =
+        model(&engine, move |body| if last_role(body) == "tool" { text("Hier sind die Termine.") } else { calls(&[(b2.as_str(), json!({"woche": 48}))]) });
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Zeig mir die Termine der Woche"})).unwrap();
+    let msg = engine.state().messages.iter().find(|m| m.tool_result.as_ref().is_some_and(|r| r.view.is_some())).unwrap().id.clone();
+
+    assert!(engine.call("view.open", json!({"message": msg, "place": "irgendwo"})).is_err());
+    assert_eq!(engine.call("view.open", json!({"message": msg, "place": "panel", "theme": "dark"})).unwrap()["shown_in"], "panel");
+    let docked = engine.state().docked_view.clone().expect("in the side panel");
+    assert!(docked.embedded && docked.message == msg && docked.title.starts_with("Kalender"));
+    let view = engine.take_embedded_view().expect("for the window");
+    assert!(engine.take_embedded_view().is_none(), "taken once");
+    assert_eq!(view.id, docked.id);
+    assert!(view.html.contains("<") && view.csp.contains("connect-src https://api.example.org;") && view.csp.contains("default-src 'none'"));
+
+    // The bridge: initialize answers with the look; a garbage line is dropped.
+    let recv = || -> Value { serde_json::from_str(&view.to_view.recv_timeout(Duration::from_secs(10)).expect("a line in time")).unwrap() };
+    view.from_view.send("kein json".into()).unwrap();
+    view.from_view.send(json!({"jsonrpc": "2.0", "id": 1, "method": "ui/initialize", "params": {}}).to_string()).unwrap();
+    let init = recv();
+    assert_eq!((init["id"].as_i64(), init["result"]["hostContext"]["theme"].as_str()), (Some(1), Some("dark")));
+    view.from_view.send(json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"}).to_string()).unwrap();
+    assert_eq!(recv()["method"], "ui/notifications/tool-input");
+    let first = recv();
+    assert_eq!(first["params"]["structuredContent"]["termine"], 3);
+    assert!(first["params"]["_meta"]["fake/embed"]["key"].as_str().unwrap().starts_with("schluessel-"), "{first}");
+
+    // Closing the panel tells the window, and the view is gone once the window lets go.
+    assert_eq!(engine.call("view.close", json!({})).unwrap()["closed"], true);
+    assert_eq!(recv(), json!({"aiscraft/window": {"close": true}}));
+    assert!(engine.state().docked_view.is_none());
+    drop(view);
+    let ctx = engine.ctx().clone();
+    assert!(engine.wait_for(Duration::from_secs(10), |_| crate::apps::open_count(&ctx) == 0), "the view closed");
 }

@@ -165,6 +165,9 @@ pub struct ToolResult {
     /// The tool ran but failed; the content says why. The model should see this, not a crash.
     pub is_error: bool,
     pub structured_content: Option<Value>,
+    /// The result's `_meta` (an object): for the host and the tool's view, never for the model.
+    /// MCP Apps servers put short-lived keys for their view here.
+    pub meta: Option<Value>,
 }
 
 impl ToolResult {
@@ -174,6 +177,7 @@ impl ToolResult {
             content,
             is_error: v.get("isError").and_then(Value::as_bool).unwrap_or(false),
             structured_content: v.get("structuredContent").filter(|s| !s.is_null()).cloned(),
+            meta: v.get("_meta").filter(|m| m.is_object()).cloned(),
         }
     }
 
@@ -355,6 +359,14 @@ mod tests {
         assert!(matches!(&r.content[4], Content::Unknown { .. }));
         assert_eq!(ToolResult::parse(&json!({"structuredContent": {"n": 1}})).text(), r#"{"n":1}"#);
         assert_eq!(ToolResult::parse(&json!("nope")), ToolResult::default());
+    }
+
+    #[test]
+    fn a_results_meta_is_kept_for_the_view_but_not_shown_to_the_model() {
+        let r = ToolResult::parse(&json!({"content": [{"type": "text", "text": "offen"}], "_meta": {"werkzeuge/embed": {"key": "k"}}}));
+        assert_eq!(r.meta.as_ref().unwrap()["werkzeuge/embed"]["key"], "k");
+        assert!(!r.model_text().contains("werkzeuge/embed"));
+        assert!(ToolResult::parse(&json!({"content": [], "_meta": "kaputt"})).meta.is_none());
     }
 
     #[test]
