@@ -69,18 +69,18 @@ pub fn command(program: &str) -> tokio::process::Command {
     c
 }
 
-/// Where [`search_dirs`] looks, shortened for a message: `~` for the home folder.
+/// The folders [`search_dirs`] adds to `PATH`, shortened for a message (`~` for the home
+/// folder). `PATH` itself can be long and says little, so a message names it only as „PATH“.
 pub fn searched_for_message() -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let shown: Vec<String> = search_dirs()
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    let shown: Vec<String> = with_install_dirs(Vec::new(), home.as_deref())
         .iter()
         .map(|d| match home.as_deref().and_then(|h| d.strip_prefix(h).ok()) {
             Some(rest) => format!("~/{}", rest.display()),
             None => d.display().to_string(),
         })
-        .take(12)
         .collect();
-    shown.join(", ")
+    format!("PATH, {}", shown.join(", "))
 }
 
 fn is_file(p: &Path) -> bool {
