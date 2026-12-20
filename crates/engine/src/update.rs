@@ -609,8 +609,7 @@ pub(crate) async fn now(c: &Ctx, p: &Value) -> Result<Value> {
     c.spawn(async move {
         let job = ctx.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let result =
-                if unsigned { install_unsigned(&job, &release, test.as_ref(), &stop) } else { install(&job, &release, test.as_ref(), &stop) };
+            let result = if unsigned { install_unsigned(&job, &release, test.as_ref(), &stop) } else { install(&job, &release, test.as_ref(), &stop) };
             // Asked here, off the async threads: `codesign` looks at the running copy.
             let offer = !unsigned && matches!(&result, Err(e) if failed_signature_only(e)) && may_skip_signature(test.as_ref());
             (result, offer)
