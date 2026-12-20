@@ -88,22 +88,40 @@ impl AisCraftApp {
     pub(crate) fn auto_open_view(&mut self) {
         let Some(conv) = self.state.current.clone() else { return };
         let live = self.state.is_generating(&conv);
-        let fresh: Vec<String> = self
+        let fresh: Vec<(String, bool)> = self
             .state
             .messages
             .iter()
-            .filter(|m| m.conversation_id == conv && m.tool_result.as_ref().is_some_and(|r| r.view.as_ref().is_some_and(|v| v.cancelled.is_none())))
-            .map(|m| m.id.clone())
-            .filter(|id| !self.views_seen.contains(id))
+            .filter(|m| m.conversation_id == conv && !self.views_seen.contains(&m.id))
+            .filter_map(|m| {
+                let v = m.tool_result.as_ref()?.view.as_ref().filter(|v| v.cancelled.is_none())?;
+                Some((m.id.clone(), self.view_may_open_itself(v)))
+            })
             .collect();
-        self.views_seen.extend(fresh.iter().cloned());
+        self.views_seen.extend(fresh.iter().map(|(id, _)| id.clone()));
         // Opening takes a moment (the view is loaded and checked): all are marked first, so
         // the next frame does not open another one meanwhile. The newest wins.
-        if let Some(id) = fresh.last().filter(|_| live && self.state.docked_view.is_none()) {
+        if let Some((id, _)) = fresh.last().filter(|(_, ok)| *ok && live && self.state.docked_view.is_none()) {
             let (theme, styles) = look(&self.tokens);
             let place = if cfg!(any(target_os = "macos", target_os = "windows")) { "panel" } else { "docked" };
             self.run("view.open", json!({"message": id, "place": place, "theme": theme, "styles": styles}));
         }
+    }
+
+    /// Whether a view may open without a click: its connector is trusted („Ohne Rückfrage
+    /// erlauben“), or its tool changes something, so the call went through the trust check or
+    /// the person's yes. A read-only call runs unasked; a page it smuggled in (prompt injection)
+    /// waits for the button.
+    fn view_may_open_itself(&self, v: &aiscraft_core::ToolView) -> bool {
+        if self.state.settings.trusted_connectors.contains(&v.connector) {
+            return true;
+        }
+        self.state
+            .connectors
+            .iter()
+            .find(|k| k.id == v.connector)
+            .and_then(|k| k.tools.iter().find(|x| x.name == v.tool))
+            .is_some_and(|x| !x.read_only)
     }
 
     /// The side panel of a docked view: its name and buttons on top; below, the place the
