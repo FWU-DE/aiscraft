@@ -298,7 +298,8 @@ fn install_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm").join("versions").join("node"))
             .map(|d| d.flatten().map(|e| e.path().join("bin")).filter(|p| p.is_dir()).collect())
             .unwrap_or_default();
-        nvm.sort_by(|a, b| b.cmp(a));
+        // Newest first by version number (`v22` before `v9`), not as text.
+        nvm.sort_by(|a, b| nvm_version(b).cmp(&nvm_version(a)).then_with(|| b.cmp(a)));
         dirs.extend(nvm.into_iter().take(4));
         if cfg!(windows) {
             dirs.push(home.join("AppData").join("Roaming").join("npm"));
@@ -309,6 +310,15 @@ fn install_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/usr/local/bin"));
     }
     dirs
+}
+
+/// The version of an nvm Node folder (`…/v22.11.0/bin` → `[22, 11, 0]`) for sorting; a name
+/// that is no version gives an empty list and sorts last.
+fn nvm_version(bin: &Path) -> Vec<u64> {
+    let name = bin.parent().and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or_default();
+    let digits = name.strip_prefix('v').unwrap_or(name);
+    let parts: Option<Vec<u64>> = digits.split('.').map(|p| p.parse().ok()).collect();
+    parts.unwrap_or_default()
 }
 
 /// `path` followed by [`install_dirs`], each once, as a `PATH` value; `None` when it can't be
@@ -333,11 +343,11 @@ mod tests {
     use super::*;
 
     /// A Dock-started app's PATH keeps its order; the install folders follow, nothing twice,
-    /// and the newest nvm Node comes before older ones.
+    /// and the newest nvm Node (by version number) comes before older ones.
     #[test]
     fn the_search_path_adds_install_folders() {
         let home = std::env::temp_dir().join(format!("aiscraft-mcp-home-{}", std::process::id()));
-        for v in ["v18.20.0", "v22.11.0"] {
+        for v in ["v9.11.2", "v18.20.0", "v22.11.0", "system"] {
             std::fs::create_dir_all(home.join(".nvm/versions/node").join(v).join("bin")).unwrap();
         }
         let base = std::env::join_paths([PathBuf::from("/usr/bin"), home.join(".local").join("bin")]).unwrap();
@@ -347,6 +357,8 @@ mod tests {
         assert_eq!(dirs.iter().filter(|d| **d == home.join(".local").join("bin")).count(), 1);
         let pos = |v: &str| dirs.iter().position(|d| *d == home.join(".nvm/versions/node").join(v).join("bin"));
         assert!(pos("v22.11.0").is_some() && pos("v22.11.0") < pos("v18.20.0"), "{dirs:?}");
+        // By number, not as text: v9 is older than v18 (#272); a non-version name comes last.
+        assert!(pos("v18.20.0") < pos("v9.11.2") && pos("v9.11.2") < pos("system"), "{dirs:?}");
         if !cfg!(windows) {
             assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         }

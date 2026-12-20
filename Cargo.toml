@@ -6,6 +6,8 @@ members = ["crates/*", "apps/*", "xtask"]
 version = "0.11.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+# At least 1.77.2: from there Rust escapes arguments for `.cmd`/`.bat` on Windows safely
+# (CVE-2024-24576, "BatBadBut"); connectors like `npx.cmd` rely on it.
 rust-version = "1.95"
 # Nothing here goes to crates.io (cargo-deny then accepts dependencies by path without a version).
 publish = false
