@@ -260,7 +260,7 @@ Plug-ins erweitern AIS.ChatCraft, ohne es neu zu bauen. Sie folgen dem offenen F
 
 ### Ansichten von Konnektoren
 
-Manche Konnektoren liefern zu einem Ergebnis eine kleine Oberfläche, etwa einen Kalender zum Auswählen oder eine Tabelle zum Filtern (MCP Apps, wie in Claude Desktop). Unter dem Ergebnis erscheint dann die Karte **Ansicht öffnen**. Die Ansicht öffnet im eigenen Vorschaufenster, nie im Hauptfenster, in den Farben deines Looks.
+Manche Konnektoren liefern zu einem Ergebnis eine kleine Oberfläche, etwa einen Kalender zum Auswählen oder eine Tabelle zum Filtern (MCP Apps, wie in Claude Desktop). Unter dem Ergebnis erscheint dann die Karte **Ansicht öffnen**. Die Ansicht öffnet als **Seitenleiste** rechts im Hauptfenster, in den Farben deines Looks. Technisch ist das weiter das abgeschottete Vorschaufenster, das ohne Rahmen über der Leiste liegt und ihr folgt. **Als Fenster** löst sie als eigenes Fenster, ✕ schließt sie. Öffnest du eine zweite Ansicht, nimmt sie die Leiste, die erste wird ein eigenes Fenster.
 
 - Netz gibt es dort nur zu den Adressen, die der Konnektor ausdrücklich nennt, sonst keins. Ansichten, die beliebiges Netz (`*`), unverschlüsseltes `http`, fremde eingebettete Seiten, den falschen Typ oder mehr als 2 MB verlangen, öffnet AIS.ChatCraft nicht. Kamera, Mikrofon und Standort gibt es nie.
 - Aktionen aus der Ansicht laufen wie Aufrufe des Modells: Lesendes direkt, alles andere fragt mit genau den Angaben. Eine Ansicht erreicht nur Werkzeuge ihres eigenen Konnektors. Links aus der Ansicht öffnen erst, wenn du auf „Im Browser öffnen“ klickst.

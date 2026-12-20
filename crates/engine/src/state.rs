@@ -14,6 +14,10 @@ pub struct State {
     pub settings_view: SettingsView,
     /// The citation opened from an answer (#39): the passage where it stands.
     pub citation: Option<crate::citations::CitationView>,
+    /// The connector view shown as the side panel (MCP Apps, #74): its window lies over the
+    /// panel the main window keeps free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docked_view: Option<DockedView>,
     /// The search in the open chat (Strg+F, #41).
     pub find: Option<crate::find::FindState>,
     /// „Entdecken“: tab, kind, search, sort order and filters, for this run (`explore.*`).
@@ -151,6 +155,13 @@ pub struct State {
 
 /// Whether the settings lie over the current view (#228). The window opens or closes them
 /// when `seq` moves and reports when the person closes them, so `app.settings` can toggle.
+/// The view in the side panel: its number among the open views and its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockedView {
+    pub id: u64,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SettingsView {
     pub open: bool,

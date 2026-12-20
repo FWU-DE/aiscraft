@@ -215,6 +215,12 @@ pub(crate) struct Live {
     /// When the person (or the rules) refused calls of this view, newest last; a view that
     /// keeps asking after refusals is held back ([`MAX_DENIALS`] per [`DENIAL_WINDOW`]).
     pub denials: Vec<std::time::Instant>,
+    /// Shown as the side panel of the main window (docked), not as a window of its own.
+    pub docked: bool,
+    /// The open view's number ([`OpenViews`]), set when it is attached.
+    pub view_id: Option<u64>,
+    /// The panel's place last sent, so the same place goes out only once.
+    pub dock_sent: Option<Value>,
 }
 
 /// Refused calls of one view within [`DENIAL_WINDOW`] after which its calls are refused without
@@ -313,7 +319,107 @@ pub(crate) struct Attached {
 impl Drop for Attached {
     fn drop(&mut self) {
         self.ctx.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner).retain(|v| v.id != self.id);
+        let id = self.id;
+        self.ctx.update(|s| {
+            if s.docked_view.as_ref().is_some_and(|d| d.id == id) {
+                s.docked_view = None;
+            }
+        });
     }
+}
+
+impl Attached {
+    /// The open view's number.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+// ---- the side panel (docked view) -----------------------------------------------------------
+//
+// The main app has no web engine (AGENTS.md), so a view never renders inside it. As the side
+// panel, the view's own window (still the separate, locked-down preview) loses its frame and
+// lies exactly over a panel the main window keeps free on the right; the main window tells it
+// where that is (`view.dock`) whenever it moves, changes size, is hidden or loses the front.
+// At most one view is docked: a newly opened one takes the panel, the one before becomes a
+// window of its own.
+
+/// Dock the open view `id` as the side panel; the view docked before becomes a window.
+pub(crate) fn dock(c: &Ctx, id: u64) {
+    let list = c.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut title = None;
+    for v in list.iter() {
+        let mut live = v.session.live();
+        if v.id == id {
+            live.docked = true;
+            live.dock_sent = None;
+            title = Some(v.session.title.clone());
+        } else if live.docked {
+            live.docked = false;
+            live.dock_sent = None;
+            let _ = v.events.try_send(window(json!({"undock": true})));
+        }
+    }
+    drop(list);
+    if let Some(title) = title {
+        c.update(|s| s.docked_view = Some(crate::DockedView { id, title }));
+    }
+}
+
+/// The docked view leaves the panel (`close`: it closes, else it becomes a window of its own).
+fn undock(c: &Ctx, close: bool) -> bool {
+    let list = c.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut found = false;
+    for v in list.iter() {
+        let mut live = v.session.live();
+        if live.docked {
+            live.docked = false;
+            live.dock_sent = None;
+            found = true;
+            let _ = v.events.try_send(window(if close { json!({"close": true}) } else { json!({"undock": true}) }));
+        }
+    }
+    drop(list);
+    c.update(|s| s.docked_view = None);
+    found
+}
+
+/// Where the panel is, in logical screen pixels, and whether the view lies on top of the main
+/// window (it has the front) and is shown at all (not while the window is minimized or a dialog
+/// lies over the panel).
+fn dock_place(p: &Value) -> Result<Value> {
+    let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|x| x.is_finite() && x.abs() < 100_000.0);
+    let (Some(x), Some(y), Some(w), Some(h)) = (num("x"), num("y"), num("width"), num("height")) else {
+        return Err(Error::invalid("x, y, width und height (Zahlen) fehlen"));
+    };
+    let front = p.get("front").and_then(Value::as_bool).unwrap_or(true);
+    let visible = p.get("visible").and_then(Value::as_bool).unwrap_or(true) && w >= 1.0 && h >= 1.0;
+    Ok(json!({"x": x.round(), "y": y.round(), "width": w.round().max(1.0), "height": h.round().max(1.0), "front": front, "visible": visible}))
+}
+
+/// `view.dock`: the place of the side panel; the docked view's window follows it.
+pub(crate) async fn dock_cmd(c: Ctx, p: Value) -> Result<Value> {
+    let place = dock_place(&p)?;
+    let list = c.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut sent = false;
+    for v in list.iter() {
+        let mut live = v.session.live();
+        if live.docked && live.dock_sent.as_ref() != Some(&place) && v.events.try_send(window(json!({"dock": place}))).is_ok() {
+            live.dock_sent = Some(place.clone());
+            sent = true;
+        }
+    }
+    Ok(json!({"sent": sent}))
+}
+
+/// `view.undock`: the side panel's view becomes a window of its own.
+pub(crate) async fn undock_cmd(c: Ctx, _p: Value) -> Result<Value> {
+    Ok(json!({"undocked": undock(&c, false)}))
+}
+
+/// `view.close`: the side panel's view closes.
+pub(crate) async fn close_cmd(c: Ctx, _p: Value) -> Result<Value> {
+    Ok(json!({"closed": undock(&c, true)}))
 }
 
 /// Register a view as open; refused when too many are open already.
@@ -324,6 +430,7 @@ pub(crate) fn attach(c: &Ctx, session: &Session) -> Result<Attached> {
         return Err(Error::refused(format!("Höchstens {MAX_OPEN_VIEWS} Ansichten gleichzeitig; schließe erst eine")));
     }
     let id = views.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    session.live().view_id = Some(id);
     let (tx, rx) = tokio::sync::mpsc::channel(EVENT_QUEUE);
     list.push(OpenView { id, session: session.clone(), events: tx });
     Ok(Attached { ctx: c.clone(), id, events: rx })
@@ -351,12 +458,14 @@ pub(crate) async fn open(c: Ctx, p: Value) -> Result<Value> {
         return Ok(json!({"shown_in": "none"}));
     };
     let attached = attach(&c, &session)?;
+    let view_id = attached.id();
     let dir = c.0.open_dir.clone();
     crate::disk::create_dir(&dir)?;
     let path = dir.join(format!("ansicht-{}.html", crate::new_id()));
     crate::disk::write(&path, checked.html.as_bytes())?;
     let mut cmd = tokio::process::Command::new(&bin);
-    cmd.args(crate::learn::preview_args(&[std::ffi::OsStr::new("--file"), path.as_os_str()], &title)).arg("--bridge");
+    // It starts as the side panel (hidden until the main window says where that is).
+    cmd.args(crate::learn::preview_args(&[std::ffi::OsStr::new("--file"), path.as_os_str()], &title)).arg("--bridge").arg("--docked");
     for d in &checked.connect {
         cmd.arg("--connect").arg(d);
     }
@@ -373,6 +482,7 @@ pub(crate) async fn open(c: Ctx, p: Value) -> Result<Value> {
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(Error::unsupported("Die Vorschau (aiscraft-preview) hat keine Verbindung"));
     };
+    dock(&c, view_id);
     let ctx = c.clone();
     c.spawn(async move {
         serve(&ctx, attached, session, stdout, stdin).await;
@@ -659,6 +769,10 @@ pub(crate) async fn handle(c: &Ctx, s: &Session, msg: Value) -> Vec<Value> {
                     return Vec::new();
                 }
                 live.size = Some(size);
+                // The side panel keeps its place; the size counts once it is a window again.
+                if live.docked {
+                    return Vec::new();
+                }
                 vec![window(json!({"width": size.0, "height": size.1}))]
             }
             _ => Vec::new(),
@@ -778,6 +892,13 @@ pub(crate) async fn handle(c: &Ctx, s: &Session, msg: Value) -> Vec<Value> {
             }
             live.mode = asked.to_string();
             live.size = None;
+            // The small window on top leaves the side panel.
+            if live.docked {
+                live.docked = false;
+                live.dock_sent = None;
+                drop(live);
+                c.update(|st| st.docked_view = None);
+            }
             vec![
                 reply(&id, json!({"mode": asked})),
                 window(json!({"mode": asked})),
@@ -837,6 +958,33 @@ pub(crate) static COMMANDS: &[crate::CommandSpec] = &[
         params: "url: string (https)",
         palette: false,
         run: |c, p| Box::pin(open_link(c, p)),
+    },
+    crate::CommandSpec {
+        id: "view.dock",
+        label: "Seitenleiste der Ansicht platzieren",
+        group: "Konnektoren",
+        shortcut: None,
+        params: "x, y, width, height: Zahl (logische Bildschirmpixel), front?: bool, visible?: bool. Das Fenster der angedockten Ansicht folgt der Seitenleiste",
+        palette: false,
+        run: |c, p| Box::pin(dock_cmd(c, p)),
+    },
+    crate::CommandSpec {
+        id: "view.undock",
+        label: "Ansicht als eigenes Fenster",
+        group: "Konnektoren",
+        shortcut: None,
+        params: "",
+        palette: false,
+        run: |c, p| Box::pin(undock_cmd(c, p)),
+    },
+    crate::CommandSpec {
+        id: "view.close",
+        label: "Ansicht in der Seitenleiste schließen",
+        group: "Konnektoren",
+        shortcut: None,
+        params: "",
+        palette: false,
+        run: |c, p| Box::pin(close_cmd(c, p)),
     },
 ];
 

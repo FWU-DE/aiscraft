@@ -502,3 +502,84 @@ fn over_the_bridge_a_call_shows_while_it_runs_and_a_view_gets_its_card() {
     let kept = engine.ctx().store(|st| st.messages(&conv)).unwrap();
     assert!(kept.iter().any(|m| m.id == card.id), "the card is kept with the chat");
 }
+
+/// Jan: the view as a side panel. The main window has no web engine, so the view's own window
+/// lies over a panel it keeps free and follows it (`view.dock`); one view at a time, the one
+/// before becomes a window; „Als Fenster“ and closing; while docked the view's size requests do
+/// not move the panel, and the small window on top (`pip`) leaves it.
+#[test]
+fn a_view_docks_as_the_side_panel_and_its_window_follows() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Some((engine, conn)) = setup() else { return };
+    let ctx = engine.ctx().clone();
+    // Two views, each served over in-memory pipes; `lines` reads what goes to its window.
+    let open = |title: &str| {
+        let mut session = session_for(&conn, "board", "conv");
+        session.title = title.into();
+        let attached = crate::apps::attach(&ctx, &session).unwrap();
+        let id = attached.id();
+        let (app_side, view_side) = tokio::io::duplex(1 << 16);
+        let (app_in, app_out) = tokio::io::split(app_side);
+        let ctx2 = ctx.clone();
+        ctx.spawn(async move { crate::apps::serve(&ctx2, attached, session, app_in, app_out).await });
+        let (view_in, view_out) = tokio::io::split(view_side);
+        (id, tokio::io::BufReader::new(view_in).lines(), view_out)
+    };
+    let (first, mut first_lines, _first_out) = open("Kalender · erste");
+    let (second, mut second_lines, mut second_out) = open("Kalender · zweite");
+    let recv = |lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>| -> Value {
+        let line = engine.block_on(async { tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await }).expect("a line in time").unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let place = json!({"x": 900.4, "y": 80, "width": 420, "height": 700, "front": true, "visible": true});
+
+    // Nothing docked: nothing to place.
+    assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], false);
+    crate::apps::dock(&ctx, first);
+    assert_eq!(engine.state().docked_view.as_ref().map(|d| (d.id, d.title.as_str())), Some((first, "Kalender · erste")));
+    assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], true);
+    assert_eq!(
+        recv(&mut first_lines),
+        json!({"aiscraft/window": {"dock": {"x": 900.0, "y": 80.0, "width": 420.0, "height": 700.0, "front": true, "visible": true}}})
+    );
+    assert_eq!(engine.call("view.dock", place.clone()).unwrap()["sent"], false, "the same place goes out once");
+    assert!(engine.call("view.dock", json!({"x": "rechts"})).is_err());
+
+    // The next view takes the panel; the first becomes a window of its own.
+    crate::apps::dock(&ctx, second);
+    assert_eq!(recv(&mut first_lines), json!({"aiscraft/window": {"undock": true}}));
+    assert_eq!(engine.state().docked_view.as_ref().map(|d| d.id), Some(second));
+    // Hidden while the main window is minimized: a new place.
+    engine.call("view.dock", json!({"x": 900, "y": 80, "width": 420, "height": 700, "front": false, "visible": false})).unwrap();
+    assert_eq!(recv(&mut second_lines)["aiscraft/window"]["dock"]["visible"], false);
+    // Its size requests do not move the panel (the ping's answer comes first).
+    let mut send = |v: Value| engine.block_on(async { second_out.write_all(format!("{v}\n").as_bytes()).await.unwrap() });
+    send(json!({"jsonrpc": "2.0", "method": "ui/notifications/size-changed", "params": {"width": 500, "height": 300}}));
+    send(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}));
+    assert_eq!(recv(&mut second_lines)["id"], 1);
+
+    // „Als Fenster“: the panel goes, the window stays.
+    assert_eq!(engine.call("view.undock", json!({})).unwrap()["undocked"], true);
+    assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"undock": true}}));
+    assert!(engine.state().docked_view.is_none());
+    assert_eq!(engine.call("view.undock", json!({})).unwrap()["undocked"], false);
+
+    // Closing the panel closes the view.
+    crate::apps::dock(&ctx, second);
+    assert_eq!(engine.call("view.close", json!({})).unwrap()["closed"], true);
+    assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"close": true}}));
+    assert!(engine.state().docked_view.is_none());
+
+    // The small window on top leaves the panel.
+    crate::apps::dock(&ctx, second);
+    send(json!({"jsonrpc": "2.0", "id": 2, "method": "ui/request-display-mode", "params": {"mode": "pip"}}));
+    assert_eq!(recv(&mut second_lines)["result"]["mode"], "pip");
+    assert_eq!(recv(&mut second_lines), json!({"aiscraft/window": {"mode": "pip"}}));
+    assert!(engine.state().docked_view.is_none());
+
+    // A view that closes leaves the panel empty.
+    crate::apps::dock(&ctx, first);
+    drop(first_lines);
+    drop(_first_out);
+    assert!(engine.wait_for(Duration::from_secs(10), |s| s.docked_view.is_none()), "gone with its window");
+}
