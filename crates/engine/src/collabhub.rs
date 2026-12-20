@@ -251,15 +251,7 @@ pub(crate) fn board_elements(els: &[aiscraft_board::Element]) -> (Vec<Value>, Ve
                     }
                     match (start, end) {
                         (None, None) => {
-                            let pts: Vec<Value> = e
-                                .points
-                                .chunks_exact(2)
-                                .take(200)
-                                .filter_map(|p| match p {
-                                    [x, y] => Some(json!([num(*x), num(*y)])),
-                                    _ => None,
-                                })
-                                .collect();
+                            let pts: Vec<Value> = e.points.as_chunks::<2>().0.iter().take(200).map(|[x, y]| json!([num(*x), num(*y)])).collect();
                             if pts.len() < 2 {
                                 continue;
                             }
