@@ -116,12 +116,7 @@ impl AisCraftApp {
         if self.state.settings.trusted_connectors.contains(&v.connector) {
             return true;
         }
-        self.state
-            .connectors
-            .iter()
-            .find(|k| k.id == v.connector)
-            .and_then(|k| k.tools.iter().find(|x| x.name == v.tool))
-            .is_some_and(|x| !x.read_only)
+        self.state.connectors.iter().find(|k| k.id == v.connector).and_then(|k| k.tools.iter().find(|x| x.name == v.tool)).is_some_and(|x| !x.read_only)
     }
 
     /// The side panel of a docked view: its name and buttons on top; below, the place the
