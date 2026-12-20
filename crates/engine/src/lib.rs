@@ -40,6 +40,7 @@ mod mcp_auth;
 mod memory;
 pub mod office;
 mod onboarding;
+pub mod panel;
 mod pictures;
 pub mod privacy;
 mod proactive;
@@ -631,8 +632,8 @@ impl Engine {
 
     /// A connector view opened as the embedded side panel (`view.open` with `place: panel`),
     /// for the window to show in its sandboxed webview; taken once.
-    pub fn take_embedded_view(&self) -> Option<EmbeddedView> {
-        apps::take_embedded(self.ctx())
+    pub fn take_embedded_view(&self, id: u64) -> Option<EmbeddedView> {
+        apps::take_embedded(self.ctx(), id)
     }
 }
 
@@ -645,7 +646,9 @@ impl Ctx {
         let (r, rev) = {
             let mut guard = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
             let s = Arc::make_mut(&mut guard);
+            let before = s.open_artifact.clone();
             let r = f(s);
+            crate::panel::sync(s, before.as_deref());
             s.revision = s.revision.wrapping_add(1);
             (r, s.revision)
         };
@@ -925,6 +928,8 @@ mod know_tests;
 mod limits_tests;
 #[cfg(test)]
 mod local_files_tests;
+#[cfg(test)]
+mod panel_tests;
 #[cfg(test)]
 mod project_tests;
 #[cfg(test)]

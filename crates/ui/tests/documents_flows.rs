@@ -52,7 +52,10 @@ fn documents_page_lists_filters_and_opens() {
         let v = engine.call("artifact.create", json!({"kind": kind, "title": title, "content": "Inhalt"})).unwrap();
         ids.push(v["id"].as_str().unwrap().to_string());
     }
-    engine.call("artifact.close", json!({})).unwrap();
+    // Each one opened as a tab of the side panel; all of them close.
+    while !engine.state().panel.tabs.is_empty() {
+        engine.call("panel.close", json!({})).unwrap();
+    }
     let mut h = harness(&engine);
 
     // The sidebar shows the way to all of them.

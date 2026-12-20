@@ -1214,3 +1214,27 @@ fn retry_button_at_an_error_only_when_sending_again_may_help() {
     assert!(h.query_by_label("Erneut versuchen").is_none(), "an invalid request is not sent again");
     assert!(h.query_by_label("Anderes Modell wählen").is_some(), "#195: another model is the one action");
 }
+
+/// Jan: „mehrere Seitenleisten wie in Buzz“. Two contents are two tabs on top of the panel: a
+/// click brings the other one to the front, its X closes it, and with one tab left the row goes.
+#[test]
+fn contents_in_the_side_panel_are_tabs() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let a = engine.call("artifact.create", serde_json::json!({"kind": "document", "title": "Elternbrief", "content": "Liebe Eltern"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    engine.call("artifact.create", serde_json::json!({"kind": "board", "title": "Ideensammlung"})).unwrap();
+    let mut h = harness(&engine);
+    settled(&mut h, "Elternbrief schließen");
+    assert!(h.query_by_label("Ideensammlung schließen").is_some(), "both tabs show");
+    h.get_by_label("Tab Elternbrief").click();
+    h.run_steps(4);
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.open_artifact.as_deref() == Some(a.as_str())), "the click brings it to the front");
+    h.run_steps(4);
+    h.get_by_label("Ideensammlung schließen").click();
+    h.run_steps(4);
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.panel.tabs.len() == 1), "its X closes the tab");
+    h.run_steps(6);
+    assert!(h.query_by_label("Elternbrief schließen").is_none(), "one tab: no tab row");
+}
