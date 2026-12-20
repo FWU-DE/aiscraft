@@ -49,8 +49,14 @@ impl AisCraftApp {
                 // The message with the current hit of Strg+F (#41): marked, and scrolled to once per step.
                 let hit =
                     self.find.as_ref().and(self.state.find.as_ref()).and_then(|f| f.current_hit().map(|h| (f.query.clone(), f.current, h.message_id.clone())));
+                // One sender row per turn: an answer after a tool call of the same turn goes on
+                // under the first one's name instead of repeating it.
+                let mut named_in_turn = false;
                 for (i, m) in msgs.iter().enumerate() {
                     let top = ui.cursor().min.y;
+                    if m.role == Role::User {
+                        named_in_turn = false;
+                    }
                     match m.role {
                         Role::User => self.user_message(ui, m),
                         // Tool results are shown as chips on the call, not as messages; a result
@@ -59,7 +65,11 @@ impl AisCraftApp {
                         // What an open view put into the chat: its own entry, not the person's words.
                         Role::Tool if m.tool_result.as_ref().is_some_and(|r| r.from_view.is_some()) => self.view_entry(ui, m),
                         Role::Tool => continue,
-                        _ => self.assistant_message(ui, m, Some(i) == last_assistant),
+                        _ => {
+                            let header = !named_in_turn;
+                            named_in_turn = true;
+                            self.assistant_message(ui, m, Some(i) == last_assistant, header);
+                        }
                     }
                     // A task's result that „Aufgaben“ jumped to (#196): marked, scrolled to once.
                     if self.state.focus_message.as_deref() == Some(m.id.as_str()) {
@@ -566,7 +576,7 @@ impl AisCraftApp {
         });
     }
 
-    fn assistant_message(&mut self, ui: &mut Ui, m: &Message, is_last: bool) {
+    fn assistant_message(&mut self, ui: &mut Ui, m: &Message, is_last: bool, header: bool) {
         // A task's result is a compact card (#69).
         if let Some(card) = aiscraft_engine::task_card(&self.state, m) {
             self.task_card(ui, &card);
@@ -582,6 +592,16 @@ impl AisCraftApp {
         // Sender row: the logo tile, the service in Bold, the model.
         let service =
             self.state.current.as_ref().and_then(|c| self.state.conversation(c)).and_then(|c| self.state.backend(&c.backend_id)).map(|b| b.config.name.clone());
+        // Later parts of a turn keep the row only for their versions (‹ 1/2 ›).
+        let header = header || self.state.variants.contains_key(&m.id);
+        if header {
+            self.sender_row(ui, &t, m, service, tokens);
+        }
+        self.assistant_body(ui, &t, m, is_last, generating);
+    }
+
+    /// The sender row of an answer: the logo tile, the service in bold, the model (tokens on hover).
+    fn sender_row(&mut self, ui: &mut Ui, t: &crate::theme::Tokens, m: &Message, service: Option<String>, tokens: Option<String>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 9.0;
             let (tile, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
@@ -603,6 +623,10 @@ impl AisCraftApp {
             }
             self.variant_switcher(ui, &m.id);
         });
+    }
+
+    fn assistant_body(&mut self, ui: &mut Ui, t: &crate::theme::Tokens, m: &Message, is_last: bool, generating: bool) {
+        let t = t.clone();
         // What the model thought (#30): Claude's summarised thinking, the reasoning of
         // OpenAI-compatible servers, or AIS.chat's analysis steps. Folded; open while it thinks.
         let thinking = thinking_text(m);
@@ -845,6 +869,10 @@ impl AisCraftApp {
                 if copy.clicked() {
                     ui.ctx().copy_text(m.content.clone());
                 }
+                // Right after „Kopieren“: never alone on a line of its own when the row wraps.
+                if is_last && crate::kit::icon_button(ui, &t, Icon::Refresh, "Neu erzeugen (Strg+R)", t.muted, 17.0, 32.0).clicked() {
+                    self.run("chat.regenerate", json!({}));
+                }
                 if can_speak
                     && pill(ui, &t, Pill::Ghost, Some(Icon::Speaker), "Vorlesen", 13.0, None)
                         .on_hover_text("Antwort vorlesen (AIS.chat oder OpenAI-kompatibler Dienst)")
@@ -874,9 +902,6 @@ impl AisCraftApp {
                     self.run("message.check_links", json!({"message_id": m.id}));
                 }
                 self.answer_tools(ui, &t, m);
-                if is_last && crate::kit::icon_button(ui, &t, Icon::Refresh, "Neu erzeugen (Strg+R)", t.muted, 17.0, 32.0).clicked() {
-                    self.run("chat.regenerate", json!({}));
-                }
             });
             self.readability_line(ui, &t, m);
         } else if !generating && !m.content.is_empty() {
@@ -1607,7 +1632,9 @@ impl AisCraftApp {
         let t = self.tokens.clone();
         let mut tools_w = 0.0_f32;
         // A narrow composer (next to a panel, small window): "Erstellen" becomes the sparkle icon.
-        let compact = ui.available_width() < 560.0;
+        // Below about 800 points the labelled chip would wrap onto a line of its own (a laptop
+        // window with the sidebar open).
+        let compact = ui.available_width() < 800.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
