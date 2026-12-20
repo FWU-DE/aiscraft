@@ -118,6 +118,9 @@ pub struct State {
     /// Live collaboration (the `collab` plug-in); empty and unavailable without it.
     #[serde(default)]
     pub collab: CollabState,
+    /// Documents shared through KI-CollabHub (#269): local id → the copy there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hub_links: BTreeMap<String, crate::collabhub::HubLink>,
     /// Pictures of assistants, characters and scenarios fetched so far, by
     /// `backend/kind/id`: the cached file, or `None` when there is none (or it failed).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

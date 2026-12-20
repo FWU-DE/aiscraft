@@ -1464,6 +1464,7 @@ fn every_command_has_a_functional_test() {
     let src = concat!(
         include_str!("tests.rs"),
         include_str!("learn_tests.rs"),
+        include_str!("collabhub_tests.rs"),
         include_str!("output_tests.rs"),
         include_str!("attach/tests.rs"),
         include_str!("privacy/tests.rs"),

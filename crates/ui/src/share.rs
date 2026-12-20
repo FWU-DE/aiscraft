@@ -1,5 +1,7 @@
 //! „Teilen“ (#60): a dialog that first asks what the person has in mind. „Gemeinsam bearbeiten“
-//! is live collaboration on the one original (the engine's collab plug-in); „Bereitstellen“ hands
+//! hands the document to KI-CollabHub (#269: a copy there, shared with the team or a person, live
+//! in a side panel tab); shares through the old collab relay keep showing until that is retired.
+//! „Bereitstellen“ hands
 //! on a copy as a file (`artifact.export`, the paths from `artifact.export_paths`). Joining with a
 //! code has nothing to do with one's own artifact: it lives on the start page, in the sidebar and
 //! in the command palette („Mit Code beitreten“).
@@ -26,7 +28,7 @@ pub enum ShareWay {
 /// The card titles, also the names the tests click.
 pub(crate) const TOGETHER: &str = "Gemeinsam bearbeiten";
 pub(crate) const PROVIDE: &str = "Bereitstellen";
-const TOGETHER_LINE: &str = "Ein Original: Wer den Code hat, schreibt live mit.";
+const TOGETHER_LINE: &str = "In KI-CollabHub: Dein Team oder einzelne Personen schreiben live mit.";
 const PROVIDE_LINE: &str = "Eine Kopie als Datei geben. Das Original bleibt bei dir.";
 
 /// The server's name without scheme, for the data note.
@@ -38,7 +40,7 @@ impl AisCraftApp {
     /// The "Teilen" button in the artifact header: opens the dialog.
     pub(crate) fn share_button(&mut self, ui: &mut Ui, meta: &Artifact) {
         let t = self.tokens.clone();
-        let shared = self.state.share(&meta.id).is_some();
+        let shared = self.state.share(&meta.id).is_some() || self.state.hub_links.contains_key(&meta.id);
         let text = if shared { "Geteilt" } else { "Teilen" };
         let r = crate::kit::pill(ui, &t, crate::kit::Pill::Primary, Some(Icon::Share), text, 13.5, None);
         if r.on_hover_text("Gemeinsam bearbeiten oder als Datei bereitstellen").clicked() {
@@ -53,7 +55,7 @@ impl AisCraftApp {
         let Some(meta) = self.state.artifacts.iter().find(|a| a.id == id).cloned() else { return false };
         let share = self.state.share(id).cloned();
         // Shared already: the running share comes first.
-        if share.is_some() && way.is_none() {
+        if (share.is_some() || self.state.hub_links.contains_key(id)) && way.is_none() {
             *way = Some(ShareWay::Together);
         }
         ui.add(egui::Label::new(crate::theme::bold(format!("„{}“ teilen", meta.title)).size(22.0).color(t.text)).truncate());
@@ -132,8 +134,160 @@ impl AisCraftApp {
         });
     }
 
-    /// „Gemeinsam bearbeiten“: the running share, or how to start one.
+    /// „Gemeinsam bearbeiten“: a share through the old relay as it runs, else KI-CollabHub.
     fn together_body(&mut self, ui: &mut Ui, meta: &Artifact, share: Option<&aiscraft_engine::CollabView>, keep: &mut bool) {
+        if share.is_none() {
+            self.hub_body(ui, meta, keep);
+            return;
+        }
+        self.relay_body(ui, meta, share, keep);
+    }
+
+    /// Bullet lines in the dialog.
+    fn share_bullets(&self, ui: &mut Ui, lines: &[String]) {
+        let t = self.tokens.clone();
+        for line in lines {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("•").color(t.accent));
+                ui.add(egui::Label::new(line).wrap());
+            });
+        }
+    }
+
+    /// „Gemeinsam bearbeiten“ through KI-CollabHub (#269): connect it first; share once (a copy
+    /// there, the content then lies on that server); afterwards open it, copy the link, give it to
+    /// the team or a person.
+    fn hub_body(&mut self, ui: &mut Ui, meta: &Artifact, keep: &mut bool) {
+        let t = self.tokens.clone();
+        let hub = aiscraft_engine::collabhub::hub_in(&self.state).cloned();
+        let link = self.state.hub_links.get(&meta.id).cloned();
+        let Some(hub) = hub else {
+            egui::Frame::new()
+                .fill(t.opaque(t.accent_soft))
+                .corner_radius(egui::CornerRadius::same(t.control_radius()))
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Gemeinsam bearbeitet wird in KI-CollabHub. Verbinde ihn einmal unter Einstellungen › Konnektoren › Zusammenarbeit; du meldest dich dort im Browser an.")
+                                .color(t.accent_ink),
+                        )
+                        .wrap(),
+                    );
+                    if link_button(ui, &t, "KI-CollabHub verbinden").clicked() {
+                        self.dialog = Some(Dialog::Settings { tab: SettingsTab::Connectors, new_note: String::new() });
+                        *keep = false;
+                    }
+                });
+            return;
+        };
+        let host = host(hub.target.trim_end_matches("/mcp")).to_string();
+        if !hub.enabled {
+            ui.add(egui::Label::new(muted(&t, format!("{} ist ausgeschaltet. Schalte den Konnektor unter Einstellungen › Konnektoren ein.", hub.name))).wrap());
+            return;
+        }
+        if let Some(l) = link {
+            let who = match (l.team, l.people.len()) {
+                (true, 0) => "für alle im Team".to_string(),
+                (true, n) => format!("für alle im Team und {n} Person{}", if n == 1 { "" } else { "en" }),
+                (false, 0) => "bisher nur für dich".to_string(),
+                (false, _) => format!("mit {}", l.people.join(", ")),
+            };
+            ui.horizontal(|ui| {
+                crate::widgets::status_dot(ui, t.success);
+                ui.add(egui::Label::new(RichText::new(format!("In {} geteilt, {who}", hub.name)).color(t.text2)).wrap());
+            });
+            ui.add(egui::Label::new(small_muted(&t, format!("Die Fassung hier bleibt als Kopie; gemeinsam geschrieben wird in {host}."))).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if accent_button(ui, &t, "Öffnen").on_hover_text("Als Tab in der Seitenleiste").clicked() {
+                    let (theme, styles) = crate::views::look(&t);
+                    self.run("collabhub.open", json!({"id": meta.id, "place": crate::views::view_place(), "theme": theme, "styles": styles}));
+                    *keep = false;
+                }
+                if ui.button("Link kopieren").clicked() {
+                    ui.ctx().copy_text(l.link.clone());
+                }
+                if !l.team && ui.button("Für alle im Team freigeben").clicked() {
+                    self.run("collabhub.share", json!({"id": meta.id, "team": true, "open": false}));
+                }
+            });
+            ui.add_space(6.0);
+            self.hub_person_row(ui, &meta.id, false);
+            ui.add_space(6.0);
+            if ui
+                .small_button("Verknüpfung lösen")
+                .on_hover_text(format!("Vergisst hier, welches Dokument in {} dazugehört; dort bleibt es", hub.name))
+                .clicked()
+            {
+                self.run("collabhub.unlink", json!({"id": meta.id}));
+            }
+            return;
+        }
+        if !aiscraft_engine::collabhub::shareable(meta.kind) {
+            ui.add(
+                egui::Label::new(muted(
+                    &t,
+                    "Arbeitsblätter, H5P-Inhalte und Lern-Apps lassen sich noch nicht über KI-CollabHub teilen. Über „Bereitstellen“ gibst du eine Kopie als Datei weiter.",
+                ))
+                .wrap(),
+            );
+            return;
+        }
+        self.share_bullets(
+            ui,
+            &[
+                format!("Das Dokument wird als Kopie in {} angelegt ({host}) und liegt dann dort. Die Fassung hier bleibt.", hub.name),
+                "Wer Zugriff bekommt, schreibt live mit, im Browser oder hier in der Seitenleiste.".to_string(),
+                "Namen schützen gilt dort nicht: Prüfe vorher, ob Namen von Schülerinnen und Schülern darin stehen.".to_string(),
+            ],
+        );
+        if meta.kind == aiscraft_core::ArtifactKind::Board {
+            self.share_bullets(ui, &["Freihand-Zeichnungen gehen nicht mit; Notizen, Formen, Texte und Pfeile schon.".to_string()]);
+        }
+        ui.add_space(8.0);
+        ui.checkbox(&mut self.hub_team, "Für alle im Team");
+        self.hub_person_row(ui, &meta.id, true);
+        ui.add_space(8.0);
+        if accent_button(ui, &t, &format!("In {} teilen", hub.name)).clicked() {
+            self.save_if_dirty();
+            let (theme, styles) = crate::views::look(&t);
+            let email = std::mem::take(&mut self.hub_email);
+            let mut params = json!({"id": meta.id, "team": self.hub_team, "place": crate::views::view_place(), "theme": theme, "styles": styles});
+            if let (false, Some(o)) = (email.trim().is_empty(), params.as_object_mut()) {
+                o.insert("email".into(), json!(email.trim()));
+            }
+            self.hub_team = false;
+            self.run("collabhub.share", params);
+            *keep = false;
+        }
+    }
+
+    /// A person's e-mail address to share with; `first`: it goes along with the first share.
+    fn hub_person_row(&mut self, ui: &mut Ui, id: &str, first: bool) {
+        let mut email = std::mem::take(&mut self.hub_email);
+        let hint = "Mit einer Person teilen: E-Mail-Adresse";
+        let add = if first {
+            ui.add(egui::TextEdit::singleline(&mut email).hint_text(hint).desired_width(ui.available_width()));
+            false
+        } else {
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 110.0).max(120.0);
+                ui.add(egui::TextEdit::singleline(&mut email).hint_text(hint).desired_width(w));
+                ui.button("Hinzufügen").clicked()
+            })
+            .inner
+        };
+        if add && !email.trim().is_empty() {
+            self.run("collabhub.share", json!({"id": id, "email": email.trim(), "open": false}));
+            email.clear();
+        }
+        self.hub_email = email;
+    }
+
+    /// „Gemeinsam bearbeiten“ through the old collab relay: the running share, or how to start one.
+    fn relay_body(&mut self, ui: &mut Ui, meta: &Artifact, share: Option<&aiscraft_engine::CollabView>, keep: &mut bool) {
         let t = self.tokens.clone();
         if let Some(v) = share {
             ui.label(small_muted(&t, "Code zum Beitreten"));
@@ -300,11 +454,11 @@ impl AisCraftApp {
         }
         let t: Tokens = self.tokens.clone();
         ui.add_space(14.0);
-        ui.label(crate::theme::semibold("Live-Zusammenarbeit (Collab-Server)"));
+        ui.label(crate::theme::semibold("Live-Zusammenarbeit (Collab-Server, läuft aus)"));
         ui.add(
             egui::Label::new(small_muted(
                 &t,
-                "Ein Server, über den du Dokumente, Whiteboards, Arbeitsblätter und Lern-Apps live mit anderen bearbeitest (aiscraft-collab-server, z. B. von der Schule oder dem Träger). Ohne Server bleibt alles auf diesem Rechner. KI-CollabHub verbindest du nicht hier, sondern unter Konnektoren › Zusammenarbeit.",
+                "Ein Server, über den du Dokumente, Whiteboards, Arbeitsblätter und Lern-Apps live mit anderen bearbeitest (aiscraft-collab-server, z. B. von der Schule oder dem Träger). Ohne Server bleibt alles auf diesem Rechner. Neu geteilt wird über KI-CollabHub (Konnektoren › Zusammenarbeit); der Collab-Server dient nur noch laufenden Freigaben und dem Beitreten mit Code und entfällt mit einer der nächsten Versionen.",
             ))
             .wrap(),
         );
@@ -341,7 +495,22 @@ impl AisCraftApp {
     /// Code and connection under the header of a shared artifact.
     pub(crate) fn share_strip(&mut self, ui: &mut Ui, id: &str) {
         let t = self.tokens.clone();
-        let Some(v) = self.state.share(id).cloned() else { return };
+        let Some(v) = self.state.share(id).cloned() else {
+            // Shared through KI-CollabHub: where it lies, and the way there.
+            let Some(l) = self.state.hub_links.get(id).cloned() else { return };
+            let name = aiscraft_engine::collabhub::hub_in(&self.state).map(|k| k.name.clone()).unwrap_or_else(|| "KI-CollabHub".into());
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("In {name} geteilt")).color(t.accent).strong());
+                    if link_button(ui, &t, "Dort öffnen").on_hover_text(format!("Als Tab in der Seitenleiste: {}", l.link)).clicked() {
+                        let (theme, styles) = crate::views::look(&t);
+                        self.run("collabhub.open", json!({"id": id, "place": crate::views::view_place(), "theme": theme, "styles": styles}));
+                    }
+                });
+            });
+            ui.separator();
+            return;
+        };
         let color = match v.status.as_str() {
             "online" => t.accent,
             "ended" => t.danger,
