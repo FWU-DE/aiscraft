@@ -143,7 +143,7 @@ pub struct AisCraftApp {
     pub(crate) in_window: Option<String>,
     /// The artifact („Im Chat“, in the panel or its own window) sent as context with the next message.
     pub(crate) attach_artifact: Option<String>,
-    /// Settings › Dienste › Zusammenarbeit: relay address and key being typed.
+    /// Settings › Dienste › Live-Zusammenarbeit: relay address and key being typed.
     pub(crate) collab_url: String,
     pub(crate) collab_key: String,
     /// Settings › Konnektoren › Apps verbinden (#26): the search and the category shown.

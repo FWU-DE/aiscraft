@@ -247,8 +247,21 @@ fn remember(c: &Ctx, share: &Share, k: &Keys) -> Result<()> {
     save(c, &sv)
 }
 
+/// A KI-CollabHub address (or another MCP endpoint) typed into the relay field: people mix the
+/// two up, since both are about working together. CollabHub is a connector with its own sign-in.
+fn looks_like_collabhub(url: &str) -> bool {
+    let u = url.trim().to_lowercase();
+    let host = u.split("://").nth(1).unwrap_or(&u).split(['/', '?', '#']).next().unwrap_or("");
+    host.contains("collabhub") || u.trim_end_matches('/').ends_with("/mcp")
+}
+
 async fn set_server(c: Ctx, p: Value) -> Result<Value> {
     let url = req_str(&p, "url")?;
+    if looks_like_collabhub(&url) {
+        return Err(Error::invalid(
+            "Das ist die Adresse von KI-CollabHub. CollabHub ist kein Server für die Live-Zusammenarbeit, sondern ein Konnektor: Einstellungen › Konnektoren › Zusammenarbeit › KI-CollabHub › Verbinden. Dort meldest du dich im Browser an.",
+        ));
+    }
     let server = if url.trim().is_empty() { String::new() } else { Server::parse(&url).map_err(err)?.http().to_string() };
     if let Some(key) = opt_str(&p, "key") {
         let key = key.trim();
@@ -272,7 +285,9 @@ async fn share(c: Ctx, p: Value) -> Result<Value> {
     }
     let url = c.state().collab.server.clone();
     if url.is_empty() {
-        return Err(Error::invalid("Kein Server für die Zusammenarbeit eingestellt. Die Adresse unter Einstellungen › Dienste › Zusammenarbeit eintragen."));
+        return Err(Error::invalid(
+            "Kein Server für die Zusammenarbeit eingestellt. Die Adresse unter Einstellungen › Dienste › Live-Zusammenarbeit eintragen.",
+        ));
     }
     let server = Server::parse(&url).map_err(err)?;
     let key = c.0.secrets.get(SERVER_KEY)?;
@@ -296,7 +311,7 @@ async fn join(c: Ctx, p: Value) -> Result<Value> {
             let url = c.state().collab.server.clone();
             if url.is_empty() {
                 return Err(Error::invalid(
-                    "Kein Server für die Zusammenarbeit eingestellt. Den ganzen Link einfügen oder die Adresse unter Einstellungen › Dienste › Zusammenarbeit eintragen.",
+                    "Kein Server für die Zusammenarbeit eingestellt. Den ganzen Link einfügen oder die Adresse unter Einstellungen › Dienste › Live-Zusammenarbeit eintragen.",
                 ));
             }
             (Server::parse(&url).map_err(err)?, code)

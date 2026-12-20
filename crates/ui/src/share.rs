@@ -272,7 +272,7 @@ impl AisCraftApp {
             ui.add(
                 egui::Label::new(small_muted(
                     &t,
-                    "Für einen Code braucht es den Server unter Einstellungen › Dienste › Zusammenarbeit. Ein ganzer Link geht auch ohne.",
+                    "Für einen Code braucht es den Server unter Einstellungen › Dienste › Live-Zusammenarbeit. Ein ganzer Link geht auch ohne.",
                 ))
                 .wrap(),
             );
@@ -300,11 +300,11 @@ impl AisCraftApp {
         }
         let t: Tokens = self.tokens.clone();
         ui.add_space(14.0);
-        ui.label(crate::theme::semibold("Zusammenarbeit"));
+        ui.label(crate::theme::semibold("Live-Zusammenarbeit (Collab-Server)"));
         ui.add(
             egui::Label::new(small_muted(
                 &t,
-                "Ein Server, über den du Dokumente, Whiteboards, Arbeitsblätter und Lern-Apps live mit anderen bearbeitest (aiscraft-collab-server, z. B. von der Schule oder dem Träger). Ohne Server bleibt alles auf diesem Rechner.",
+                "Ein Server, über den du Dokumente, Whiteboards, Arbeitsblätter und Lern-Apps live mit anderen bearbeitest (aiscraft-collab-server, z. B. von der Schule oder dem Träger). Ohne Server bleibt alles auf diesem Rechner. KI-CollabHub verbindest du nicht hier, sondern unter Konnektoren › Zusammenarbeit.",
             ))
             .wrap(),
         );
