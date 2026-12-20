@@ -306,8 +306,8 @@ struct OpenView {
 pub(crate) struct OpenViews {
     next: std::sync::atomic::AtomicU64,
     list: Mutex<Vec<OpenView>>,
-    /// A view opened as the embedded side panel, until the window takes it ([`take_embedded`]).
-    embedded: Mutex<Option<EmbeddedView>>,
+    /// Views opened as embedded side panel tabs, until the window takes them ([`take_embedded`]).
+    embedded: Mutex<Vec<EmbeddedView>>,
 }
 
 /// A view for the side panel embedded in the main window (a sandboxed webview there, AGENTS.md):
@@ -330,9 +330,11 @@ impl std::fmt::Debug for EmbeddedView {
     }
 }
 
-/// The embedded view waiting for the window, if any.
-pub(crate) fn take_embedded(c: &Ctx) -> Option<EmbeddedView> {
-    c.0.tools.open_views.embedded.lock().unwrap_or_else(PoisonError::into_inner).take()
+/// The embedded view `id` waiting for the window, if any.
+pub(crate) fn take_embedded(c: &Ctx, id: u64) -> Option<EmbeddedView> {
+    let mut list = c.0.tools.open_views.embedded.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = list.iter().position(|v| v.id == id)?;
+    Some(list.remove(at))
 }
 
 /// A view registered as open; it leaves the list when this is dropped.
@@ -346,11 +348,8 @@ impl Drop for Attached {
     fn drop(&mut self) {
         self.ctx.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner).retain(|v| v.id != self.id);
         let id = self.id;
-        self.ctx.update(|s| {
-            if s.docked_view.as_ref().is_some_and(|d| d.id == id) {
-                s.docked_view = None;
-            }
-        });
+        drop(take_embedded(&self.ctx, id));
+        self.ctx.update(|s| s.panel_views.retain(|d| d.id != id));
     }
 }
 
@@ -361,45 +360,46 @@ impl Attached {
     }
 }
 
-// ---- the side panel (docked view) -----------------------------------------------------------
+// ---- the side panel (docked views as tabs) -----------------------------------------------
 //
-// The main app has no web engine (AGENTS.md), so a view never renders inside it. As the side
-// panel, the view's own window (still the separate, locked-down preview) loses its frame and
-// lies exactly over a panel the main window keeps free on the right; the main window tells it
-// where that is (`view.dock`) whenever it moves, changes size, is hidden or loses the front.
-// At most one view is docked: a newly opened one takes the panel, the one before becomes a
-// window of its own.
+// As a side panel tab, a view either lives in a sandboxed webview embedded in the main window
+// (macOS, Windows) or its own window (still the separate, locked-down preview) loses its frame
+// and lies exactly over the panel the main window keeps free on the right; the main window tells
+// it where that is (`view.dock`) whenever it moves, changes size, is hidden or loses the front.
+// Several views can be docked, one tab each (`panel`); only the front one is shown, the others
+// keep running hidden.
 
-/// Dock the open view `id` as the side panel; the view docked before becomes a window.
+/// Dock the open view `id` as a side panel tab, in front.
 pub(crate) fn dock(c: &Ctx, id: u64, message: &str, embedded: bool) {
     let list = c.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner);
     let mut title = None;
     for v in list.iter() {
-        let mut live = v.session.live();
         if v.id == id {
+            let mut live = v.session.live();
             live.docked = true;
             live.dock_sent = None;
             title = Some(v.session.title.clone());
-        } else if live.docked {
-            live.docked = false;
-            live.dock_sent = None;
-            // An embedded panel has no window to become: it closes; a docked window is freed.
-            let embedded = c.state().docked_view.as_ref().is_some_and(|d| d.id == v.id && d.embedded);
-            let _ = v.events.try_send(window(if embedded { json!({"close": true}) } else { json!({"undock": true}) }));
         }
     }
     drop(list);
     if let Some(title) = title {
-        let message = message.to_string();
-        c.update(|s| s.docked_view = Some(crate::DockedView { id, title, message, embedded }));
+        let view = crate::DockedView { id, title, message: message.to_string(), embedded };
+        c.update(|s| {
+            match s.panel_views.iter_mut().find(|d| d.id == id) {
+                Some(d) => *d = view,
+                None => s.panel_views.push(view),
+            }
+            s.panel.active = Some(crate::panel::PanelTab::View { id });
+        });
     }
 }
 
-/// The docked view leaves the panel (`close`: it closes, else it becomes a window of its own).
-fn undock(c: &Ctx, close: bool) -> bool {
+/// The docked view `id` leaves the panel (`close`: it closes, else it becomes a window of its
+/// own). `false` when it was not docked.
+fn undock(c: &Ctx, id: u64, close: bool) -> bool {
     let list = c.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner);
     let mut found = false;
-    for v in list.iter() {
+    for v in list.iter().filter(|v| v.id == id) {
         let mut live = v.session.live();
         if live.docked {
             live.docked = false;
@@ -409,12 +409,29 @@ fn undock(c: &Ctx, close: bool) -> bool {
         }
     }
     drop(list);
-    c.update(|s| s.docked_view = None);
-    // An embedded view the window never took closes with the panel.
+    let was = c.update(|s| {
+        let before = s.panel_views.len();
+        s.panel_views.retain(|d| d.id != id);
+        s.panel_views.len() != before
+    });
+    // An embedded view the window never took closes with its tab.
     if close {
-        drop(take_embedded(c));
+        found |= take_embedded(c, id).is_some();
     }
-    found
+    found || was
+}
+
+/// Close the side panel view `id` (`panel.close`, `view.close`).
+pub(crate) fn close_view(c: &Ctx, id: u64) -> bool {
+    undock(c, id, true)
+}
+
+/// The view a command means: `id` in the params, else the one in front of the side panel.
+fn view_param(c: &Ctx, p: &Value) -> Result<Option<u64>> {
+    match p.get("id").filter(|v| !v.is_null()) {
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| Error::invalid("id muss eine Zahl sein (Nummer der Ansicht)")),
+        None => Ok(c.state().active_view().map(|d| d.id)),
+    }
 }
 
 /// Where the panel is, in logical screen pixels, and whether the view lies on top of the main
@@ -430,29 +447,40 @@ fn dock_place(p: &Value) -> Result<Value> {
     Ok(json!({"x": x.round(), "y": y.round(), "width": w.round().max(1.0), "height": h.round().max(1.0), "front": front, "visible": visible}))
 }
 
-/// `view.dock`: the place of the side panel; the docked view's window follows it.
+/// `view.dock`: the place of the side panel; the window of the docked view in front follows it,
+/// the windows of docked views behind other tabs hide.
 pub(crate) async fn dock_cmd(c: Ctx, p: Value) -> Result<Value> {
     let place = dock_place(&p)?;
+    let front = c.state().active_view().map(|d| d.id);
+    let mut hidden = place.clone();
+    if let Some(o) = hidden.as_object_mut() {
+        o.insert("visible".into(), json!(false));
+    }
     let list = c.0.tools.open_views.list.lock().unwrap_or_else(PoisonError::into_inner);
     let mut sent = false;
     for v in list.iter() {
         let mut live = v.session.live();
-        if live.docked && live.dock_sent.as_ref() != Some(&place) && v.events.try_send(window(json!({"dock": place}))).is_ok() {
-            live.dock_sent = Some(place.clone());
+        if !live.docked {
+            continue;
+        }
+        let want = if front == Some(v.id) { &place } else { &hidden };
+        if live.dock_sent.as_ref() != Some(want) && v.events.try_send(window(json!({"dock": want}))).is_ok() {
+            live.dock_sent = Some(want.clone());
             sent = true;
         }
     }
     Ok(json!({"sent": sent}))
 }
 
-/// `view.undock`: the side panel's view becomes a window of its own (an embedded one opens
-/// again in the preview window, from the start).
+/// `view.undock`: a side panel view (`id`, else the one in front) becomes a window of its own
+/// (an embedded one opens again in the preview window, from the start).
 pub(crate) async fn undock_cmd(c: Ctx, p: Value) -> Result<Value> {
-    let Some(docked) = c.state().docked_view.clone() else { return Ok(json!({"undocked": false})) };
+    let Some(id) = view_param(&c, &p)? else { return Ok(json!({"undocked": false})) };
+    let Some(docked) = c.state().panel_views.iter().find(|d| d.id == id).cloned() else { return Ok(json!({"undocked": false})) };
     if !docked.embedded {
-        return Ok(json!({"undocked": undock(&c, false)}));
+        return Ok(json!({"undocked": undock(&c, id, false)}));
     }
-    undock(&c, true);
+    undock(&c, id, true);
     let mut again = json!({"message": docked.message, "place": "window"});
     for k in ["theme", "styles"] {
         if let (Some(v), Some(o)) = (p.get(k), again.as_object_mut()) {
@@ -463,9 +491,10 @@ pub(crate) async fn undock_cmd(c: Ctx, p: Value) -> Result<Value> {
     Ok(json!({"undocked": true}))
 }
 
-/// `view.close`: the side panel's view closes.
-pub(crate) async fn close_cmd(c: Ctx, _p: Value) -> Result<Value> {
-    Ok(json!({"closed": undock(&c, true)}))
+/// `view.close`: a side panel view (`id`, else the one in front) closes.
+pub(crate) async fn close_cmd(c: Ctx, p: Value) -> Result<Value> {
+    let Some(id) = view_param(&c, &p)? else { return Ok(json!({"closed": false})) };
+    Ok(json!({"closed": undock(&c, id, true)}))
 }
 
 /// Register a view as open; refused when too many are open already.
@@ -524,7 +553,7 @@ pub(crate) async fn open(c: Ctx, p: Value) -> Result<Value> {
         c.spawn(pump_to_view(c.clone(), app_in, to_tx));
         c.spawn(pump_from_view(from_rx, app_out));
         let view = EmbeddedView { id, title: title.clone(), html: checked.html, csp: checked.csp, from_view, to_view };
-        *c.0.tools.open_views.embedded.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
+        c.0.tools.open_views.embedded.lock().unwrap_or_else(PoisonError::into_inner).push(view);
         dock(&c, id, &message, true);
         return Ok(json!({"shown_in": "panel"}));
     }
@@ -1011,8 +1040,11 @@ pub(crate) async fn handle(c: &Ctx, s: &Session, msg: Value) -> Vec<Value> {
             if live.docked {
                 live.docked = false;
                 live.dock_sent = None;
+                let view = live.view_id;
                 drop(live);
-                c.update(|st| st.docked_view = None);
+                if let Some(id) = view {
+                    c.update(|st| st.panel_views.retain(|d| d.id != id));
+                }
             }
             vec![
                 reply(&id, json!({"mode": asked})),
@@ -1088,7 +1120,7 @@ pub(crate) static COMMANDS: &[crate::CommandSpec] = &[
         label: "Ansicht als eigenes Fenster",
         group: "Konnektoren",
         shortcut: None,
-        params: "theme?, styles? (für eine eingebettete Ansicht, die neu im Vorschaufenster öffnet)",
+        params: "id?: number (Nummer der Ansicht; ohne: der vordere Tab), theme?, styles? (für eine eingebettete Ansicht, die neu im Vorschaufenster öffnet)",
         palette: false,
         run: |c, p| Box::pin(undock_cmd(c, p)),
     },
@@ -1097,7 +1129,7 @@ pub(crate) static COMMANDS: &[crate::CommandSpec] = &[
         label: "Ansicht in der Seitenleiste schließen",
         group: "Konnektoren",
         shortcut: None,
-        params: "",
+        params: "id?: number (Nummer der Ansicht; ohne: der vordere Tab)",
         palette: false,
         run: |c, p| Box::pin(close_cmd(c, p)),
     },

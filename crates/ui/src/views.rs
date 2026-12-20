@@ -64,17 +64,17 @@ impl AisCraftApp {
     }
 
     /// The side panel of a docked view: its name and buttons on top; below, the place the
-    /// view's own window covers (a note shows while it loads or when it is hidden).
+    /// view's webview or window covers (a note shows while it loads or when it is hidden).
     pub(crate) fn view_dock(&mut self, ui: &mut Ui, docked: &aiscraft_engine::DockedView) {
         let t = self.tokens.clone();
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✕").on_hover_text("Ansicht schließen").clicked() {
-                    self.run("view.close", json!({}));
+                if crate::kit::icon_button(ui, &t, crate::icons::Icon::X, "Ansicht schließen", t.text2, 15.0, 26.0).clicked() {
+                    self.run("view.close", json!({"id": docked.id}));
                 }
                 if ui.small_button("Als Fenster").on_hover_text("Die Ansicht in einem eigenen Fenster zeigen").clicked() {
                     let (theme, styles) = look(&t);
-                    self.run("view.undock", json!({"theme": theme, "styles": styles}));
+                    self.run("view.undock", json!({"id": docked.id, "theme": theme, "styles": styles}));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(RichText::new(&docked.title).strong()).truncate());
@@ -88,47 +88,50 @@ impl AisCraftApp {
         self.dock_rect = Some(rect);
     }
 
-    /// The side panel's view this frame: the embedded webview placed over the panel (shown,
-    /// fed with what the engine says, closed with the panel), or the docked preview window told
-    /// where the panel is.
+    /// The side panel's views this frame: one embedded webview per embedded view tab (opened
+    /// when its tab appears, fed with what the engine says, dropped when the tab goes), only the
+    /// front one shown over the panel; the docked preview windows told where the panel is.
     #[allow(unused_variables)]
     pub(crate) fn sync_view_panel(&mut self, ctx: &egui::Context, frame: &eframe::Frame, covered: bool) {
-        let docked = self.state.docked_view.clone();
+        let front = self.state.active_view().map(|d| d.id);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        match docked.as_ref().filter(|d| d.embedded) {
-            Some(d) => {
-                if self.embedded.as_ref().map(|p| p.id) != Some(d.id) {
-                    self.embedded = None;
-                    if let Some(view) = self.engine.take_embedded_view().filter(|v| v.id == d.id) {
-                        match crate::embedded_view::Panel::open(frame, view) {
-                            Ok(p) => self.embedded = Some(p),
-                            Err(e) => {
-                                log::warn!("Seitenleiste: {e}");
-                                self.run("view.close", json!({}));
-                            }
-                        }
-                    }
+        {
+            let wanted: Vec<u64> = self.state.panel_views.iter().filter(|d| d.embedded).map(|d| d.id).collect();
+            self.embedded.retain(|p| wanted.contains(&p.id));
+            for id in &wanted {
+                if self.embedded.iter().any(|p| p.id == *id) {
+                    continue;
                 }
-                let zoom = ctx.zoom_factor();
-                let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-                let rect = self.dock_rect;
-                if let Some(p) = &mut self.embedded {
-                    if p.deliver() {
-                        match rect {
-                            Some(r) => p.place(
-                                egui::Rect::from_min_max((r.min.to_vec2() * zoom).to_pos2(), (r.max.to_vec2() * zoom).to_pos2()),
-                                !covered && !minimized,
-                            ),
-                            None => p.place(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)), false),
+                if let Some(view) = self.engine.take_embedded_view(*id) {
+                    match crate::embedded_view::Panel::open(frame, view) {
+                        Ok(p) => self.embedded.push(p),
+                        Err(e) => {
+                            log::warn!("Seitenleiste: {e}");
+                            self.run("view.close", json!({"id": id}));
                         }
-                    } else {
-                        self.embedded = None;
                     }
                 }
             }
-            None => self.embedded = None,
+            let zoom = ctx.zoom_factor();
+            let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+            let rect = self.dock_rect;
+            let mut gone = Vec::new();
+            for p in &mut self.embedded {
+                if !p.deliver() {
+                    gone.push(p.id);
+                    continue;
+                }
+                match rect.filter(|_| front == Some(p.id)) {
+                    Some(r) => {
+                        p.place(egui::Rect::from_min_max((r.min.to_vec2() * zoom).to_pos2(), (r.max.to_vec2() * zoom).to_pos2()), !covered && !minimized)
+                    }
+                    // Behind another tab: hidden, still running.
+                    None => p.hide(),
+                }
+            }
+            self.embedded.retain(|p| !gone.contains(&p.id));
         }
-        if docked.is_some_and(|d| !d.embedded) {
+        if self.state.panel_views.iter().any(|d| !d.embedded) {
             self.sync_dock(ctx, covered);
         } else {
             self.dock_sent = None;
@@ -138,10 +141,8 @@ impl AisCraftApp {
     /// Tell the docked view's window where the panel is now: on the screen, on top while this
     /// window has the front, hidden while it is minimized or something lies over the panel.
     pub(crate) fn sync_dock(&mut self, ctx: &egui::Context, covered: bool) {
-        let Some(rect) = self.dock_rect else {
-            self.dock_sent = None;
-            return;
-        };
+        // No view in front (a content's tab is): the docked windows hide where they are.
+        let rect = self.dock_rect.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)));
         let (inner, focused, minimized) =
             ctx.input(|i| (i.viewport().inner_rect, i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
         let Some(inner) = inner else { return };
@@ -153,7 +154,7 @@ impl AisCraftApp {
             "width": (rect.width() * z).round(),
             "height": (rect.height() * z).round(),
             "front": focused,
-            "visible": !minimized && !covered,
+            "visible": !minimized && !covered && self.dock_rect.is_some(),
         });
         if self.dock_sent.as_ref() != Some(&place) {
             self.run("view.dock", place.clone());

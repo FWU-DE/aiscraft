@@ -41,6 +41,7 @@ pub mod mermaid;
 mod nod_settings;
 mod onboarding;
 mod palette;
+mod panel_tabs;
 pub mod plot;
 mod privacy_panel;
 mod privacy_setup;

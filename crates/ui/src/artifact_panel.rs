@@ -92,19 +92,28 @@ impl AisCraftApp {
     }
 
     /// The artifact shown in the panel: the open one, unless it is in its own window (#75).
+    /// The content in front of the side panel (not while a connector view's tab is in front).
     pub(crate) fn panel_artifact(&self) -> Option<String> {
+        if self.state.active_view().is_some() {
+            return None;
+        }
         self.state.open_artifact.clone().filter(|id| !self.state.detached.iter().any(|d| &d.id == id))
     }
 
     /// Keep the panel's view in step with the engine: open, switch, reload on outside changes.
+    /// It stays loaded while a view's tab is in front, so nothing is lost behind it.
     pub(crate) fn sync_artifact(&mut self) {
-        let want = self.panel_artifact();
+        let want = self.state.open_artifact.clone().filter(|id| !self.state.detached.iter().any(|d| &d.id == id));
         self.sync_view(want);
     }
 
     /// Keep `self.artifact` in step with the engine for `want` (the panel's artifact, or a
     /// window's while [`crate::windows`] has swapped its view in).
     pub(crate) fn sync_view(&mut self, want: Option<String>) {
+        // Another tab comes to the front: what was typed in this one is saved first.
+        if self.artifact.as_ref().is_some_and(|v| Some(&v.id) != want.as_ref() && v.dirty_since.is_some()) {
+            self.save_artifact_now();
+        }
         match (&want, &self.artifact) {
             (None, _) => self.artifact = None,
             (Some(id), Some(v)) if &v.id == id => {

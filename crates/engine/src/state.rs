@@ -14,10 +14,13 @@ pub struct State {
     pub settings_view: SettingsView,
     /// The citation opened from an answer (#39): the passage where it stands.
     pub citation: Option<crate::citations::CitationView>,
-    /// The connector view shown as the side panel (MCP Apps, #74): its window lies over the
-    /// panel the main window keeps free.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docked_view: Option<DockedView>,
+    /// The connector views in the side panel (MCP Apps, #74), one tab each (`panel`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_views: Vec<DockedView>,
+    /// The tabs of the side panel (as in Buzz): contents and connector views, and which one is
+    /// in front (`panel.show`, `panel.close`).
+    #[serde(default)]
+    pub panel: crate::panel::PanelTabs,
     /// The search in the open chat (Strg+F, #41).
     pub find: Option<crate::find::FindState>,
     /// „Entdecken“: tab, kind, search, sort order and filters, for this run (`explore.*`).

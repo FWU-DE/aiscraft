@@ -58,6 +58,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::sandbox::browser::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::ext::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::apps::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::panel::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::projects::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::bots::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
@@ -615,7 +616,11 @@ static COMMANDS: &[CommandSpec] = &[
         // In its own window already (#75): that window comes to the front instead.
         c.update(|s| match s.detached.iter_mut().find(|d| d.id == id) {
             Some(d) => d.focus = d.focus.wrapping_add(1),
-            None => s.open_artifact = Some(id),
+            None => {
+                // Also when it is already a tab behind another one: it comes to the front.
+                s.panel.active = Some(crate::panel::PanelTab::Artifact { id: id.clone() });
+                s.open_artifact = Some(id);
+            }
         });
         Ok(json!({}))
     })),

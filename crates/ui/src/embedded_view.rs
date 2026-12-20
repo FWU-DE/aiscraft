@@ -95,6 +95,12 @@ impl Panel {
         let _ = self.webview.set_visible(visible);
     }
 
+    /// Hide it behind another tab, where it last stood; it keeps running.
+    pub(crate) fn hide(&mut self) {
+        let rect = self.shown.map_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)), |(r, _)| r);
+        self.place(rect, false);
+    }
+
     /// Hand what the engine said to the page. `false` when the panel is to close (the engine
     /// closed it or the bridge ended).
     pub(crate) fn deliver(&mut self) -> bool {

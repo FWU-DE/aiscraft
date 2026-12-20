@@ -140,9 +140,10 @@ pub struct AisCraftApp {
     /// last sent to the view's window.
     pub(crate) dock_rect: Option<egui::Rect>,
     pub(crate) dock_sent: Option<serde_json::Value>,
-    /// The side panel's view embedded as a sandboxed webview (macOS, Windows).
+    /// The side panel's views embedded as sandboxed webviews (macOS, Windows), one per tab;
+    /// only the front tab's is shown.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(crate) embedded: Option<crate::embedded_view::Panel>,
+    pub(crate) embedded: Vec<crate::embedded_view::Panel>,
     pub(crate) artifact: Option<crate::artifact_panel::ArtifactView>,
     /// Contents in their own window (#75): their views and what the windows did.
     pub(crate) windows: crate::windows::Windows,
@@ -354,7 +355,7 @@ impl AisCraftApp {
             dock_rect: None,
             dock_sent: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            embedded: None,
+            embedded: Vec::new(),
             artifact: None,
             windows: Default::default(),
             in_window: None,
@@ -1010,19 +1011,12 @@ impl eframe::App for AisCraftApp {
 
         self.sync_artifact();
         self.sync_windows();
-        // A connector's view as the side panel (#74): its own window lies over this panel.
+        // The side panel with its tabs (as in Buzz): contents and connector views (#74); a
+        // view's webview or window lies over the place `view_dock` keeps free.
         self.dock_rect = None;
-        if let Some(docked) = self.state.docked_view.clone() {
-            let w = ui.available_width();
-            egui::Panel::right("view-dock")
-                .resizable(true)
-                .show_separator_line(false)
-                .default_size((w * 0.4).clamp(340.0, 640.0))
-                .size_range(280.0..=(w - 360.0).max(300.0))
-                .frame(frames.panel)
-                .show(ui, |ui| self.view_dock(ui, &docked));
-        }
-        if let Some(open) = self.panel_artifact() {
+        let front_view = self.state.active_view().cloned();
+        let front = self.panel_artifact();
+        if front_view.is_some() || front.is_some() {
             let w = ui.available_width();
             layout.artifact_default = (w * 0.46).clamp(380.0, 760.0);
             let panel = egui::Panel::right("artifact")
@@ -1045,7 +1039,12 @@ impl eframe::App for AisCraftApp {
                     if let Some(g) = &t.glass {
                         crate::backdrop::glass_edge(ui.painter(), ui.max_rect(), f32::from(t.r_panel), g.edge);
                     }
-                    self.artifact_view(ui, &open)
+                    self.panel_tab_bar(ui);
+                    match (&front_view, &front) {
+                        (Some(docked), _) => self.view_dock(ui, docked),
+                        (None, Some(open)) => self.artifact_view(ui, open),
+                        (None, None) => {}
+                    }
                 });
             layout.artifact = Some(panel.response.rect);
         }
