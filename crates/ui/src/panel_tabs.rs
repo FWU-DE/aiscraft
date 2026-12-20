@@ -95,6 +95,24 @@ impl AisCraftApp {
 /// Most contents the empty panel offers to open.
 const RECENT: usize = 6;
 
+/// What a „Neu“ button of the empty panel does.
+#[derive(Clone, Copy)]
+enum New {
+    /// Create it empty (`artifact.create` with this kind); it opens as a tab.
+    Create(&'static str),
+    /// The model makes it: this goes into the composer, the person finishes the sentence.
+    Ask(&'static str),
+}
+
+/// The content kinds the empty panel offers.
+const NEW_KINDS: &[(Icon, &str, New)] = &[
+    (Icon::File, "Dokument", New::Create("document")),
+    (Icon::Pen, "Whiteboard", New::Create("board")),
+    (Icon::Quiz, "Arbeitsblatt", New::Ask("Erstelle ein Arbeitsblatt zu ")),
+    (Icon::App, "Lern-App", New::Ask("Erstelle eine Lern-App zu ")),
+    (Icon::Puzzle, "H5P-Inhalt", New::Ask("Erstelle einen H5P-Inhalt zu ")),
+];
+
 impl AisCraftApp {
     /// The side panel with nothing in it (`panel.toggle`): what goes here, the contents edited
     /// last to open with one click, and a new document.
@@ -119,7 +137,7 @@ impl AisCraftApp {
         recent.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         recent.truncate(RECENT);
         let mut open = None;
-        let mut create = false;
+        let mut new = None;
         egui::ScrollArea::vertical().id_salt("panel-empty").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(36.0);
             ui.vertical_centered(|ui| {
@@ -131,15 +149,28 @@ impl AisCraftApp {
                 ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Dokumente, Whiteboards und Ansichten von Konnektoren erscheinen hier als Tabs, neben dem Chat.")
+                        RichText::new("Dokumente, Whiteboards, Arbeitsblätter und Ansichten von Konnektoren erscheinen hier als Tabs, neben dem Chat.")
                             .size(13.0)
                             .color(t.muted),
                     )
                     .wrap(),
                 );
-                ui.add_space(14.0);
-                if crate::kit::pill(ui, &t, crate::kit::Pill::Accent2, Some(Icon::Plus), "Neues Dokument", 13.0, None).clicked() {
-                    create = true;
+            });
+            // New contents: a document or whiteboard opens empty right here; worksheets, learning
+            // apps and H5P are made by the model, so the composer gets the start of the request.
+            ui.add_space(24.0);
+            ui.label(crate::kit::caps_text(&t, "Neu"));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for (icon, label, what) in NEW_KINDS {
+                    let hint = match what {
+                        New::Create(_) => format!("{label} anlegen und hier öffnen"),
+                        New::Ask(_) => format!("{label} im Chat beschreiben, das Modell erstellt es"),
+                    };
+                    if crate::kit::pill(ui, &t, crate::kit::Pill::Ghost, Some(*icon), label, 13.0, None).on_hover_text(hint).clicked() {
+                        new = Some(*what);
+                    }
                 }
             });
             if !recent.is_empty() {
@@ -164,8 +195,14 @@ impl AisCraftApp {
         });
         if let Some(id) = open {
             self.run("artifact.open", json!({"id": id}));
-        } else if create {
-            self.run("artifact.create", json!({"kind": "document"}));
+        } else if let Some(what) = new {
+            match what {
+                New::Create(kind) => self.run("artifact.create", json!({"kind": kind})),
+                New::Ask(start) => {
+                    self.composer = start.to_string();
+                    self.focus_composer = true;
+                }
+            }
         }
     }
 }
