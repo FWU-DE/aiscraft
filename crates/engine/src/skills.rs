@@ -49,6 +49,9 @@ pub struct Skill {
     /// When it last went along with a request (0: never since #193).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub used_at: i64,
+    /// Taken from KI-CollabHub (#281): read-only here, kept in step by `skill.sync_collabhub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<crate::hub_skills::HubSource>,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -86,6 +89,16 @@ impl Skill {
         matches!(self.origin(), "person" | "restored")
     }
 
+    /// Taken from KI-CollabHub (#281): never put aside, never changed here, only there.
+    pub fn from_hub(&self) -> bool {
+        self.hub.is_some()
+    }
+
+    /// Neither the model nor the limits change it: the person's own and those from KI-CollabHub.
+    fn fixed(&self) -> bool {
+        self.own() || self.from_hub()
+    }
+
     /// The last time it was used or changed: who goes aside first.
     fn last_active(&self) -> i64 {
         self.used_at.max(self.updated_at)
@@ -99,6 +112,7 @@ fn origin_label(origin: &str) -> &'static str {
         "model" => "Vom Modell aktualisiert",
         "restored" => "Wiederhergestellt",
         "person" => "Von dir bearbeitet",
+        "collabhub" => "Aus KI-CollabHub",
         _ => "Unbekannt",
     }
 }
@@ -118,9 +132,10 @@ pub(crate) fn load(c: &Ctx) -> Vec<Skill> {
 /// used least recently goes aside (the person's own never do); beyond `MAX_SHELVED` put aside, the
 /// one inactive longest is dropped. Returns the ids dropped.
 fn apply_limits(all: &mut Vec<Skill>) -> Vec<String> {
-    let mut active = all.iter().filter(|s| !s.shelved).count();
+    // Skills from KI-CollabHub do not count: they have their own limit (`hub_skills::MAX_HUB_SKILLS`).
+    let mut active = all.iter().filter(|s| !s.shelved && !s.from_hub()).count();
     if active > MAX_SKILLS {
-        let mut candidates: Vec<(i64, String)> = all.iter().filter(|s| !s.shelved && !s.own()).map(|s| (s.last_active(), s.id.clone())).collect();
+        let mut candidates: Vec<(i64, String)> = all.iter().filter(|s| !s.shelved && !s.fixed()).map(|s| (s.last_active(), s.id.clone())).collect();
         candidates.sort();
         for (_, id) in candidates {
             if active <= MAX_SKILLS {
@@ -188,9 +203,13 @@ pub(crate) fn relevant(c: &Ctx, request: &str, max: usize) -> Vec<Skill> {
         origin: String::new(),
         shelved: false,
         used_at: 0,
+        hub: None,
     });
-    // Skills put aside are not recalled (#193).
-    let all: Vec<Skill> = c.state().skills.iter().filter(|s| !s.shelved).cloned().chain(from_plugins).collect();
+    // Skills put aside are not recalled (#193); unverified ones from KI-CollabHub only with the
+    // setting (#281).
+    let unverified = c.state().settings.collabhub_unverified_skills;
+    let all: Vec<Skill> =
+        c.state().skills.iter().filter(|s| !s.shelved && s.hub.as_ref().is_none_or(|h| h.verified() || unverified)).cloned().chain(from_plugins).collect();
     let mut scored: Vec<(usize, Skill)> = all
         .iter()
         .filter_map(|s| {
@@ -236,7 +255,10 @@ pub(crate) fn recall(c: &Ctx, conv: &Conversation, request: &str) -> Recall {
             key: format!("s:{}:{}", s.id, crate::chat::fingerprint(&format!("{}{}{}", s.title, s.when, s.steps))),
             label: format!("Vorgehen „{}“", s.title.chars().take(60).collect::<String>()),
             skill_id: Some(s.id.clone()),
-            text: format!("### {}\nWann: {}\n{}\n", s.title, s.when, s.steps),
+            text: match &s.hub {
+                Some(h) => format!("### {}\nWann: {}\n{}\n{}\n", s.title, s.when, h.note_for_model(), s.steps),
+                None => format!("### {}\nWann: {}\n{}\n", s.title, s.when, s.steps),
+            },
         })
         .collect();
     let mut withheld = Vec::new();
@@ -344,7 +366,7 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
         .join("\n");
     let skills = load(c);
     let list = |own: bool| {
-        let titles: Vec<String> = skills.iter().filter(|s| s.own() == own).map(|s| s.title.clone()).collect();
+        let titles: Vec<String> = skills.iter().filter(|s| s.fixed() == own).map(|s| s.title.clone()).collect();
         if titles.is_empty() { "keine".to_string() } else { titles.join(", ") }
     };
     let system = "Du leitest aus einem abgeschlossenen Arbeitsablauf ein wiederverwendbares Vorgehen ab. Keine persönlichen Daten (keine Namen, Adressen, E-Mails, Noten, Inhalte von Dokumenten), nur das allgemeine Vorgehen. Wenn es nichts Wiederverwendbares gibt, antworte {\"none\": true}. Sonst nur JSON: {\"title\": \"kurz\", \"when\": \"wann es passt\", \"steps\": \"nummerierte Schritte in Markdown\"}. Ist ein vorhandenes Vorgehen gemeint, nimm genau dessen Titel. Haben dessen Schritte diesmal nicht funktioniert und ein anderer Weg hat geklappt, gib die korrigierten Schritte zurück. Vorgehen, die die Person selbst geschrieben hat, änderst du nie.";
@@ -363,8 +385,8 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
     let now = now_ms();
     let mut all = load(c);
     let id = match all.iter_mut().find(|x| x.title.eq_ignore_ascii_case(&title)) {
-        // The person's own skill stays as they wrote it (#193).
-        Some(x) if x.own() => return Ok(None),
+        // The person's own skill stays as they wrote it (#193), one from KI-CollabHub as it is there (#281).
+        Some(x) if x.fixed() => return Ok(None),
         Some(x) => {
             // Learned again: a skill put aside is in use again.
             if x.shelved {
@@ -396,6 +418,7 @@ pub(crate) async fn learn_from(c: &Ctx, conv_id: &str) -> Result<Option<String>>
                 origin: "learned".into(),
                 shelved: false,
                 used_at: now,
+                hub: None,
             };
             let id = sk.id.clone();
             all.push(sk);
@@ -455,6 +478,7 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         origin: "person".into(),
         shelved: false,
         used_at: now,
+        hub: None,
     };
     let id = sk.id.clone();
     let mut all = load(&c);
@@ -463,10 +487,21 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
     Ok(json!({"id": id}))
 }
 
+/// A skill from KI-CollabHub is changed there, not here (#281).
+fn read_only(sk: &Skill) -> Result<()> {
+    match &sk.hub {
+        Some(h) => {
+            Err(Error::invalid(format!("„{}“ kommt aus KI-CollabHub und ist hier schreibgeschützt. Ändern oder entfernen geht dort: {}", sk.title, h.link)))
+        }
+        None => Ok(()),
+    }
+}
+
 pub(crate) async fn update(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let mut all = load(&c);
     let sk = all.iter_mut().find(|s| s.id == id).ok_or_else(|| Error::not_found("Vorgehen nicht gefunden"))?;
+    read_only(sk)?;
     let mut next = sk.content();
     if let Some(t) = opt_str(&p, "title").filter(|t| !t.trim().is_empty()) {
         next.title = t.chars().take(80).collect();
@@ -493,6 +528,9 @@ pub(crate) async fn update(c: Ctx, p: Value) -> Result<Value> {
 pub(crate) async fn delete(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let mut all = load(&c);
+    if let Some(sk) = all.iter().find(|s| s.id == id) {
+        read_only(sk)?;
+    }
     let before = all.len();
     all.retain(|s| s.id != id);
     if all.len() == before {
@@ -537,6 +575,7 @@ pub(crate) async fn restore(c: Ctx, p: Value) -> Result<Value> {
     let version = p.get("version").and_then(Value::as_i64).ok_or_else(|| Error::invalid("version fehlt (eine Zahl aus skill.history)"))?;
     let mut all = load(&c);
     let sk = all.iter_mut().find(|s| s.id == id).ok_or_else(|| Error::not_found("Vorgehen nicht gefunden"))?;
+    read_only(sk)?;
     let v = c.store(|st| st.skill_version(&id, version))?.ok_or_else(|| Error::not_found("Diese frühere Fassung gibt es nicht (mehr)"))?;
     let content: Content = serde_json::from_str(&v.skill)
         .map_err(|_| Error::invalid("Diese Fassung stammt aus einer neueren AIS.ChatCraft-Version und lässt sich nicht lesen"))?;
@@ -570,7 +609,7 @@ pub(crate) async fn parse(_c: Ctx, p: Value) -> Result<Value> {
     Ok(json!({"title": title, "when": when, "steps": steps}))
 }
 
-fn parse_text(text: &str) -> Result<(String, String, String)> {
+pub(crate) fn parse_text(text: &str) -> Result<(String, String, String)> {
     if text.len() > MAX_PASTE {
         return Err(Error::invalid("Der Text ist länger als 64 KB. Bitte nur das Vorgehen einfügen."));
     }
@@ -640,6 +679,7 @@ mod limit_tests {
             origin: origin.into(),
             shelved: false,
             used_at,
+            hub: None,
         }
     }
 
@@ -657,6 +697,22 @@ mod limit_tests {
         let mut own: Vec<Skill> = (0..MAX_SKILLS + 3).map(|i| skill(&format!("o{i}"), if i % 2 == 0 { "person" } else { "restored" }, 0)).collect();
         apply_limits(&mut own);
         assert!(own.iter().all(|s| !s.shelved));
+    }
+
+    #[test]
+    fn skills_from_collabhub_neither_count_nor_go_aside() {
+        let mut all: Vec<Skill> = (0..MAX_SKILLS).map(|i| skill(&format!("l{i}"), "learned", 100 + i as i64)).collect();
+        for i in 0..5 {
+            let mut s = skill(&format!("h{i}"), "collabhub", 0);
+            s.hub = Some(crate::hub_skills::HubSource { id: format!("h{i}"), ..Default::default() });
+            all.push(s);
+        }
+        apply_limits(&mut all);
+        assert!(all.iter().all(|s| !s.shelved), "40 learned and 5 from KI-CollabHub: all in use");
+        all.push(skill("neu", "learned", 1000));
+        apply_limits(&mut all);
+        let aside: Vec<&str> = all.iter().filter(|s| s.shelved).map(|s| s.id.as_str()).collect();
+        assert_eq!(aside, vec!["l0"]);
     }
 
     #[test]

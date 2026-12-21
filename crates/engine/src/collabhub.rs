@@ -66,7 +66,7 @@ fn save(c: &Ctx, links: &BTreeMap<String, HubLink>) -> Result<()> {
 const HUB_TOOLS: [&str; 3] = ["create", "share", "open"];
 
 /// Whether a connector is a KI-CollabHub: its tools, and a name or address that says so.
-fn is_hub(k: &ConnectorView) -> bool {
+pub(crate) fn is_hub(k: &ConnectorView) -> bool {
     HUB_TOOLS.iter().all(|n| k.tools.iter().any(|t| t.name == *n))
         && (k.name.to_lowercase().contains("collabhub") || k.target.to_lowercase().contains("collabhub") || k.tools.iter().any(|t| t.name == "board_edit"))
 }
@@ -107,12 +107,12 @@ pub(crate) async fn status(c: Ctx, _p: Value) -> Result<Value> {
 }
 
 /// An id CollabHub gave: short, letters, digits, `-` and `_` only.
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
 /// A link CollabHub gave: https, no spaces or quotes, not too long.
-fn link_ok(link: &str) -> bool {
+pub(crate) fn link_ok(link: &str) -> bool {
     link.starts_with("https://") && link.len() <= 500 && !link.chars().any(|ch| ch.is_whitespace() || ch.is_control() || "\"'<>`".contains(ch))
 }
 
@@ -123,7 +123,7 @@ fn email_ok(e: &str) -> bool {
 }
 
 /// Call a CollabHub tool; a failed call becomes an error with CollabHub's words (cut short).
-async fn call(c: &Ctx, hub: &ConnectorView, tool: &str, args: Value, detail: String) -> Result<aiscraft_mcp::ToolResult> {
+pub(crate) async fn call(c: &Ctx, hub: &ConnectorView, tool: &str, args: Value, detail: String) -> Result<aiscraft_mcp::ToolResult> {
     let conv = c.state().current.clone().unwrap_or_default();
     let label = format!("{} · {tool}", hub.name);
     let client = match crate::tools::client(c, &hub.id).await {

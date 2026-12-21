@@ -306,6 +306,8 @@ pub(crate) fn start(c: &Ctx) {
             if ticks % 180 == 90 {
                 let _ = crate::proactive::check(&ctx, false).await;
             }
+            // Skills from KI-CollabHub (#281): after connecting, then hourly.
+            crate::hub_skills::tick(&ctx);
             tick(&ctx, &mut clock, now_ms());
         }
     });

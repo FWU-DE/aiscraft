@@ -118,6 +118,9 @@ pub struct State {
     /// Live collaboration (the `collab` plug-in); empty and unavailable without it.
     #[serde(default)]
     pub collab: CollabState,
+    /// The last match of the skills from KI-CollabHub (#281).
+    #[serde(default)]
+    pub hub_skill_sync: crate::hub_skills::SyncState,
     /// Documents shared through KI-CollabHub (#269): local id → the copy there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hub_links: BTreeMap<String, crate::collabhub::HubLink>,
@@ -606,6 +609,8 @@ pub struct Settings {
     pub recall: bool,
     /// Recall also takes excerpts from archived chats (#77; off by default).
     pub recall_archived: bool,
+    /// Skills from KI-CollabHub that nobody verified go along, too (#281; off: only verified ones).
+    pub collabhub_unverified_skills: bool,
     /// Check the links in every answer once it is complete (off: only on click).
     pub check_links: bool,
     /// Hourly hints for concrete open needs (off by default).
@@ -704,6 +709,7 @@ impl Default for Settings {
             learn_skills: true,
             recall: true,
             recall_archived: false,
+            collabhub_unverified_skills: false,
             check_links: false,
             proactive: false,
             quiet_start: 22,

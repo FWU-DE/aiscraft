@@ -32,6 +32,7 @@ mod fallback;
 mod files;
 pub mod find;
 pub mod highlights;
+pub mod hub_skills;
 mod inbox;
 mod knowledge;
 pub mod learn;
@@ -928,6 +929,8 @@ mod chatux_tests;
 mod collabhub_tests;
 #[cfg(test)]
 mod computer_tests;
+#[cfg(test)]
+mod hub_skills_tests;
 #[cfg(test)]
 mod know_tests;
 #[cfg(test)]

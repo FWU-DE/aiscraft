@@ -1462,6 +1462,7 @@ impl AisCraftApp {
                 }
                 ui.label(small_muted(&t, format!("Ab {} Vorgehen legt AIS.ChatCraft das am längsten ungenutzte gelernte zurück, statt es zu löschen. Was du selbst geschrieben, eingefügt oder bearbeitet hast, bleibt, und das Modell ändert es nicht.", aiscraft_engine::MAX_SKILLS)));
                 ui.add_space(4.0);
+                self.hub_skills_section(ui);
                 let (shelved, active): (Vec<_>, Vec<_>) = self.state.skills.clone().into_iter().partition(|s| s.shelved);
                 for sk in active {
                     card(&t).show(ui, |ui| {
@@ -1471,7 +1472,18 @@ impl AisCraftApp {
                             if sk.own() {
                                 ui.label(small_muted(&t, "· von dir"));
                             }
+                            if let Some(h) = &sk.hub {
+                                let color = if h.verified() { t.success } else { t.warning };
+                                ui.label(RichText::new(h.badge()).small().color(color));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // From KI-CollabHub: read-only here, edited there (#281).
+                                if let Some(h) = &sk.hub {
+                                    if !h.link.is_empty() && ui.small_button("In CollabHub öffnen").clicked() {
+                                        ui.ctx().open_url(egui::OpenUrl::new_tab(&h.link));
+                                    }
+                                    return;
+                                }
                                 if ui.small_button("Löschen").clicked() {
                                     self.run("skill.delete", json!({"id": sk.id}));
                                 }
