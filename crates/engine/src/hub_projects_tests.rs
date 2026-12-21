@@ -240,6 +240,7 @@ fn a_project_is_linked_with_a_collabhub_project_and_gets_its_skills() {
     assert_eq!(titles(&engine, "Protokoll führen", None), vec!["protokoll fuehren"]);
     // Through recall, too: the request in a chat of the project.
     engine.call("chat.new", json!({"project": pid})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
     let conv = engine.state().current.clone().map(|id| engine.state().conversation(&id).cloned().unwrap()).unwrap();
     let r = crate::skills::recall(engine.ctx(), &conv, "Klimaquiz bauen");
     assert!(r.items.iter().any(|i| i.label.contains("klimaquiz")), "{:?}", r.items);
@@ -300,7 +301,7 @@ fn sharing_from_a_linked_project_puts_the_copy_into_the_hub_project() {
     assert_eq!(out["hub_project"], "Klimawoche", "{out}");
 
     // Outside the project: as before, no project there.
-    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.new", json!({"project": null})).unwrap();
     engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
     let loose = engine.call("artifact.create", json!({"kind": "document", "title": "Notiz", "content": "frei"})).unwrap()["id"].as_str().unwrap().to_string();
     let out = engine.call("collabhub.share", json!({"id": loose, "open": false})).unwrap();
