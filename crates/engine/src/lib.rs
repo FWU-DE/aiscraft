@@ -32,6 +32,7 @@ mod fallback;
 mod files;
 pub mod find;
 pub mod highlights;
+pub mod hub_projects;
 pub mod hub_skills;
 mod inbox;
 mod knowledge;
@@ -448,6 +449,7 @@ impl Engine {
             whats_new::start(&engine.ctx);
             learn::h5p_player::refresh(&engine.ctx);
             collabhub::load(&engine.ctx);
+            hub_projects::load(&engine.ctx);
             #[cfg(feature = "collab")]
             collab::load(&engine.ctx);
         }
@@ -929,6 +931,8 @@ mod chatux_tests;
 mod collabhub_tests;
 #[cfg(test)]
 mod computer_tests;
+#[cfg(test)]
+mod hub_projects_tests;
 #[cfg(test)]
 mod hub_skills_tests;
 #[cfg(test)]

@@ -28,6 +28,7 @@ mod explore;
 mod extensions;
 mod h5p_panel;
 mod home;
+mod hub_projects_view;
 mod hub_skills_view;
 pub mod icons;
 mod kit;

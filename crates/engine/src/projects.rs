@@ -178,6 +178,8 @@ fn delete(c: &Ctx, p: &Value) -> Result<Value> {
         }
     }
     let widened = crate::privacy::project_deleted(c, &id)?;
+    // Its link with KI-CollabHub goes, too (the project there stays).
+    crate::hub_projects::forget(c, &id)?;
     c.update(|s| {
         s.projects.retain(|x| x.id != id);
         s.project_files.retain(|f| f.project_id != id);

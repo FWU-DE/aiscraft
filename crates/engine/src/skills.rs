@@ -185,7 +185,7 @@ fn words(s: &str) -> Vec<String> {
 }
 
 /// Skills that fit a request: overlap of its words with the skill's title and "when".
-pub(crate) fn relevant(c: &Ctx, request: &str, max: usize) -> Vec<Skill> {
+pub(crate) fn relevant(c: &Ctx, request: &str, max: usize, project: Option<&str>) -> Vec<Skill> {
     let req = words(request);
     if req.is_empty() {
         return Vec::new();
@@ -207,9 +207,14 @@ pub(crate) fn relevant(c: &Ctx, request: &str, max: usize) -> Vec<Skill> {
     });
     // Skills put aside are not recalled (#193); unverified ones from KI-CollabHub only with the
     // setting (#281).
-    let unverified = c.state().settings.collabhub_unverified_skills;
-    let all: Vec<Skill> =
-        c.state().skills.iter().filter(|s| !s.shelved && s.hub.as_ref().is_none_or(|h| h.verified() || unverified)).cloned().chain(from_plugins).collect();
+    // Ones reachable only through a project there only in the chats of a project linked with it (#283).
+    let st = c.state();
+    let unverified = st.settings.collabhub_unverified_skills;
+    let usable = |h: &crate::hub_skills::HubSource| {
+        (h.verified() || unverified) && (!h.via_project || crate::hub_projects::linked(&st, project, &h.connector).is_some_and(|l| h.projects.contains(&l.id)))
+    };
+    let all: Vec<Skill> = st.skills.iter().filter(|s| !s.shelved && s.hub.as_ref().is_none_or(usable)).cloned().chain(from_plugins).collect();
+    drop(st);
     let mut scored: Vec<(usize, Skill)> = all
         .iter()
         .filter_map(|s| {
@@ -249,7 +254,7 @@ const MAX_EXCERPTS: usize = 3;
 /// Fitting skills and excerpts from earlier chats for a request in `conv` (chats only with
 /// `history`; chats with another service only with `other_services`).
 pub(crate) fn recall(c: &Ctx, conv: &Conversation, request: &str) -> Recall {
-    let mut out: Vec<Recalled> = relevant(c, request, 3)
+    let mut out: Vec<Recalled> = relevant(c, request, 3, conv.project_id.as_deref())
         .into_iter()
         .map(|s| Recalled {
             key: format!("s:{}:{}", s.id, crate::chat::fingerprint(&format!("{}{}{}", s.title, s.when, s.steps))),

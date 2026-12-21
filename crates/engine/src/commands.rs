@@ -60,6 +60,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::apps::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::panel::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::collabhub::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::hub_projects::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::projects::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::bots::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
@@ -2100,6 +2101,7 @@ mod external_tests {
             "chat.delete",
             "artifact.delete",
             "project.delete",
+            "collabhub.project_link",
             "research.set_search",
             "app.update_open",
             "app.quit",

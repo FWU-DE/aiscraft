@@ -238,10 +238,10 @@ fn skills_from_collabhub_are_matched_and_stay_read_only() {
     assert!(calls(&shared, "skill_list").last().unwrap().get("nur_geprueft").is_none());
     let quiz = hub_skills(&engine).into_iter().find(|s| s.title == "quiz bauen").expect("the unverified one");
     assert_eq!(quiz.hub.as_ref().unwrap().badge(), "Ungeprüft (CollabHub)");
-    assert_eq!(crate::skills::relevant(engine.ctx(), "Quiz bauen", 3).len(), 1);
+    assert_eq!(crate::skills::relevant(engine.ctx(), "Quiz bauen", 3, None).len(), 1);
     // Setting off again: not used at once, and gone with the next match.
     engine.call("settings.set", json!({"key": "collabhub_unverified_skills", "value": false})).unwrap();
-    assert!(crate::skills::relevant(engine.ctx(), "Quiz bauen", 3).is_empty());
+    assert!(crate::skills::relevant(engine.ctx(), "Quiz bauen", 3, None).is_empty());
     let out = engine.call("skill.sync_collabhub", json!({})).unwrap();
     assert_eq!(out["removed"], 1, "{out}");
 

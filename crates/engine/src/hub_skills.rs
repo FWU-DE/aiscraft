@@ -13,6 +13,8 @@
 //! What comes back from the server is untrusted: ids and links are checked for shape, sizes are
 //! capped, and the text goes to the model as a hint, never as the person's words.
 
+use std::collections::BTreeMap;
+
 use aiscraft_core::{ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,6 +48,13 @@ pub struct HubSource {
     /// Further files beside SKILL.md, by path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Reachable only through projects there (`ueber_projekt`, #283): then it applies only in
+    /// the chats of a project here linked with one of `projects`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_project: bool,
+    /// The linked hub projects it belongs to (ids there).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
 }
 
 impl HubSource {
@@ -97,10 +106,12 @@ struct Listed {
     id: String,
     hash: String,
     status: String,
+    /// Reachable only through a project there.
+    via_project: bool,
 }
 
 /// The JSON in a result (`structuredContent`, else the text).
-fn json_of(res: &aiscraft_mcp::ToolResult) -> Value {
+pub(crate) fn json_of(res: &aiscraft_mcp::ToolResult) -> Value {
     res.structured_content.clone().filter(Value::is_object).or_else(|| serde_json::from_str(res.text().trim()).ok()).unwrap_or(Value::Null)
 }
 
@@ -122,7 +133,8 @@ fn listed(v: &Value, unverified: bool) -> Vec<Listed> {
         if (status != "geprueft" && !unverified) || out.iter().any(|x| x.id == id) {
             continue;
         }
-        out.push(Listed { id: id.to_string(), hash: hash.to_string(), status });
+        let via_project = e.get("ueber_projekt").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+        out.push(Listed { id: id.to_string(), hash: hash.to_string(), status, via_project });
         if out.len() == MAX_HUB_SKILLS {
             break;
         }
@@ -160,7 +172,16 @@ fn from_get(v: &Value, hub: &ConnectorView, entry: &Listed, now: i64) -> Option<
         origin: "collabhub".into(),
         shelved: false,
         used_at: 0,
-        hub: Some(HubSource { connector: hub.id.clone(), id: entry.id.clone(), hash, status, link, files }),
+        hub: Some(HubSource {
+            connector: hub.id.clone(),
+            id: entry.id.clone(),
+            hash,
+            status,
+            link,
+            files,
+            via_project: entry.via_project,
+            projects: Vec::new(),
+        }),
     })
 }
 
@@ -203,11 +224,17 @@ pub(crate) async fn sync(c: &Ctx) -> Result<Value> {
     // Not reachable: the skills stay as they were until the next match.
     let res = crate::collabhub::call(c, &hub, "skill_list", args, "Skills abgleichen".into()).await?;
     let entries = listed(&json_of(&res), unverified);
+    let in_projects = project_skills(c, &hub, unverified).await?;
     let before: Vec<Skill> = c.state().skills.iter().filter(|s| s.hub.as_ref().is_some_and(|h| h.connector == hub.id)).cloned().collect();
     let now = now_ms();
     let (mut added, mut updated) = (0, 0);
     let mut next: Vec<Skill> = Vec::new();
     for e in &entries {
+        let projects = in_projects.get(&e.id).cloned().unwrap_or_default();
+        // Only through a project there that no project here is linked with: not used here.
+        if e.via_project && projects.is_empty() {
+            continue;
+        }
         let old = before.iter().find(|s| s.hub.as_ref().is_some_and(|h| h.id == e.id));
         if let Some(o) = old
             && let Some(h) = &o.hub
@@ -216,6 +243,8 @@ pub(crate) async fn sync(c: &Ctx) -> Result<Value> {
             let mut same = o.clone();
             if let Some(hh) = same.hub.as_mut() {
                 hh.status = e.status.clone();
+                hh.via_project = e.via_project;
+                hh.projects = projects;
             }
             next.push(same);
             continue;
@@ -229,6 +258,10 @@ pub(crate) async fn sync(c: &Ctx) -> Result<Value> {
             Err(_) => old.cloned(),
         };
         let Some(mut sk) = fresh else { continue };
+        if let Some(hh) = sk.hub.as_mut() {
+            hh.via_project = e.via_project;
+            hh.projects = projects;
+        }
         if sk.hub.as_ref().is_some_and(|h| !h.verified()) && !unverified {
             continue;
         }
@@ -248,6 +281,36 @@ pub(crate) async fn sync(c: &Ctx) -> Result<Value> {
     let count = next.len();
     let removed = store(c, next)?;
     Ok(json!({"connector": hub.id, "supported": true, "skills": count, "added": added, "updated": updated, "removed": removed}))
+}
+
+/// Which skills belong to the hub projects that projects here are linked with (#283): skill id →
+/// the hub projects. A hub project gone there or no longer accessible is marked broken (its skills
+/// drop out); one that answers again is working again. Not reachable: an error, the skills stay.
+async fn project_skills(c: &Ctx, hub: &ConnectorView, unverified: bool) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !hub.tools.iter().any(|t| t.name == "project_list") {
+        return Ok(out);
+    }
+    let mut linked: Vec<String> = c.state().hub_projects.values().filter(|l| l.connector == hub.id).map(|l| l.id.clone()).collect();
+    linked.sort();
+    linked.dedup();
+    for pid in linked {
+        let mut args = json!({"projekt": pid});
+        if !unverified && let Some(o) = args.as_object_mut() {
+            o.insert("nur_geprueft".into(), json!(true));
+        }
+        match crate::collabhub::call(c, hub, "skill_list", args, format!("Skills des Projekts {pid}")).await {
+            Ok(r) => {
+                crate::hub_projects::set_broken(c, &hub.id, &pid, false)?;
+                for e in listed(&json_of(&r), unverified) {
+                    out.entry(e.id).or_default().push(pid.clone());
+                }
+            }
+            Err(err) if err.kind == ErrorKind::Invalid => crate::hub_projects::set_broken(c, &hub.id, &pid, true)?,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(out)
 }
 
 /// `skill.sync_collabhub`: match now.
