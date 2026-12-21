@@ -1466,6 +1466,7 @@ fn every_command_has_a_functional_test() {
         include_str!("learn_tests.rs"),
         include_str!("collabhub_tests.rs"),
         include_str!("hub_skills_tests.rs"),
+        include_str!("hub_projects_tests.rs"),
         include_str!("output_tests.rs"),
         include_str!("attach/tests.rs"),
         include_str!("privacy/tests.rs"),

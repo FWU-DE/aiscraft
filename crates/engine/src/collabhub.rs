@@ -352,6 +352,13 @@ pub(crate) async fn share(c: Ctx, p: Value) -> Result<Value> {
     let existing = c.state().hub_links.get(&id).cloned();
     let hub = hub(&c, existing.as_ref().map(|l| l.connector.as_str()))?;
     let mut left_out = Vec::new();
+    // From a project linked with a project in KI-CollabHub: the copy goes straight in there (#283).
+    let in_project = {
+        let s = c.state();
+        let project = crate::hub_projects::project_of(&s, a.project_id.as_deref(), a.conversation_id.as_deref());
+        crate::hub_projects::linked(&s, project.as_deref(), &hub.id).cloned()
+    };
+    let mut put_into = None;
     let (mut link, res, tool) = match existing {
         Some(l) => {
             let res = call(&c, &hub, "open", json!({"id": l.id}), format!("„{}“ öffnen", a.title)).await?;
@@ -359,8 +366,12 @@ pub(crate) async fn share(c: Ctx, p: Value) -> Result<Value> {
         }
         None => {
             let state = crate::artifacts::state_of(&c, &id)?;
-            let (args, missing) = create_args(a.kind, &a.title, &state, team.unwrap_or(false))?;
+            let (mut args, missing) = create_args(a.kind, &a.title, &state, team.unwrap_or(false))?;
             left_out = missing;
+            if let (Some(pr), Some(o)) = (&in_project, args.as_object_mut()) {
+                o.insert("projekt".into(), json!(pr.id));
+                put_into = Some(pr.title.clone());
+            }
             let res = call(&c, &hub, "create", args, format!("„{}“ anlegen", a.title)).await?;
             let (hub_id, hub_link) = id_and_link(&res)?;
             let l = HubLink { id: hub_id, link: hub_link, connector: hub.id.clone(), team: team.unwrap_or(false), people: Vec::new() };
@@ -406,13 +417,17 @@ pub(crate) async fn share(c: Ctx, p: Value) -> Result<Value> {
         (false, 0) => "nur für dich".to_string(),
         (false, n) => format!("mit {n} Person{}", if n == 1 { "" } else { "en" }),
     };
-    let text = format!("„{}“ liegt in {} ({who}): {} (Kennung {}). Die Fassung in AIS.ChatCraft bleibt als Kopie.", a.title, hub.name, link.link, link.id);
+    let place = match &put_into {
+        Some(t) => format!("{}, Projekt „{t}“", hub.name),
+        None => hub.name.clone(),
+    };
+    let text = format!("„{}“ liegt in {place} ({who}): {} (Kennung {}). Die Fassung in AIS.ChatCraft bleibt als Kopie.", a.title, link.link, link.id);
     let message = if p.get("open").and_then(Value::as_bool) == Some(false) { None } else { post_view(&c, &hub, tool, &res, &text) };
     let shown = open_view(&c, message, &p).await;
     if !left_out.is_empty() {
         c.notice(NoticeLevel::Warning, format!("Nicht übernommen: {}.", left_out.join(", ")));
     }
-    Ok(json!({"id": link.id, "link": link.link, "team": link.team, "people": link.people, "left_out": left_out, "view": shown}))
+    Ok(json!({"id": link.id, "link": link.link, "team": link.team, "people": link.people, "left_out": left_out, "view": shown, "hub_project": put_into}))
 }
 
 /// `collabhub.open`: the CollabHub copy of a document as a side panel tab.

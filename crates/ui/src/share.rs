@@ -235,6 +235,10 @@ impl AisCraftApp {
             );
             return;
         }
+        let project = aiscraft_engine::hub_projects::project_of(&self.state, meta.project_id.as_deref(), meta.conversation_id.as_deref());
+        if let Some(p) = aiscraft_engine::hub_projects::linked(&self.state, project.as_deref(), &hub.id) {
+            self.share_bullets(ui, &[format!("Es kommt in das CollabHub-Projekt „{}“: Alle Mitglieder dort sehen es und arbeiten mit.", p.title)]);
+        }
         self.share_bullets(
             ui,
             &[

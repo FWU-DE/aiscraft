@@ -480,6 +480,7 @@ impl AisCraftApp {
                 if let Some(pid) = id.clone() {
                     self.project_knowledge(ui, &pid);
                     self.project_class_lists(ui, &pid, class_lists);
+                    self.project_hub_link(ui, &pid);
                 } else {
                     ui.add_space(6.0);
                     ui.label(small_muted(&t, "Dateien und Klassenlisten fügst du nach dem Speichern hinzu (Rechtsklick auf das Projekt › Bearbeiten)."));

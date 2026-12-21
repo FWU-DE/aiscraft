@@ -124,6 +124,12 @@ pub struct State {
     /// Documents shared through KI-CollabHub (#269): local id → the copy there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hub_links: BTreeMap<String, crate::collabhub::HubLink>,
+    /// Projects linked with a project in KI-CollabHub (#283): project id → the project there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hub_projects: BTreeMap<String, crate::hub_projects::HubProject>,
+    /// The KI-CollabHub projects to choose from in the project dialog (#283).
+    #[serde(default)]
+    pub hub_project_choices: crate::hub_projects::Choices,
     /// Pictures of assistants, characters and scenarios fetched so far, by
     /// `backend/kind/id`: the cached file, or `None` when there is none (or it failed).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
