@@ -39,16 +39,16 @@ use sha2::{Digest as _, Sha256};
 use crate::Ctx;
 
 // ---- pinned Nod release: updated by .github/workflows/nod-runtime.yml, keep one value per line ---
-pub const NOD_TAG: &str = "nod-v0.10.15";
+pub const NOD_TAG: &str = "nod-v0.11.1";
 pub const RUNTIME_ASSET: &str = "nod-Runtime-win32-x64.tar.gz";
-pub const RUNTIME_SHA256: &str = "6813ae92ec32ce72553e575406e092b73c374ca230e2dbfafad94b93806f0860";
-pub const RUNTIME_BYTES: u64 = 1335802593;
-pub const WORKSPACE_ID: &str = "sha256:959cd5a8c0424d09f2fda414a3e878ab2137a9e12ff333c0761bb20aabc6101f";
+pub const RUNTIME_SHA256: &str = "7f72fac57c12eeaf7a53b0abb2d1c12c73b1ffdd7840b91b6221cb3ebc429a1c";
+pub const RUNTIME_BYTES: u64 = 1336113842;
+pub const WORKSPACE_ID: &str = "sha256:9d1ba2a64b427d3066514ecae38b7306fffc580af0e9201cea5bca213a93c827";
 pub const WORKSPACE_TAR: &str = "/opt/nod-assets/images/workspace.tar.zst";
-pub const WORKSPACE_TAR_SHA256: &str = "91e812c8b16360a19a47f9d640f378630691801b4bd0a3dcdc6b322151835142";
-pub const BROWSER_ID: &str = "sha256:891045aec56f1619313977b0b0a41453c62885c9a979a71aa26d2fbc17183f04";
+pub const WORKSPACE_TAR_SHA256: &str = "b05b14fec0b10734783f4eca187d1dc29d3417a3db0f0f4830d841f4d61e8e1e";
+pub const BROWSER_ID: &str = "sha256:ace7e581da8c20fe03226387378f0ce642146071378e0e318a332b47366e880e";
 pub const BROWSER_TAR: &str = "/opt/nod-assets/images/browser.tar.zst";
-pub const BROWSER_TAR_SHA256: &str = "b19df6a30b720e32f80cd289fda22b00246f745ccd72b33a120b066f1d1f78e3";
+pub const BROWSER_TAR_SHA256: &str = "348174a11aeaa99fb68b79eb70677f667e346cdb086552a7bc22784905f87183";
 // ---- end of the pinned Nod release ---------------------------------------------------------------
 
 // ---- Linux (#102): Lima and the guest parts of Nod's x86-64 runtime ------------------------------
@@ -60,12 +60,12 @@ pub const LIMA_SHA256: &str = "a0ea1ccf6b7335a900adb5f8d2b8384457965fecb1ba72f09
 pub const LIMA_BYTES: u64 = 23968157;
 // Nod's runtime archive: `runtime-darwin-x64-<fingerprint>.json` of nod-v0.9.7 (covered by the
 // release's signed statement) names it and every file in it.
-pub const NOD_ARCHIVE_URL: &str = "https://github.com/n8n-io/nod/releases/download/nod-v0.10.15/nod-Runtime-darwin-x64-91f9242fdf23.tar.gz";
-pub const NOD_ARCHIVE_SHA256: &str = "33e8cc24b2d95957d7f8f9a6e8a4c721483851c15ce3e6be168bc8b7aabdad52";
-pub const NOD_ARCHIVE_BYTES: u64 = 1747323677;
+pub const NOD_ARCHIVE_URL: &str = "https://github.com/n8n-io/nod/releases/download/nod-v0.11.1/nod-Runtime-darwin-x64-e04099f9567a.tar.gz";
+pub const NOD_ARCHIVE_SHA256: &str = "372e7abcecd63d1bf413fccc6b64235a1f71e0ed0ca4c127cde34d3d69e61eed";
+pub const NOD_ARCHIVE_BYTES: u64 = 1747908687;
 /// The files taken out of Nod's archive for the Linux guest, with their pinned checksums and sizes.
 pub const LINUX_GUEST_FILES: &[(&str, &str, u64)] = &[
-    ("manifest.json", "fa15f8515b72dea3a8ad57436d3e544e96f995596326171771b010c3164ef99b", 1402),
+    ("manifest.json", "0e4f3bd2f3f15572297913e9285e26e1f8f3c4fb54cf600c5033ae92358e6ba1", 1402),
     ("guest.img", "7bdaa53cf909472929f353e19efc9b7bbe30fb7acc05c033ce7b8d46dd62d38d", 421224448),
     ("docker-guest.tar.gz", "5c0d19f31fece1accd0358bb8cff591fe25d7b6cba19f0fd412cbfdc07f75ff6", 82150845),
     ("guest-packages/iptables_1.8.11-2ubuntu3_amd64.deb", "187b16f9375f53ce6a1618a29de52bb177b620589ada29e4a3e25de5d594e66f", 381074),
@@ -74,13 +74,13 @@ pub const LINUX_GUEST_FILES: &[(&str, &str, u64)] = &[
     ("guest-packages/libnetfilter-conntrack3_1.1.1-1_amd64.deb", "facfd45a7cf6bab8ef30adbe693d6486f22e5253263f9d53b4e70b53f768970e", 47520),
     ("guest-packages/libnfnetlink0_1.0.2-3build1_amd64.deb", "e76b638fef2c1ebf78260972a52c4716df5752b29a952aeddc0c091a74f179c2", 15078),
     ("guest-packages/libnftnl11_1.3.1-1_amd64.deb", "a2f4d4a4ce3fac7e473c8de60a3d8948a58e9850cd8e2ced17263aa73dda7199", 72288),
-    ("images/workspace.tar.zst", "3fa6ae76d59ecaddd964d8597baedb0004e893a742d69ac60645ebec2133c815", 653477300),
-    ("images/browser.tar.zst", "b7bc60c59220606eeb71bb2f2928e2069ea9ab8d7cc36ee050f774b555a1846a", 455578121),
+    ("images/workspace.tar.zst", "3fbd5100b22e0087a27412b10a469512308909cf84117f0b35c80c8e1f220fba", 654059625),
+    ("images/browser.tar.zst", "a09524615b4d18753971ecd208b5d8cddf1a5be99b0f0996d7d1d875cad5f615", 455657004),
 ];
-pub const LINUX_WORKSPACE_TAR_SHA256: &str = "3fa6ae76d59ecaddd964d8597baedb0004e893a742d69ac60645ebec2133c815";
-pub const LINUX_BROWSER_TAR_SHA256: &str = "b7bc60c59220606eeb71bb2f2928e2069ea9ab8d7cc36ee050f774b555a1846a";
+pub const LINUX_WORKSPACE_TAR_SHA256: &str = "3fbd5100b22e0087a27412b10a469512308909cf84117f0b35c80c8e1f220fba";
+pub const LINUX_BROWSER_TAR_SHA256: &str = "a09524615b4d18753971ecd208b5d8cddf1a5be99b0f0996d7d1d875cad5f615";
 /// How people read the Linux version.
-pub const LINUX_VERSION: &str = "nod-v0.10.15 (Linux, Lima 2.2.0)";
+pub const LINUX_VERSION: &str = "nod-v0.11.1 (Linux, Lima 2.2.0)";
 // ---- end of the Linux pins -----------------------------------------------------------------------
 
 /// The release's checksum file for Windows.
