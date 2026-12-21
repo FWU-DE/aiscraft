@@ -909,6 +909,8 @@ mod abilities_tests;
 #[cfg(test)]
 mod accounts_tests;
 #[cfg(test)]
+mod agui_tests;
+#[cfg(test)]
 mod approval_edit_tests;
 #[cfg(test)]
 mod apps_tests;

@@ -740,6 +740,9 @@ pub enum BackendKind {
     /// Messages API, Gemini through Vertex' OpenAI-compatible endpoint. The "address" is the
     /// region (`global`, `us`, `eu`, `europe-west3`, …).
     Vertex,
+    /// An agent speaking the AG-UI protocol (#277): LangGraph, CrewAI, Mastra, Pydantic AI,
+    /// Google ADK, the Claude Agent SDK, … The address is the agent's run endpoint.
+    AgUi,
 }
 
 impl BackendKind {
@@ -750,6 +753,7 @@ impl BackendKind {
             BackendKind::Anthropic => "Anthropic",
             BackendKind::ClaudeCli => "Claude-Abo (lokale CLI)",
             BackendKind::Vertex => "Google Vertex AI",
+            BackendKind::AgUi => "AG-UI",
         }
     }
     pub fn default_base_url(self) -> &'static str {
@@ -761,6 +765,7 @@ impl BackendKind {
             BackendKind::ClaudeCli => "claude",
             // For Vertex the "address" is the region.
             BackendKind::Vertex => "global",
+            BackendKind::AgUi => "http://127.0.0.1:8000/",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -770,6 +775,7 @@ impl BackendKind {
             "anthropic" => Some(BackendKind::Anthropic),
             "claude_cli" | "claude-cli" | "claude" => Some(BackendKind::ClaudeCli),
             "vertex" | "vertex_ai" | "google_vertex" => Some(BackendKind::Vertex),
+            "ag_ui" | "agui" | "ag-ui" => Some(BackendKind::AgUi),
             _ => None,
         }
     }
