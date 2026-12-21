@@ -533,7 +533,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Einstellung ändern",
         "Einstellungen",
         None,
-        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only, value: any",
+        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|collabhub_unverified_skills|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only, value: any",
         false,
         |c, p| Box::pin(async move {
             let key = req_str(&p, "key")?;
@@ -581,6 +581,10 @@ static COMMANDS: &[CommandSpec] = &[
             parsed.zoom = parsed.zoom.clamp(0.5, 3.0);
             c.store(|st| st.set_setting("settings", &serde_json::to_value(&parsed)?))?;
             c.update(|s| s.settings = parsed);
+            // Unverified skills from KI-CollabHub on or off: matched again on the next tick (#281).
+            if key == "collabhub_unverified_skills" {
+                c.update(|s| s.hub_skill_sync.at = 0);
+            }
             Ok(json!({}))
         })
     ),
@@ -874,6 +878,15 @@ static COMMANDS: &[CommandSpec] = &[
     cmd!("skill.update", "Vorgehen ändern", "Fähigkeiten", None, "id: string, title?: string, when?: string, steps?: string", false, |c, p| Box::pin(
         crate::skills::update(c, p)
     )),
+    cmd!(
+        "skill.sync_collabhub",
+        "Skills aus KI-CollabHub abgleichen",
+        "Fähigkeiten",
+        None,
+        "keine Parameter. Holt neue und geänderte Skills (skill_list, skill_get) aus dem verbundenen KI-CollabHub, entfernt fehlende; ungeprüfte nur mit der Einstellung collabhub_unverified_skills",
+        false,
+        |c, p| Box::pin(crate::hub_skills::sync_command(c, p))
+    ),
     cmd!("skill.delete", "Vorgehen löschen", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::delete(c, p))),
     cmd!("skill.history", "Frühere Fassungen eines Vorgehens", "Fähigkeiten", None, "id: string", false, |c, p| Box::pin(crate::skills::history(c, p))),
     cmd!(

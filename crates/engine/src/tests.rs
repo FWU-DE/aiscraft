@@ -1465,6 +1465,7 @@ fn every_command_has_a_functional_test() {
         include_str!("tests.rs"),
         include_str!("learn_tests.rs"),
         include_str!("collabhub_tests.rs"),
+        include_str!("hub_skills_tests.rs"),
         include_str!("output_tests.rs"),
         include_str!("attach/tests.rs"),
         include_str!("privacy/tests.rs"),
@@ -1816,6 +1817,7 @@ fn skills_beyond_the_limit_go_aside_and_come_back() {
             origin: "learned".into(),
             shelved: false,
             used_at: 0,
+            hub: None,
         });
     }
     crate::skills::save(c, all).unwrap();
