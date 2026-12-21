@@ -210,6 +210,13 @@ pub const PRESETS: &[(&str, BackendKind, &str, bool, &str)] = &[
     ("OpenRouter", BackendKind::OpenAi, "https://openrouter.ai/api/v1", true, "Ein Schlüssel für viele Modelle"),
     ("AIS.chat (weitere Instanz)", BackendKind::AisChat, "https://app.ais-chat.schule", true, "Anmeldung über die Web-Sitzung"),
     ("Eigener OpenAI-kompatibler Server", BackendKind::OpenAi, "https://", false, "vLLM, LiteLLM, LocalAI …"),
+    (
+        "AG-UI-Agent",
+        BackendKind::AgUi,
+        "http://127.0.0.1:8000/",
+        false,
+        "Ein Agent mit AG-UI-Schnittstelle (LangGraph, CrewAI, Mastra, Pydantic AI, Google ADK, Claude Agent SDK …). Adresse = Endpunkt des Agenten. Er bekommt dieselben Werkzeuge und Rückfragen wie ein Modell.",
+    ),
 ];
 
 pub(crate) fn kind_str(k: BackendKind) -> &'static str {
@@ -219,6 +226,7 @@ pub(crate) fn kind_str(k: BackendKind) -> &'static str {
         BackendKind::Anthropic => "anthropic",
         BackendKind::ClaudeCli => "claude_cli",
         BackendKind::Vertex => "vertex",
+        BackendKind::AgUi => "ag_ui",
     }
 }
 

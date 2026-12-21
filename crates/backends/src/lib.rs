@@ -1,6 +1,7 @@
 //! Chat backends (layer 1). Every backend streams [`StreamEvent`]s for a [`ChatRequest`]; the
 //! engine never knows which wire protocol is behind it.
 
+mod agui;
 mod aischat;
 mod anthropic;
 mod browser_host;
@@ -27,6 +28,7 @@ use aiscraft_core::{
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
+pub use agui::AGENT_MODEL as AGUI_MODEL;
 pub use aischat::{SESSION_COOKIE, normalize_session_cookie};
 pub use anthropic::DEFAULT_MODEL as ANTHROPIC_DEFAULT_MODEL;
 
@@ -143,6 +145,7 @@ pub fn build(config: BackendConfig, secret: Option<String>, on_secret: SecretSin
         BackendKind::Anthropic => Arc::new(anthropic::Anthropic::new(config, base, secret)?),
         BackendKind::ClaudeCli => Arc::new(claude_cli::ClaudeCli::new(config, base)?),
         BackendKind::Vertex => Arc::new(vertex::Vertex::new(config, secret)?),
+        BackendKind::AgUi => Arc::new(agui::AgUi::new(config, base, secret)?),
     })
 }
 

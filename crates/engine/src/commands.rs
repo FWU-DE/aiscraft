@@ -1854,13 +1854,14 @@ async fn persona_start(c: Ctx, p: Value) -> Result<Value> {
 
 async fn backend_add(c: Ctx, p: Value) -> Result<Value> {
     let kind =
-        BackendKind::parse(&req_str(&p, "kind")?).ok_or_else(|| Error::invalid("kind muss ais_chat, openai, anthropic , claude_cli oder vertex sein"))?;
+        BackendKind::parse(&req_str(&p, "kind")?).ok_or_else(|| Error::invalid("kind muss ais_chat, openai, anthropic, claude_cli, vertex oder ag_ui sein"))?;
     let base_url = opt_str(&p, "base_url").filter(|u| !u.trim().is_empty()).unwrap_or_else(|| kind.default_base_url().to_string());
     let name = opt_str(&p, "name").filter(|n| !n.trim().is_empty()).unwrap_or_else(|| match kind {
         BackendKind::AisChat => "AIS.chat".into(),
         BackendKind::Anthropic => "Claude (API)".into(),
         BackendKind::ClaudeCli => "Claude (Abo)".into(),
         BackendKind::Vertex => "Google Vertex AI".into(),
+        BackendKind::AgUi => "AG-UI-Agent".into(),
         BackendKind::OpenAi if base_url.contains("11434") => "Ollama".into(),
         BackendKind::OpenAi if base_url.contains("1234") => "LM Studio".into(),
         BackendKind::OpenAi if base_url.contains("openrouter") => "OpenRouter".into(),
@@ -1869,6 +1870,7 @@ async fn backend_add(c: Ctx, p: Value) -> Result<Value> {
     });
     let default_model = match kind {
         BackendKind::Anthropic | BackendKind::ClaudeCli => Some(aiscraft_backends::ANTHROPIC_DEFAULT_MODEL.to_string()),
+        BackendKind::AgUi => Some(aiscraft_backends::AGUI_MODEL.to_string()),
         _ => None,
     };
     let config = BackendConfig {
@@ -1901,6 +1903,7 @@ fn kind_slug(k: BackendKind) -> &'static str {
         BackendKind::Anthropic => "anthropic",
         BackendKind::ClaudeCli => "claude",
         BackendKind::Vertex => "vertex",
+        BackendKind::AgUi => "agui",
     }
 }
 

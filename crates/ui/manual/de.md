@@ -14,6 +14,8 @@ Beim ersten Start führt dich ein **Einrichtungsassistent** durch: Erst wählst 
 
 Weitere Dienste (OpenRouter, AIS.chat API, eigene Server …) fügst du unter **Einstellungen › Dienste** hinzu.
 
+**AG-UI-Agenten:** Unter **Einstellungen › Dienste › AG-UI-Agent** bindest du einen Agenten an, der das offene AG-UI-Protokoll spricht (etwa mit LangGraph, CrewAI, Mastra, Pydantic AI, Google ADK oder dem Claude Agent SDK gebaut). Du gibst die Adresse seines Endpunkts an und, falls nötig, einen Schlüssel (Bearer-Token, liegt im Schlüsselbund). Der Agent erscheint als eigenes „Modell“ und wählt sein Sprachmodell selbst. Er bekommt dieselben Werkzeuge von AIS.ChatCraft wie ein Modell (Verlauf durchsuchen, Dokumente, Whiteboards, Konnektoren) mit denselben Rückfragen. Werkzeuge, die der Agent selbst ausführt, und seine Arbeitsschritte siehst du über der Antwort. Fragt der Agent mitten im Lauf zurück (Interrupt), steht das in der Antwort; solche Rückfragen beantworten kann AIS.ChatCraft noch nicht.
+
 ### Startseite
 
 Ist kein Chat offen, zeigt AIS.ChatCraft die Startseite: oben das Eingabefeld (Schreiben beginnt einen neuen Chat), darunter Karten. In „Modern“, „Glas“ und „Omarchy“ begrüßt dich die Startseite mit Datum und Namen (aus der AIS.chat-Anmeldung, sonst aus dem Benutzerkonto des Rechners).
