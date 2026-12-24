@@ -1068,10 +1068,17 @@ pub(crate) fn send_as_owner(c: &Ctx, conv: &str, text: &str) -> Result<String> {
     Ok(id)
 }
 
-/// Like [`send_as_owner`], with context for this one request (not stored), and waits for the
-/// answer (#293). Nothing is queued: a running answer in `conv` is an error.
-pub(crate) fn send_as_owner_with(c: &Ctx, conv: &str, text: &str, context: Option<String>) -> futures::future::BoxFuture<'static, Result<Value>> {
-    let (c, conv, user) = (c.clone(), conv.to_string(), plain_message(conv, Role::User, text));
+/// Like [`send_as_owner`], with context for this one request (not stored) and a step on the
+/// message that says where it comes from, and waits for the answer (#293). Nothing is queued: a running answer in `conv` is an error.
+pub(crate) fn send_as_owner_with(
+    c: &Ctx,
+    conv: &str,
+    text: &str,
+    context: Option<String>,
+    from: aiscraft_core::ActivityStep,
+) -> futures::future::BoxFuture<'static, Result<Value>> {
+    let (c, conv, mut user) = (c.clone(), conv.to_string(), plain_message(conv, Role::User, text));
+    user.activity.push(from);
     Box::pin(async move {
         if c.state().is_generating(&conv) {
             return Err(Error::invalid("In diesem Chat läuft gerade eine Antwort"));

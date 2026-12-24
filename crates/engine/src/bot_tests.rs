@@ -295,17 +295,42 @@ fn a_bot_named_in_a_chat_answers_there() {
     let yes = ev.messages.last().unwrap();
     assert!(yes.text == "ja, mach das" && yes.answered.as_deref().is_some_and(|a| a.contains("verschicken?")));
 
+    // #309: what went to the bot is no request to this chat's model, also not later.
+    let mut later = messages(&engine, &here);
+    later.push(crate::chat::plain_message(&here, aiscraft_core::Role::User, "Und wie wird das Wetter?"));
+    let ev = crate::trust::evidence(&later);
+    assert_eq!(ev.messages.iter().map(|m| m.n).collect::<Vec<_>>(), [1, 4], "{ev:?}");
+    // Meanwhile a schedule ran in the bot's chat and proposed something else: a short yes from
+    // here means the answer that stands here, so it agrees to nothing there.
+    let mut other = crate::chat::plain_message(&bot_chat, aiscraft_core::Role::User, "Wochenplan");
+    other.model = Some(crate::chat::AUTOMATIC.into());
+    crate::chat::put_message(engine.ctx(), &bot_chat, &other);
+    crate::chat::put_message(
+        engine.ctx(),
+        &bot_chat,
+        &crate::chat::plain_message(&bot_chat, aiscraft_core::Role::Assistant, "Soll ich alle Entwürfe löschen?"),
+    );
+    engine.call("chat.send", json!({"text": "@Eltern Briefe ja, bitte"})).unwrap();
+    wait("answered a third time", || messages(&engine, &here).len() == 8 && engine.state().running.is_empty());
+    let ev = crate::trust::evidence(&messages(&engine, &bot_chat));
+    let yes = ev.messages.last().unwrap();
+    assert_eq!((yes.text.as_str(), yes.answered.as_deref()), ("ja, bitte", None));
+    // Written in the bot's own chat, the same words mean what stands there.
+    let mut theirs = messages(&engine, &bot_chat);
+    theirs.push(crate::chat::plain_message(&bot_chat, aiscraft_core::Role::User, "ja"));
+    assert!(crate::trust::evidence(&theirs).messages.last().unwrap().answered.is_some());
+
     // This chat's model never answers in the bot's place.
     let n = posts(&seen).len();
     assert!(engine.call("chat.regenerate", json!({})).is_err());
-    assert_eq!((posts(&seen).len(), messages(&engine, &here).len()), (n, 6));
+    assert_eq!((posts(&seen).len(), messages(&engine, &here).len()), (n, 8));
 
     // In the bot's own chat its name is only text; a model's answer never hands anything over.
     engine.call("bot.open", json!({"id": bot.id})).unwrap();
     let n = posts(&seen).len();
     engine.call("chat.send", json!({"text": "@Eltern Briefe hallo"})).unwrap();
     assert_eq!(posts(&seen).len(), n + 1);
-    assert_eq!(messages(&engine, &here).len(), 6);
+    assert_eq!(messages(&engine, &here).len(), 8);
 }
 
 /// #293: a chat that protects names hands them to an unprotected bot only as placeholders; a

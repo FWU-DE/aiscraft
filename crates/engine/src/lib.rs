@@ -102,7 +102,7 @@ pub use bots::{
 pub use chat::{LEFT_OUT, SENT_ALONG};
 pub use commands::{CommandSpec, commands};
 pub use computer::ComputerState;
-pub use delegate::{BOT_RESULT, BotAnswer, blocked as bot_blocked, bot_answer, chats_asking, mentioned as mentioned_bots};
+pub use delegate::{BOT_ANSWER, BOT_RESULT, BotAnswer, blocked as bot_blocked, bot_answer, chats_asking, mentioned as mentioned_bots};
 pub use ext::{ConfigField, ExtensionOffer, ExtensionView, ExtensionsState, PackageRule, PluginSkill};
 pub use fallback::{FALLBACK, FallbackModel};
 pub use files::{MAX_FILE_BYTES, mime_of};
