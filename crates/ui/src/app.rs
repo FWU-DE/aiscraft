@@ -84,6 +84,8 @@ pub struct AisCraftApp {
     /// Web links for the next message, and the address being typed (`Some` while the field is open).
     pub(crate) pending_links: Vec<String>,
     pub(crate) link_input: Option<String>,
+    /// What is typed and attached in the other chats (`None`: the start page), see [`crate::drafts`].
+    pub(crate) drafts: crate::drafts::Drafts,
     /// The quick entry last brought to the front (#35).
     pub(crate) quick_seen: u64,
     /// The settings over the work (#228): the last `app.settings` followed, what the window
@@ -325,6 +327,7 @@ impl AisCraftApp {
             create_pending: None,
             pending_files: Vec::new(),
             pending_links: Vec::new(),
+            drafts: Default::default(),
             link_input: None,
             quick_seen: 0,
             settings_seen: 0,
@@ -623,10 +626,8 @@ impl AisCraftApp {
         self.explore = None;
         self.archive = None;
         self.documents = None;
+        // What is typed here stays with its chat (`follow_draft`).
         self.run("chat.new", json!({}));
-        self.composer.clear();
-        self.pending_files.clear();
-        self.pending_links.clear();
         self.link_input = None;
         self.editing = None;
         self.focus_composer = true;
@@ -638,7 +639,6 @@ impl AisCraftApp {
         self.archive = None;
         self.documents = None;
         self.run("chat.close", json!({}));
-        self.composer.clear();
         self.editing = None;
         self.focus_composer = true;
     }
@@ -976,6 +976,7 @@ impl eframe::App for AisCraftApp {
         }
         self.control_requests(&ctx);
         self.background_frame(&ctx);
+        self.follow_draft();
         self.quick_entry(&ctx);
         self.follow_settings();
         self.know_frame(&ctx);

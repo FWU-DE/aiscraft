@@ -346,7 +346,6 @@ impl AisCraftApp {
         }
         self.run("persona.start", params);
         self.explore = None;
-        self.composer.clear();
         self.focus_composer = true;
     }
 

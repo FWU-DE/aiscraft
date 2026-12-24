@@ -1617,6 +1617,7 @@ impl AisCraftApp {
                 let artifact = self.attach_artifact.clone();
                 let privacy = self.privacy.params();
                 self.privacy.clear();
+                self.drafts.sent(self.state.current.as_deref());
                 self.run("chat.send", json!({"text": text, "files": files, "links": links, "artifact": artifact, "privacy": privacy}));
             }
             self.focus_composer = true;
