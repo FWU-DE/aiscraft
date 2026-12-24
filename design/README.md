@@ -1,5 +1,7 @@
 # AIS.ChatCraft: Designentwürfe 2 und 3
 
+Die Übergabe für die Ansichten „Büroalltag“, „Unterricht“ und „Alles“ (#303) liegt in [`ansichten/`](ansichten/README.md).
+
 Entwurf 2 hieß zuerst „Mutig“ und heißt jetzt „Modern“ (in der App, im Handbuch und hier). Die Dateinamen `d2-*` bleiben. Beide Entwürfe sind in der App umgesetzt; Aufnahmen aus der App liegen in `app-screens/` neben den Mockups.
 
 Zwei eigenständige Entwürfe als Mockups, noch ohne Code in `crates/`. Entwurf 1 (Material 3, behutsam)
