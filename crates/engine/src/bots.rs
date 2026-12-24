@@ -499,8 +499,9 @@ async fn send_to(c: Ctx, p: Value) -> Result<Value> {
     }
     let conv = chat_of(&c, &bot)?;
     let from = opt_str(&p, "from").filter(|f| f != &conv).unwrap_or_default();
-    // Placeholders of the chat it comes from become names, the bot's chat protects them again.
-    let text = crate::tasks::into_origin(&c, &from, &conv, text);
+    // Placeholders of the chat it comes from become names, the bot's chat protects them again; where
+    // only the chat it comes from is protected, they stay placeholders.
+    let text = crate::delegate::into_bot(&c, &from, &conv, text);
     let message = crate::chat::send_as_owner(&c, &conv, &text)?;
     c.update(|s| {
         if let Some(b) = s.bots.iter_mut().find(|b| b.id == bot.id) {

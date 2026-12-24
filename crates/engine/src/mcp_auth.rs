@@ -107,10 +107,12 @@ async fn withdraw(g: &Grant) -> Revocation {
     let endpoint = match &g.revocation_endpoint {
         Some(e) => e.clone(),
         // A sign-in from before #286, or a service that learned it since. The tokens go only to
-        // the authorization server that gave them.
+        // the authorization server that gave them: the metadata found now may be someone else's
+        // and copy its token endpoint, so the address to withdraw at has to be on that server.
         None => match tokio::time::timeout(REVOKE_TIMEOUT, oauth::discover(&g.url)).await {
             Ok(Ok(d)) if d.token_endpoint == g.token_endpoint => match d.revocation_endpoint {
-                Some(e) => e,
+                Some(e) if oauth::same_origin(&e, &g.token_endpoint) => e,
+                Some(_) => return Revocation::Failed,
                 None => return Revocation::Unsupported,
             },
             _ => return Revocation::Failed,

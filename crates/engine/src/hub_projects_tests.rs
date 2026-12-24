@@ -187,7 +187,7 @@ fn connect(engine: &Engine) -> (Shared, String) {
 }
 
 fn titles(engine: &Engine, request: &str, project: Option<&str>) -> Vec<String> {
-    crate::skills::relevant(engine.ctx(), request, 3, project).into_iter().map(|s| s.title).collect()
+    crate::skills::relevant(engine.ctx(), request, 3, project, &Default::default()).into_iter().map(|s| s.title).collect()
 }
 
 #[test]

@@ -139,6 +139,8 @@ CREATE TABLE IF NOT EXISTS usage_calls (
 CREATE INDEX IF NOT EXISTS usage_calls_at ON usage_calls(at);
 ";
 
+/// Most tokens counted for one call: far more than any model takes.
+const MAX_CALL_TOKENS: i64 = 1_000_000_000_000;
 /// The action log keeps this many entries (#23).
 pub const MAX_LOG: i64 = 5000;
 
@@ -511,7 +513,6 @@ impl Store {
             // Everything else a tool message could carry goes too.
             let extra = Extra { tool_result: Some(info.clone()), model: extra.model, ..Default::default() };
             tx.execute("UPDATE messages SET content = ?2, extra = ?3 WHERE id = ?1", params![id, gone, serde_json::to_string(&extra)?]).map_err(db_err)?;
-            tx.execute("DELETE FROM messages_fts WHERE message_id = ?1", [&id]).map_err(db_err)?;
             let message = Message {
                 id,
                 conversation_id,
@@ -532,6 +533,8 @@ impl Store {
             };
             out.push((message, lost));
         }
+        // In one go: the search index has no index on `message_id`, each delete reads all of it.
+        tx.execute("DELETE FROM messages_fts WHERE message_id IN (SELECT id FROM messages WHERE role = 'tool' AND content = ?1)", [gone]).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(out)
     }
@@ -1172,28 +1175,30 @@ impl Store {
         Ok(())
     }
 
-    /// Tokens per month (local time), backend and model, newest month first. An answer ran in the
+    /// Tokens per month (local time), backend and model, newest month first. The counts come from
+    /// servers: each is held to [`MAX_CALL_TOKENS`], so none can break the sum for good. An answer ran in the
     /// background when `automatic` (the mark of prompts the app wrote) is the model of the person's
     /// message before it.
     pub fn usage_by_month(&self, months: u32, automatic: &str) -> Result<Vec<UsageRow>> {
         let mut st = self
             .db
-            .prepare(
+            .prepare(&format!(
                 "SELECT strftime('%Y-%m', at / 1000, 'unixepoch', 'localtime') AS month, backend, model, SUM(i), SUM(o),
                         SUM(CASE WHEN bg THEN i ELSE 0 END), SUM(CASE WHEN bg THEN o ELSE 0 END), SUM(answer)
                  FROM (
                    SELECT m.created_at AS at, COALESCE(c.backend_id, '') AS backend, COALESCE(json_extract(m.extra, '$.model'), '') AS model,
-                          COALESCE(json_extract(m.extra, '$.usage.input_tokens'), 0) AS i, COALESCE(json_extract(m.extra, '$.usage.output_tokens'), 0) AS o,
+                          MAX(0, MIN({MAX_CALL_TOKENS}, CAST(COALESCE(json_extract(m.extra, '$.usage.input_tokens'), 0) AS INTEGER))) AS i,
+                          MAX(0, MIN({MAX_CALL_TOKENS}, CAST(COALESCE(json_extract(m.extra, '$.usage.output_tokens'), 0) AS INTEGER))) AS o,
                           COALESCE((SELECT json_extract(u.extra, '$.model') FROM messages u
                             WHERE u.conversation_id = m.conversation_id AND u.role = 'user' AND u.seq < m.seq ORDER BY u.seq DESC LIMIT 1), '') = ?1 AS bg,
                           1 AS answer
                    FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id
                    WHERE m.role = 'assistant' AND json_extract(m.extra, '$.usage') IS NOT NULL
                    UNION ALL
-                   SELECT at, backend_id, model, input_tokens, output_tokens, background, 0 FROM usage_calls
+                   SELECT at, backend_id, model, MAX(0, MIN({MAX_CALL_TOKENS}, input_tokens)), MAX(0, MIN({MAX_CALL_TOKENS}, output_tokens)), background, 0 FROM usage_calls
                  )
-                 GROUP BY month, backend, model ORDER BY month DESC, SUM(i) + SUM(o) DESC",
-            )
+                 GROUP BY month, backend, model ORDER BY month DESC, SUM(i) + SUM(o) DESC"
+            ))
             .map_err(db_err)?;
         let rows = st
             .query_map([automatic], |r| {

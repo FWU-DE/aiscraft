@@ -76,7 +76,7 @@ pub(crate) fn month_total(c: &Ctx) -> Result<u64> {
     Ok(c.store(|st| st.usage_by_month(1, crate::chat::AUTOMATIC))?
         .iter()
         .filter(|r| r.month == m)
-        .map(|r| (r.input_tokens + r.output_tokens).max(0) as u64)
+        .map(|r| r.input_tokens.saturating_add(r.output_tokens).max(0) as u64)
         .sum())
 }
 

@@ -746,7 +746,9 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
         .is_some_and(|t| t.covered && (t.rule.is_some() || (settings.auto_allow_covered && (!is_app || current.as_deref() == Some(t.source.as_str())))));
     // The owner trusts the whole connector (Einstellungen › Konnektoren › „ohne Rückfrage“): the
     // model's calls, never those of a view (its page could loop calls nobody asked for).
-    let trusted = !is_app && !ev.from_view && settings.trusted_connectors.contains(&ready.conn.id);
+    // Without a verdict the owner's prohibitions are unchecked: then the person decides.
+    let unchecked = trust.is_none() && rules.iter().any(|r| r.kind == crate::RuleKind::Forbid);
+    let trusted = !is_app && !ev.from_view && !unchecked && settings.trusted_connectors.contains(&ready.conn.id);
     let auto = (covered || trusted) && !ready.tool.destructive && ready.secrets.is_empty();
     // Covered, and still a question: say what makes it one (#292).
     if !auto && trust.as_ref().is_some_and(|t| t.covered) {
@@ -1643,12 +1645,13 @@ pub(crate) async fn remove(c: Ctx, p: Value) -> Result<Value> {
     save_configs(&c, &all)?;
     let removed = c.0.tools.clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     c.update(|s| s.connectors.retain(|v| v.id != id));
+    let trusted = c.state().settings.trusted_connectors.contains(&id);
+    // Before the trust rule: a failure there must not keep the sign-in alive (#286). And before the
+    // connection is closed, which a server can hold up.
+    let revocation = crate::mcp_auth::forget(&c, &id).await;
     if let Some(cl) = removed {
         cl.close().await;
     }
-    let trusted = c.state().settings.trusted_connectors.contains(&id);
-    // Before the trust rule: a failure there must not keep the sign-in alive (#286).
-    let revocation = crate::mcp_auth::forget(&c, &id).await;
     if trusted {
         trust_connector(c.clone(), json!({"id": id, "allow": false})).await?;
     }

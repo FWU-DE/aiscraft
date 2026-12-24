@@ -326,6 +326,28 @@ fn handing_over_keeps_names_and_reports_failures() {
     assert!(!posts(&seen).iter().any(|b| b.contains("Müller")), "the bot's switch does not undo this chat's");
     assert!(crate::privacy::reveal(engine.ctx(), &here, &messages(&engine, &here)[1].content).contains("Lea"), "and here it reads as the name");
 
+    // A document holds names as written, and so does a message from before the protection. Neither
+    // goes over with them, nor does an answer sent on by hand.
+    // (Looking up earlier chats is the bot's chat's own business and off here.)
+    engine.call("settings.set", json!({"key": "recall", "value": false})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.set_sources", json!({"protect": false})).unwrap();
+    engine.call("chat.send", json!({"text": "Lea Müller malt gern"})).unwrap();
+    let old = engine.state().current.clone().unwrap();
+    wait("the old chat is done", || messages(&engine, &old).len() == 2 && engine.state().running.is_empty());
+    engine.call("chat.set_sources", json!({"protect": true})).unwrap();
+    let doc = engine.call("artifact.create", json!({"kind": "document", "title": "Liste", "content": "Lea Müller fehlt oft"})).unwrap();
+    let sent_before = posts(&seen).len();
+    engine.call("chat.send", json!({"text": "@Notizen fass zusammen", "artifact": doc["id"]})).unwrap();
+    wait("the bot is done", || messages(&engine, &old).len() == 4 && engine.state().running.is_empty());
+    engine.call("bot.send_to", json!({"bot": id, "text": "Lea Müller kommt wieder", "from": old})).unwrap();
+    wait("the bot answered again", || posts(&seen).len() >= sent_before + 2 && engine.state().running.is_empty());
+    let new = posts(&seen).split_off(sent_before);
+    assert!(new.iter().any(|b| b.contains("malt gern") && b.contains("fehlt oft")), "message and document go along: {new:?}");
+    assert!(new.iter().any(|b| b.contains("kommt wieder")), "{new:?}");
+    assert!(!new.iter().any(|b| b.contains("Müller")), "without the name: {new:?}");
+    engine.call("chat.open", json!({"id": here})).unwrap();
+
     let backend = engine.state().selection.backend_id.clone();
     engine.call("backend.update", json!({"id": backend, "base_url": "http://127.0.0.1:9/v1"})).unwrap();
     engine.call("chat.send", json!({"text": "@Notizen noch etwas"})).unwrap();
