@@ -7,8 +7,8 @@ AIS.ChatCraft uses the shared libraries of the storytold Craft apps
 ## Pin
 
 All craft-libs entries in the root `Cargo.toml` use the same source:
-`git = "https://github.com/storytold/craft-libs", rev = "b2d96fa134e2f7171a4f122df0708800d595b850"`
-(main, 2026-12-21; before: `abdeca16…` from 2026-12-19). The README and CHANGELOG describe a `v0.1.0` tag, but the repository has no
+`git = "https://github.com/storytold/craft-libs", rev = "11a8e86cdec61ea673cfd0dee42015b1d29ef222"`
+(main, 2026-12-24; before: `b2d96fa1…` from 2026-12-21). The README and CHANGELOG describe a `v0.1.0` tag, but the repository has no
 tags or releases yet (`gh api repos/storytold/craft-libs/tags` is empty), so we pin a full commit
 as `docs/versioning.md` allows. Switch to `tag = "vX.Y.Z"` once one exists. Update all entries
 together, never mix two revs (duplicate crate instances), run the tests, commit `Cargo.lock`.
@@ -64,7 +64,7 @@ Fork = needs the storytold egui fork (`[patch.crates-io]`, see below).
 
 ## egui fork
 
-craft-libs builds against `storytold/egui` (rev `600b52a4…`) and `storytold/winit` (rev
+craft-libs builds against `storytold/egui` (rev `3825167f…`) and `storytold/winit` (rev
 `60d49bec…`) through `[patch.crates-io]`; a git dependency's patches do not reach us, so a
 consumer adds the same block. Checked on 2026-11-23: with the block, the workspace builds without
 warnings, all tests (kittest included) pass, and the `--demo` snapshot is byte-identical to stock
