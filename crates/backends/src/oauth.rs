@@ -449,6 +449,8 @@ pub async fn revoke(endpoint: &str, c: &Client, tokens: &Tokens) -> Result<()> {
 /// Where an MCP server signs people in, found through its metadata (RFC 9728, RFC 8414).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Discovered {
+    /// Who signs people in (RFC 8414): the address its metadata was asked for, and names itself.
+    pub issuer: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     /// Dynamic client registration (RFC 7591); without it the person would need a client ID.
@@ -490,10 +492,16 @@ fn endpoint_in(v: &Value, key: &str) -> Result<Option<String>> {
     }
 }
 
+/// Whether two issuer names mean the same server. Only a slash at the end may differ.
+pub fn same_issuer(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
 /// Find the authorization server of the MCP server at `mcp_url`: first the protected resource
 /// metadata (path-specific, then at the root), then the authorization server metadata (OAuth,
 /// then OpenID). An MCP server without resource metadata is taken as its own authorization
-/// server, as older MCP clients do.
+/// server, as older MCP clients do. Metadata that names another issuer than the one asked is not
+/// used (RFC 8414 §3.3, #312): it would send the person, and later the tokens, somewhere else.
 pub async fn discover(mcp_url: &str) -> Result<Discovered> {
     let url = reqwest::Url::parse(mcp_url.trim()).map_err(|_| Error::invalid("Die Adresse des Konnektors ist ungültig"))?;
     if !secure(url.as_str()) {
@@ -525,13 +533,22 @@ pub async fn discover(mcp_url: &str) -> Result<Discovered> {
         ]
     };
     let mut meta = None;
+    let mut other_issuer = false;
     for candidate in candidates {
         if let Some(v) = get_json(&candidate).await? {
-            meta = Some(v);
-            break;
+            if v.get("issuer").and_then(Value::as_str).is_some_and(|i| same_issuer(i, &issuer)) {
+                meta = Some(v);
+                break;
+            }
+            other_issuer = true;
         }
     }
     let Some(meta) = meta else {
+        if other_issuer {
+            return Err(Error::protocol(
+                "Die Anmeldung ist nicht sicher: Der Anmeldeserver des Konnektors weist sich nicht mit seiner eigenen Adresse aus (issuer). Bitte wende dich an den Anbieter des Konnektors.",
+            ));
+        }
         return Err(Error::unsupported(
             "Dieser Konnektor bietet keine Anmeldung im Browser an. Hinterlege ein Zugangstoken als Kopfzeile „Authorization: Bearer …“.",
         ));
@@ -545,6 +562,7 @@ pub async fn discover(mcp_url: &str) -> Result<Discovered> {
     }
     let scopes = resource_meta.as_ref().map(|v| str_list(v.get("scopes_supported"), 20)).filter(|s| !s.is_empty()).unwrap_or_default();
     Ok(Discovered {
+        issuer,
         authorization_endpoint,
         token_endpoint,
         registration_endpoint: endpoint_in(&meta, "registration_endpoint")?,

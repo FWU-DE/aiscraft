@@ -23,6 +23,8 @@ struct Srv {
     reject_first: bool,
     /// The authorization server names a revocation endpoint (RFC 7009) …
     revocation: bool,
+    /// What the metadata names as issuer instead of its own address; empty: nothing at all.
+    issuer: Option<String>,
     /// … at another address than its own.
     revocation_at: Option<String>,
     /// … which answers with an error.
@@ -493,6 +495,11 @@ fn collab_server(engine: &Engine, shared: Shared) -> String {
                             if let Some(other) = &shared.lock().unwrap().revocation_at {
                                 meta["revocation_endpoint"] = json!(other);
                             }
+                            match shared.lock().unwrap().issuer.as_deref() {
+                                Some("") => drop(meta.as_object_mut().unwrap().remove("issuer")),
+                                Some(other) => meta["issuer"] = json!(other),
+                                None => {}
+                            }
                             ("200 OK", meta)
                         }
                         ("POST", "/revoke") if shared.lock().unwrap().revocation_fails => ("503 Service Unavailable", json!({"error": "RT1 kaputt"})),
@@ -676,6 +683,35 @@ fn removing_a_connector_withdraws_the_sign_in_at_the_service() {
     let id = engine.call("connector.add", json!({"name": "Ohne", "url": "http://127.0.0.1:9/mcp"})).unwrap()["id"].as_str().unwrap().to_string();
     let out = engine.call("connector.remove", json!({"id": id})).unwrap();
     assert_eq!((out["revocation"].as_str(), out["warning"].is_null()), (Some("none"), true), "{out}");
+}
+
+/// #312 (RFC 8414 §3.3): metadata that names another issuer than the address it was asked at, or
+/// none, is not used: no registration, no browser, nothing kept.
+#[test]
+fn a_sign_in_server_has_to_name_itself() {
+    let (engine, shared, _) = setup(Browser::SignsIn, Duration::from_secs(20));
+    let origin = collab_server(&engine, shared.clone());
+    let connect = || engine.call("connector.connect", json!({"entry": "collabhub", "url": origin}));
+    for wrong in ["https://anders.example".to_string(), format!("{origin}/anders"), format!("{origin}.anders.example"), String::new()] {
+        shared.lock().unwrap().issuer = Some(wrong.clone());
+        let e = connect().unwrap_err();
+        assert!(e.message.contains("nicht sicher"), "{wrong}: {}", e.message);
+    }
+    let seen = shared.lock().unwrap().seen.clone();
+    assert!(!seen.iter().any(|s| s.starts_with("POST /register") || s.starts_with("POST /token")), "{seen:?}");
+    assert!(engine.state().connectors.is_empty());
+
+    // A slash at the end is the same server; the sign-in keeps who gave it.
+    shared.lock().unwrap().issuer = Some(format!("{origin}/"));
+    let id = connect().unwrap()["id"].as_str().unwrap().to_string();
+    let mut g = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
+    assert_eq!(g.issuer.as_deref(), Some(origin.as_str()));
+    // The address to withdraw at is looked up only at that server.
+    shared.lock().unwrap().revocation = true;
+    g.issuer = Some("https://anders.example".into());
+    engine.ctx().0.secrets.set(&format!("mcp-oauth:{id}"), Some(&serde_json::to_string(&g).unwrap())).unwrap();
+    assert_eq!(engine.call("connector.remove", json!({"id": id})).unwrap()["revocation"], "failed");
+    assert!(revoked(&shared).is_empty());
 }
 
 /// #311: the keychain refuses to delete the sign-in: said so, not "removed here", and the next

@@ -25,6 +25,9 @@ use crate::{Ctx, NoticeLevel};
 pub(crate) struct Grant {
     pub url: String,
     pub client_id: String,
+    /// The authorization server that gave the tokens (#312); sign-ins from before do not know it.
+    #[serde(default)]
+    pub issuer: Option<String>,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     /// Where the sign-in is withdrawn (#286); sign-ins from before do not know it yet.
@@ -154,11 +157,13 @@ async fn withdraw(g: &Grant) -> Revocation {
         // the authorization server that gave them: the metadata found now may be someone else's
         // and copy its token endpoint, so the address to withdraw at has to be on that server.
         None => match tokio::time::timeout(REVOKE_TIMEOUT, oauth::discover(&g.url)).await {
-            Ok(Ok(d)) if d.token_endpoint == g.token_endpoint => match d.revocation_endpoint {
-                Some(e) if oauth::same_origin(&e, &g.token_endpoint) => e,
-                Some(_) => return Revocation::Failed,
-                None => return Revocation::Unsupported,
-            },
+            Ok(Ok(d)) if d.token_endpoint == g.token_endpoint && g.issuer.as_deref().is_none_or(|i| oauth::same_issuer(i, &d.issuer)) => {
+                match d.revocation_endpoint {
+                    Some(e) if oauth::same_origin(&e, &g.token_endpoint) => e,
+                    Some(_) => return Revocation::Failed,
+                    None => return Revocation::Unsupported,
+                }
+            }
             _ => return Revocation::Failed,
         },
     };
@@ -221,6 +226,7 @@ pub(crate) async fn sign_in(c: &Ctx, id: &str, name: &str, url: &str) -> Result<
     let mut grant = Grant {
         url: found.resource.clone(),
         client_id,
+        issuer: Some(found.issuer),
         authorization_endpoint: found.authorization_endpoint,
         token_endpoint: found.token_endpoint,
         revocation_endpoint: found.revocation_endpoint,
