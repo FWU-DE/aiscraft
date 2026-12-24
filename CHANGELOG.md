@@ -3,6 +3,25 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.13.0 (2026-12-24)
+
+- **Nur noch https://:** AIS.ChatCraft verbindet sich mit Diensten, Sprachdiensten, dem eigenen
+  Suchserver und der Live-Zusammenarbeit nur noch verschlüsselt. **Ein Server im Schulnetz, der nur
+  über http:// läuft (etwa Ollama), geht damit nicht mehr;** er braucht eine https://-Adresse. Der
+  Eintrag bleibt in der Liste und nennt den Grund. Ausgenommen ist der eigene Rechner, etwa ein
+  lokales Ollama.
+- **Gelöschtes ist wirklich weg:** Endgültig gelöschte Chats und abgelaufene Werkzeug-Ergebnisse
+  werden auch in der Datenbankdatei überschrieben. Kurz nach dem ersten Start räumt AIS.ChatCraft
+  die bestehende Datei einmal auf; bei sehr vielen Chats kann es dabei kurz stocken. Ältere Backups
+  bleiben, wie sie sind.
+- **Bots mit @:** Ein Auftrag an einen Bot gilt nur noch für diesen Bot, nicht als Erlaubnis im
+  Chat, aus dem du ihn schickst. Ein kurzes „ja, mach das“ gilt nur für die Antwort, die dort steht;
+  im Zweifel fragt AIS.ChatCraft nach.
+- **Konnektor entfernen:** Lässt sich die gespeicherte Anmeldung nicht löschen, sagt AIS.ChatCraft
+  das und versucht es beim nächsten Start noch einmal. Das gilt auch für verbundene Apps wie Google.
+- **Anmeldung an Konnektoren:** Weist sich ein Anmeldeserver nicht mit seiner eigenen Adresse aus,
+  bricht AIS.ChatCraft ab, bevor sich der Browser öffnet.
+
 ## 0.12.0 (2026-12-24)
 
 - **Ansichten:** „Büroalltag“, „Unterricht“ oder „Alles“ legt fest, was du zuerst siehst. Eine
