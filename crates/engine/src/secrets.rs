@@ -154,6 +154,9 @@ pub enum Secrets {
     Keychain,
     File(PathBuf),
     Memory(Mutex<BTreeMap<String, String>>),
+    /// Like `Memory`, but refuses to delete, as a locked keychain does.
+    #[cfg(test)]
+    Undeletable(Mutex<BTreeMap<String, String>>),
 }
 
 impl Secrets {
@@ -184,6 +187,8 @@ impl Secrets {
         match self {
             Secrets::Keychain => chunked_get_merging(&OsKeychain, id, PLATFORM_LIMIT),
             Secrets::File(p) => Ok(read_file(p)?.remove(id)),
+            #[cfg(test)]
+            Secrets::Undeletable(m) => Ok(m.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned()),
             Secrets::Memory(m) => Ok(m.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned()),
         }
     }
@@ -199,6 +204,14 @@ impl Secrets {
                 };
                 write_file(p, &all)
             }
+            #[cfg(test)]
+            Secrets::Undeletable(m) => match value {
+                Some(v) => {
+                    m.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_string(), v.to_string());
+                    Ok(())
+                }
+                None => Err(Error::storage("Schlüsselbund: gesperrt")),
+            },
             Secrets::Memory(m) => {
                 let mut m = m.lock().unwrap_or_else(PoisonError::into_inner);
                 match value {

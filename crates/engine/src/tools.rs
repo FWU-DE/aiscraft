@@ -1648,14 +1648,14 @@ pub(crate) async fn remove(c: Ctx, p: Value) -> Result<Value> {
     let trusted = c.state().settings.trusted_connectors.contains(&id);
     // Before the trust rule: a failure there must not keep the sign-in alive (#286). And before the
     // connection is closed, which a server can hold up.
-    let revocation = crate::mcp_auth::forget(&c, &id).await;
+    let (revocation, gone) = crate::mcp_auth::forget(&c, &id).await;
     if let Some(cl) = removed {
         cl.close().await;
     }
     if trusted {
         trust_connector(c.clone(), json!({"id": id, "allow": false})).await?;
     }
-    Ok(revocation.report(&c, &name))
+    Ok(revocation.report(&c, &name, gone))
 }
 
 pub(crate) async fn toggle(c: Ctx, p: Value) -> Result<Value> {
