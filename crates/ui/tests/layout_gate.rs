@@ -473,6 +473,16 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
         "memory.add",
         json!({"text": "Kurze Sätze, duzt Kolleginnen, grüßt mit „Viele Grüße“, keine Emojis, neue Absätze nach zwei oder drei Sätzen", "area": "style"}),
     );
+    // A long note, and one the owner has to decide about (#290; with the memory off no model may compare).
+    call(&engine, "settings.set", json!({"key": "memory", "value": false}));
+    for text in [
+        "Eva macht die Rechnungen",
+        "Bob macht jetzt die Rechnungen, und zwar immer am letzten Freitag im Monat zusammen mit dem Sekretariat, damit alles vor den Ferien fertig ist",
+    ] {
+        call(&engine, "memory.add", json!({"text": text}));
+    }
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.memory.iter().any(|n| n.maybe_replaces.is_some())), "a note in question");
+    call(&engine, "settings.set", json!({"key": "memory", "value": true}));
     call(&engine, "fallback.set", json!({"models": [{"backend": id, "model": "m"}]}));
     for weeks in 1..=3 {
         call(&engine, "chat.new", json!({}));

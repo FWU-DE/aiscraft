@@ -109,6 +109,7 @@ pub(crate) async fn learn(c: Ctx, _p: Value) -> Result<Value> {
         created_at: now_ms(),
         archived: false,
         replaced_by: None,
+        maybe_replaces: None,
     };
     // One style note: the new one replaces the old.
     let old: Vec<MemoryNote> = s.memory.iter().filter(|n| n.area == MemoryArea::Style && !n.archived).cloned().collect();

@@ -1,4 +1,4 @@
-use aiscraft_core::{BackendKind, MemoryArea, Project};
+use aiscraft_core::{BackendKind, Project};
 use aiscraft_engine::BackendStatus;
 use egui::{Id, RichText, Ui};
 use serde_json::{Value, json};
@@ -1624,71 +1624,7 @@ impl AisCraftApp {
                 ui.add_space(12.0);
                 crate::action_log::error_section(self, ui);
             }
-            SettingsTab::Memory => {
-                let mut on = self.state.settings.memory;
-                if ui.checkbox(&mut on, "Gedächtnis verwenden").changed() {
-                    self.run("settings.set", json!({"key": "memory", "value": on}));
-                }
-                ui.label(small_muted(
-                    &t,
-                    "Notizen entstehen nur aus deinen eigenen Worten: „Merke dir: …“ im Chat oder hier. Antworten, Webseiten und Dateien können keine Notizen anlegen. Jede Notiz zeigt, woher sie stammt.",
-                ));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(new_note).hint_text("Neue Notiz, z. B. Ich unterrichte Deutsch und Geschichte").desired_width(440.0));
-                    if ui.add_enabled(!new_note.trim().is_empty(), egui::Button::new("Merken")).clicked() {
-                        self.run("memory.add", json!({"text": new_note.trim()}));
-                        new_note.clear();
-                    }
-                });
-                ui.add_space(6.0);
-                for area in MemoryArea::NOTES {
-                    let notes: Vec<_> = self.state.memory.iter().filter(|n| n.area == area && !n.archived).cloned().collect();
-                    if notes.is_empty() {
-                        continue;
-                    }
-                    ui.label(RichText::new(area.label()).strong());
-                    for n in notes {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("•  {}", n.text)).on_hover_text(format!("Aus deinen Worten: „{}“", n.source_quote));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Vergessen").clicked() {
-                                    self.run("memory.archive", json!({"id": n.id}));
-                                }
-                                ui.menu_button("Bereich", |ui| {
-                                    for a in MemoryArea::NOTES {
-                                        if ui.button(a.label()).clicked() {
-                                            self.run("memory.update", json!({"id": n.id, "area": a.as_str()}));
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            });
-                        });
-                    }
-                    ui.add_space(4.0);
-                }
-                ui.add_space(6.0);
-                self.style_section(ui);
-                ui.add_space(6.0);
-                let archived: Vec<_> = self.state.memory.iter().filter(|n| n.archived).cloned().collect();
-                if !archived.is_empty() {
-                    egui::CollapsingHeader::new(small_muted(&t, format!("Vergessen ({})", archived.len()))).show(ui, |ui| {
-                        for n in archived {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(muted(&t, &n.text));
-                                // #21: which newer note said it again.
-                                if let Some(by) = n.replaced_by.as_ref().and_then(|id| self.state.memory.iter().find(|x| &x.id == id)) {
-                                    ui.label(small_muted(&t, format!("ersetzt durch „{}“", by.text)));
-                                }
-                                if ui.small_button("Wiederherstellen").clicked() {
-                                    self.run("memory.restore", json!({"id": n.id}));
-                                }
-                            });
-                        }
-                    });
-                }
-            }
+            SettingsTab::Memory => self.memory_settings(ui, new_note),
             SettingsTab::Appearance => {
                 ui.label(crate::kit::caps_text(&t, "Erscheinungsbild"));
                 ui.add_space(6.0);
