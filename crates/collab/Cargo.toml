@@ -8,6 +8,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+aiscraft-core = { path = "../core" }
 yrs = "0.28"
 serde.workspace = true
 serde_json.workspace = true

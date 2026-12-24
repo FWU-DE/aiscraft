@@ -13,6 +13,7 @@ pub mod oauth;
 mod openai;
 pub mod picture;
 pub mod programs;
+mod refused;
 mod sse;
 pub mod vertex;
 #[cfg(any(test, feature = "test-support"))]
@@ -31,6 +32,7 @@ use futures::stream::BoxStream;
 pub use agui::AGENT_MODEL as AGUI_MODEL;
 pub use aischat::{SESSION_COOKIE, normalize_session_cookie};
 pub use anthropic::DEFAULT_MODEL as ANTHROPIC_DEFAULT_MODEL;
+pub use refused::refused;
 
 pub type EventStream = BoxStream<'static, Result<StreamEvent>>;
 
@@ -126,8 +128,10 @@ pub trait Backend: Send + Sync {
     }
 }
 
-/// Build a backend from its config and secret.
+/// Build a backend from its config and secret. An unencrypted address on another computer is an
+/// error (#315); [`refused`] stands in for an entry that already has one.
 pub fn build(config: BackendConfig, secret: Option<String>, on_secret: SecretSink) -> Result<Arc<dyn Backend>> {
+    oauth::require_encrypted(&config.base_url)?;
     let base = config.base_url.trim().trim_end_matches('/').to_string();
     if config.kind == BackendKind::Vertex {
         // The "address" is a region (or a full address for tests).

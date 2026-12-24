@@ -121,7 +121,12 @@ pub fn is_disk_full(e: &std::io::Error) -> bool {
 /// Whether `host` is this computer (`localhost`, `127.x.x.x`, `::1`).
 pub fn is_loopback_host(host: &str) -> bool {
     let h = host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
-    h == "localhost" || h.ends_with(".localhost") || h == "::1" || h == "0:0:0:0:0:0:0:1" || h.starts_with("127.") || h == "::ffff:127.0.0.1"
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h == "::1"
+        || h == "0:0:0:0:0:0:0:1"
+        || h == "::ffff:127.0.0.1"
+        || h.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback())
 }
 
 /// Whether an error (or one of its causes) is a refused, reset or aborted connection, from the
@@ -250,7 +255,7 @@ mod tests {
         for h in ["localhost", "127.0.0.1", "127.1.2.3", "::1", "[::1]", "LOCALHOST."] {
             assert!(is_loopback_host(h), "{h}");
         }
-        for h in ["example.org", "10.0.0.1", "localhost.example.org", "128.0.0.1"] {
+        for h in ["example.org", "10.0.0.1", "localhost.example.org", "128.0.0.1", "127.example.org", "127.0.0.1.example.org"] {
             assert!(!is_loopback_host(h), "{h}");
         }
         let e = Error::local_service_gone("127.0.0.1", Some(11434));

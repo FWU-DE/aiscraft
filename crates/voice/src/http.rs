@@ -49,6 +49,11 @@ pub fn base(url: &str) -> Result<String> {
     if !(b.starts_with("http://") || b.starts_with("https://")) {
         return Err(Error::invalid(format!("Ungültige Server-Adresse: {url}")));
     }
+    // Recordings and keys never go unencrypted to another computer (#315).
+    let open = |u: reqwest::Url| u.scheme() == "http" && !u.host_str().is_some_and(aiscraft_core::is_loopback_host);
+    if reqwest::Url::parse(b).is_ok_and(open) {
+        return Err(Error::invalid("Die Server-Adresse muss mit https:// beginnen (Ausnahme: dieser Rechner)"));
+    }
     Ok(b.to_string())
 }
 
@@ -126,6 +131,17 @@ pub async fn read_capped(resp: Response, cap: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #315: recordings and keys go out encrypted, except to this computer.
+    #[test]
+    fn an_unencrypted_server_is_refused() {
+        for u in ["https://api.example.org/v1/", "http://127.0.0.1:8000/v1", "http://localhost:8000"] {
+            assert!(base(u).is_ok(), "{u}");
+        }
+        for u in ["http://schule.invalid/v1", "http://192.168.1.20:8000", "http://127.schule.invalid"] {
+            assert!(base(u).is_err(), "{u}");
+        }
+    }
 
     /// Nod #1334: a rate limit is „wait and retry“, missing credit says so; both keep the reason.
     #[test]

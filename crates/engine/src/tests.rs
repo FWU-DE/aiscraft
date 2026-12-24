@@ -773,6 +773,44 @@ fn management_commands() {
     assert!(engine.state().conversation(&conv).is_none() && engine.state().current.is_none());
 }
 
+/// #315: AIS.ChatCraft connects to no service over plain http, except on this computer. An entry
+/// from before stays in the list, says why it is off, and works again with an https address.
+#[test]
+fn an_unencrypted_address_is_refused() {
+    let (engine, _) = engine_with_recording("x");
+    // `.invalid` never resolves: nothing leaves this computer.
+    let open = "http://schule.invalid:8080/v1";
+    let count = engine.state().backends.len();
+    for kind in ["ais_chat", "anthropic", "vertex", "openai", "ag_ui"] {
+        for url in [open, "http://192.168.1.20:11434/v1", "http://127.schule.invalid", "http://127.0.0.1@schule.invalid"] {
+            let e = engine.call("backend.add", json!({"kind": kind, "base_url": url})).unwrap_err();
+            assert!(e.message.contains("https://"), "{kind} {url}: {}", e.message);
+        }
+        for url in ["HTTP://schule.invalid", "http:/schule.invalid", " http:\\\\schule.invalid"] {
+            assert!(engine.call("backend.add", json!({"kind": kind, "base_url": url})).is_err(), "{kind}: {url}");
+        }
+    }
+    assert_eq!(engine.state().backends.len(), count, "nothing was kept");
+    let add = |p: serde_json::Value| engine.call("backend.add", p).unwrap()["id"].as_str().unwrap().to_string();
+    add(json!({"kind": "vertex", "base_url": "europe-west3"}));
+    let id = add(json!({"kind": "openai", "base_url": "http://127.0.0.1:9/v1", "name": "Ollama"}));
+    assert!(engine.call("backend.update", json!({"id": id, "base_url": open})).is_err());
+    assert_eq!(engine.state().backend(&id).unwrap().config.base_url, "http://127.0.0.1:9/v1");
+
+    // An entry from before: kept and named, but nothing connects.
+    let old = aiscraft_core::BackendConfig { base_url: open.into(), ..engine.state().backend(&id).unwrap().config.clone() };
+    engine.ctx().install_backend(old).unwrap();
+    engine.call("backend.update", json!({"id": id, "name": "Schulserver"})).unwrap();
+    let b = engine.state().backend(&id).unwrap().clone();
+    assert_eq!((b.config.name.as_str(), b.config.base_url.as_str()), ("Schulserver", open));
+    assert!(matches!(&b.status, crate::BackendStatus::Failed { message } if message.contains("https://")), "{:?}", b.status);
+    let e = engine.call("backend.login", json!({"id": id, "secret": "sk-test"})).unwrap_err();
+    assert!(e.message.contains("https://"), "{}", e.message);
+    assert!(!engine.state().backend(&id).unwrap().has_secret, "the key was not kept");
+    engine.call("backend.update", json!({"id": id, "base_url": "https://schule.invalid/v1"})).unwrap();
+    assert_eq!(engine.state().backend(&id).unwrap().config.base_url, "https://schule.invalid/v1");
+}
+
 /// Backend settings and sign-out.
 #[test]
 fn backend_update_and_logout() {
