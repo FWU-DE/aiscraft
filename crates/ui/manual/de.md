@@ -402,7 +402,7 @@ Für Zeugnisbemerkungen, Elternbriefe und Förderpläne: Vor dem Senden ersetzt 
 
 ## Nutzung
 
-Unter **Einstellungen › Nutzung** stehen die Tokens pro Monat, Dienst und Modell, bei Claude über API auch die Kosten. Mit einer **Monatsgrenze** fragt AIS.ChatCraft vor dem Senden nach, sobald sie erreicht ist.
+Unter **Einstellungen › Nutzung** stehen die Tokens pro Monat, Dienst und Modell, bei Claude über API auch die Kosten. „Davon Hintergrund“ zeigt, wie viel davon Arbeit ohne deine Nachricht war: Zeitpläne, Aufgaben, Notizen aufräumen, Vorgehen lernen und Hinweise. Beides zusammen ist der Verbrauch, der für die Monatsgrenze zählt. Mit einer **Monatsgrenze** fragt AIS.ChatCraft vor dem Senden nach, sobald sie erreicht ist.
 
 Darunter steht das **Aktionsprotokoll**: jeder Modellaufruf (Modell, Tokens, bei Claude über API die Kosten) und jede Werkzeugaktion mit Ziel, den wichtigsten Angaben und warum sie erlaubt war: „Nur lesen“, „Deine Bitte“ mit deinen Worten, „Deine Regel“, „Deine Freigabe“ oder warum sie nicht lief. Zugangsdaten aus dem Tresor stehen nie darin. Es behält die letzten 5000 Einträge; **Als CSV exportieren** speichert alle als Tabelle.
 

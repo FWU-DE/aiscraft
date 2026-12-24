@@ -120,8 +120,24 @@ pub struct UsageRow {
     pub model: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// How much of it ran in the background (#291): schedules, tasks and single calls for the
+    /// app's own upkeep. The rest are the person's own requests.
+    #[serde(default)]
+    pub background_input: i64,
+    #[serde(default)]
+    pub background_output: i64,
     pub answers: i64,
 }
+
+/// Tokens of single model calls outside any chat (#291): checks, revisions, upkeep. Created in
+/// `Store::init`; an added table older versions do not read, so the schema version stays.
+const USAGE_CALLS: &str = "
+CREATE TABLE IF NOT EXISTS usage_calls (
+    at INTEGER NOT NULL, backend_id TEXT NOT NULL, model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, background INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_calls_at ON usage_calls(at);
+";
 
 /// The action log keeps this many entries (#23).
 pub const MAX_LOG: i64 = 5000;
@@ -273,6 +289,7 @@ impl Store {
         }
         // Skill history (#148).
         db.execute_batch(SKILL_VERSIONS).map_err(db_err)?;
+        db.execute_batch(USAGE_CALLS).map_err(db_err)?;
         // Projects (#146): the class lists a project names, in one JSON column. An added column
         // again: an older version keeps the project without its lists.
         let has_project_extra: bool =
@@ -1068,28 +1085,52 @@ impl Store {
 
     // ---- usage ----------------------------------------------------------------------------
 
-    /// Tokens per month (local time), backend and model, newest month first.
-    pub fn usage_by_month(&self, months: u32) -> Result<Vec<UsageRow>> {
+    /// Count a single model call outside any chat (#291).
+    pub fn add_usage_call(&self, at: i64, backend_id: &str, model: &str, usage: aiscraft_core::Usage, background: bool) -> Result<()> {
+        let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        self.db
+            .execute(
+                "INSERT INTO usage_calls (at, backend_id, model, input_tokens, output_tokens, background) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![at, backend_id, model, n(usage.input_tokens), n(usage.output_tokens), background],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Tokens per month (local time), backend and model, newest month first. An answer ran in the
+    /// background when `automatic` (the mark of prompts the app wrote) is the model of the person's
+    /// message before it.
+    pub fn usage_by_month(&self, months: u32, automatic: &str) -> Result<Vec<UsageRow>> {
         let mut st = self
             .db
             .prepare(
-                "SELECT strftime('%Y-%m', m.created_at / 1000, 'unixepoch', 'localtime') AS month, COALESCE(c.backend_id, ''),
-                        COALESCE(json_extract(m.extra, '$.model'), ''), SUM(COALESCE(json_extract(m.extra, '$.usage.input_tokens'), 0)),
-                        SUM(COALESCE(json_extract(m.extra, '$.usage.output_tokens'), 0)), COUNT(*)
-                 FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id
-                 WHERE m.role = 'assistant' AND json_extract(m.extra, '$.usage') IS NOT NULL
-                 GROUP BY month, c.backend_id, json_extract(m.extra, '$.model') ORDER BY month DESC",
+                "SELECT strftime('%Y-%m', at / 1000, 'unixepoch', 'localtime') AS month, backend, model, SUM(i), SUM(o),
+                        SUM(CASE WHEN bg THEN i ELSE 0 END), SUM(CASE WHEN bg THEN o ELSE 0 END), SUM(answer)
+                 FROM (
+                   SELECT m.created_at AS at, COALESCE(c.backend_id, '') AS backend, COALESCE(json_extract(m.extra, '$.model'), '') AS model,
+                          COALESCE(json_extract(m.extra, '$.usage.input_tokens'), 0) AS i, COALESCE(json_extract(m.extra, '$.usage.output_tokens'), 0) AS o,
+                          COALESCE((SELECT json_extract(u.extra, '$.model') FROM messages u
+                            WHERE u.conversation_id = m.conversation_id AND u.role = 'user' AND u.seq < m.seq ORDER BY u.seq DESC LIMIT 1), '') = ?1 AS bg,
+                          1 AS answer
+                   FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id
+                   WHERE m.role = 'assistant' AND json_extract(m.extra, '$.usage') IS NOT NULL
+                   UNION ALL
+                   SELECT at, backend_id, model, input_tokens, output_tokens, background, 0 FROM usage_calls
+                 )
+                 GROUP BY month, backend, model ORDER BY month DESC, SUM(i) + SUM(o) DESC",
             )
             .map_err(db_err)?;
         let rows = st
-            .query_map([], |r| {
+            .query_map([automatic], |r| {
                 Ok(UsageRow {
                     month: r.get(0)?,
                     backend_id: r.get(1)?,
                     model: r.get(2)?,
                     input_tokens: r.get(3)?,
                     output_tokens: r.get(4)?,
-                    answers: r.get(5)?,
+                    background_input: r.get(5)?,
+                    background_output: r.get(6)?,
+                    answers: r.get(7)?,
                 })
             })
             .map_err(db_err)?;

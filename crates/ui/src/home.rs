@@ -107,6 +107,34 @@ fn bar(ui: &mut Ui, t: &crate::theme::Tokens, used: f32) -> egui::Response {
     resp
 }
 
+/// This month's tokens in two parts (#291, as Nod): the person's own requests and what ran in the
+/// background, as one bar with a line for each. Nothing without tokens.
+pub(crate) fn usage_split(ui: &mut Ui, t: &crate::theme::Tokens, own: u64, background: u64) {
+    let total = own.saturating_add(background);
+    if total == 0 {
+        return;
+    }
+    ui.label(crate::theme::bold(format!("Diesen Monat: {} Tokens", thousands(total))));
+    ui.add_space(2.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 8.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(4), t.accent2);
+    let mut part = rect;
+    part.set_width(rect.width() * (own as f64 / total as f64) as f32);
+    ui.painter().rect_filled(part, CornerRadius::same(4), t.accent);
+    ui.add_space(4.0);
+    for (color, text) in [
+        (t.accent, format!("Deine Anfragen: {}", thousands(own))),
+        (t.accent2, format!("Im Hintergrund: {} (Zeitpläne, Aufgaben, Gedächtnis, Hinweise)", thousands(background))),
+    ] {
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, color);
+            ui.label(text);
+        });
+    }
+    ui.add_space(8.0);
+}
+
 /// The title row of a card, with an optional link on the right. Returns true when it was clicked.
 fn card_head(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, link: Option<&str>) -> bool {
     let mut clicked = false;

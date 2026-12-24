@@ -1640,6 +1640,39 @@ fn usage_report_and_monthly_limit() {
     engine.call("chat.send", json!({"text": "zwei", "force": true})).unwrap();
 }
 
+/// #291 (as Nod v0.11.3): the usage says what the person asked for and what ran in the
+/// background; both together are the total the monthly limit counts, single calls included.
+#[test]
+fn usage_splits_own_requests_and_background_work() {
+    let (engine, _) = engine_with_backend();
+    // Each answer of the test server takes 5 + 2 tokens.
+    let split = || {
+        let r = engine.call("usage.report", json!({})).unwrap();
+        let rows: u64 = r["rows"].as_array().unwrap().iter().map(|x| x["input_tokens"].as_u64().unwrap() + x["output_tokens"].as_u64().unwrap()).sum();
+        let (own, background) = (r["own_tokens"].as_u64().unwrap(), r["background_tokens"].as_u64().unwrap());
+        assert_eq!(own + background, rows, "{r}");
+        assert_eq!(rows, crate::usage::month_total(engine.ctx()).unwrap());
+        assert_eq!(background, r["rows"].as_array().unwrap().iter().map(|x| x["background_tokens"].as_u64().unwrap()).sum::<u64>());
+        (own, background)
+    };
+    assert_eq!(split(), (0, 0));
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    assert_eq!(split(), (7, 0));
+    let id =
+        engine.call("schedule.create", json!({"title": "Morgen", "prompt": "Guten Morgen", "cron": "0 7 * * *"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("schedule.run", json!({"id": id})).unwrap();
+    assert_eq!(split(), (7, 7));
+    // Asked in the schedule's own chat, it is the person's request again.
+    let conv = engine.state().schedules[0].conversation_id.clone().unwrap();
+    engine.call("chat.open", json!({"id": conv})).unwrap();
+    engine.call("chat.send", json!({"text": "Und morgen?"})).unwrap();
+    assert_eq!(split(), (14, 7));
+    // Single calls outside a chat were not counted before.
+    engine.block_on(crate::chat::complete(engine.ctx(), None, "Überarbeite das")).unwrap();
+    engine.block_on(crate::chat::complete_in_background(engine.ctx(), None, "Notizen prüfen")).unwrap();
+    assert_eq!(split(), (21, 14));
+}
+
 /// Per-chat sources: memory, project and tools follow the chat's switches.
 #[test]
 fn per_chat_sources() {

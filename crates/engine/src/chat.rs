@@ -190,6 +190,16 @@ pub(crate) async fn send(c: Ctx, text: String, paths: Vec<String>) -> Result<Val
 /// One model call outside any conversation, with the selected backend and model: for revising
 /// documents, schedules, skills. Returns the whole answer.
 pub(crate) async fn complete(c: &Ctx, system: Option<&str>, prompt: &str) -> Result<String> {
+    complete_as(c, system, prompt, false).await
+}
+
+/// The same for the app's own upkeep (notes, learned skills, hints), which nobody asked for right
+/// now: counted as background work in the usage (#291).
+pub(crate) async fn complete_in_background(c: &Ctx, system: Option<&str>, prompt: &str) -> Result<String> {
+    complete_as(c, system, prompt, true).await
+}
+
+async fn complete_as(c: &Ctx, system: Option<&str>, prompt: &str, background: bool) -> Result<String> {
     let sel = c.state().selection.clone();
     let backend = c.backend(&sel.backend_id)?;
     if sel.model_id.is_empty() {
@@ -257,7 +267,14 @@ pub(crate) async fn complete(c: &Ctx, system: Option<&str>, prompt: &str) -> Res
             _ => {}
         }
     }
-    crate::action_log::model(c, "", &sel.backend_id, &c.state().model_name(&sel.backend_id, &sel.model_id), usage, "Einzelaufruf (Prüfung, Überarbeitung)");
+    let model_name = c.state().model_name(&sel.backend_id, &sel.model_id);
+    let what = if background { "Einzelaufruf (Hintergrund)" } else { "Einzelaufruf (Prüfung, Überarbeitung)" };
+    crate::action_log::model(c, "", &sel.backend_id, &model_name, usage, what);
+    if let Some(u) = usage
+        && let Err(e) = c.store(|st| st.add_usage_call(now_ms(), &sel.backend_id, &model_name, u, background))
+    {
+        log::warn!("Nutzung nicht gezählt: {e}");
+    }
     Ok(match &guard {
         Some(g) => g.mapping.reveal(&out),
         None => out,

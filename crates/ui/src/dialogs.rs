@@ -1587,8 +1587,10 @@ impl AisCraftApp {
                         if rows.is_empty() {
                             ui.label(muted(&t, "Noch keine Token-Zahlen. AIS.chat über die Anmeldung meldet keine."));
                         }
-                        egui::Grid::new("usage").striped(true).num_columns(5).spacing([14.0, 6.0]).show(ui, |ui| {
-                            for h in ["Monat", "Dienst", "Modell", "Tokens (ein/aus)", "Kosten"] {
+                        let n = |key: &str| r.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+                        crate::home::usage_split(ui, &t, n("own_tokens"), n("background_tokens"));
+                        egui::Grid::new("usage").striped(true).num_columns(6).spacing([14.0, 6.0]).show(ui, |ui| {
+                            for h in ["Monat", "Dienst", "Modell", "Tokens (ein/aus)", "davon Hintergrund", "Kosten"] {
                                 ui.label(RichText::new(h).strong());
                             }
                             ui.end_row();
@@ -1597,6 +1599,8 @@ impl AisCraftApp {
                                 ui.label(row.get("backend").and_then(serde_json::Value::as_str).unwrap_or(""));
                                 ui.label(row.get("model").and_then(serde_json::Value::as_str).unwrap_or(""));
                                 ui.label(format!("{} / {}", row.get("input_tokens").and_then(serde_json::Value::as_i64).unwrap_or(0), row.get("output_tokens").and_then(serde_json::Value::as_i64).unwrap_or(0)));
+                                let background = row.get("background_tokens").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                                ui.label(if background > 0 { crate::home::thousands(background) } else { "–".into() });
                                 ui.label(row.get("usd").and_then(serde_json::Value::as_f64).map(|u| format!("≈ {u:.2} $")).unwrap_or_else(|| "–".into()));
                                 ui.end_row();
                             }
