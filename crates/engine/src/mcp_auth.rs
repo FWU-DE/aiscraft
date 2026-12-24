@@ -64,32 +64,76 @@ pub(crate) enum Revocation {
 }
 
 impl Revocation {
-    /// The command's result; tells the person when the sign-in lives on at the service.
-    pub(crate) fn report(self, c: &Ctx, name: &str) -> Value {
-        let (key, warning) = match self {
+    /// The command's result; tells the person when the sign-in lives on at the service, or here
+    /// because the keychain did not delete it (`gone`, see [`delete_secret`]).
+    pub(crate) fn report(self, c: &Ctx, name: &str, gone: bool) -> Value {
+        let (key, at_service) = match self {
             Self::Nothing => ("none", None),
             Self::Revoked => ("revoked", None),
-            Self::Unsupported => (
-                "unsupported",
-                Some(format!(
-                    "{name} ist hier entfernt. Den Zugang beim Dienst kann AIS.ChatCraft nicht widerrufen. Entferne ihn dort in deinen Kontoeinstellungen."
-                )),
-            ),
-            Self::Failed => (
-                "failed",
-                Some(format!(
-                    "{name} ist hier entfernt. Der Dienst hat den Widerruf des Zugangs aber nicht bestätigt. Entferne ihn dort in deinen Kontoeinstellungen."
-                )),
-            ),
-            Self::Shared => {
-                ("shared", Some(format!("{name} ist hier entfernt. Der Zugang beim Dienst bleibt bestehen, weil eine andere verbundene App ihn noch nutzt.")))
+            Self::Unsupported => {
+                ("unsupported", Some("Den Zugang beim Dienst kann AIS.ChatCraft nicht widerrufen. Entferne ihn dort in deinen Kontoeinstellungen."))
             }
+            Self::Failed => ("failed", Some("Der Dienst hat den Widerruf des Zugangs nicht bestätigt. Entferne ihn dort in deinen Kontoeinstellungen.")),
+            Self::Shared => ("shared", Some("Der Zugang beim Dienst bleibt bestehen, weil eine andere verbundene App ihn noch nutzt.")),
+        };
+        let here = if gone {
+            format!("{name} ist hier entfernt.")
+        } else {
+            format!(
+                "{name} ist entfernt, die gespeicherte Anmeldung ließ sich aber nicht aus dem Schlüsselbund löschen. AIS.ChatCraft versucht es beim nächsten Start noch einmal."
+            )
+        };
+        let warning = match at_service {
+            Some(s) => Some(format!("{here} {s}")),
+            None => (!gone).then_some(here),
         };
         if let Some(w) = &warning {
-            c.notice(NoticeLevel::Info, w.clone());
+            c.notice(if gone { NoticeLevel::Info } else { NoticeLevel::Warning }, w.clone());
         }
-        json!({"revocation": key, "warning": warning})
+        json!({"revocation": key, "warning": warning, "deleted_here": gone})
     }
+}
+
+/// Setting: the names of keychain entries that are still to be deleted (#311), never their values.
+const TO_DELETE: &str = "secrets_to_delete";
+
+fn to_delete(c: &Ctx) -> Vec<String> {
+    c.store(|st| st.setting(TO_DELETE)).ok().flatten().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
+/// Delete the keychain entry of a removed connector. When the keychain refuses, the entry is
+/// noted, [`delete_leftovers`] tries again at the next start, and this returns `false`. Only for
+/// entries whose id is never used again.
+pub(crate) fn delete_secret(c: &Ctx, key: &str) -> bool {
+    let Err(e) = c.0.secrets.set(key, None) else { return true };
+    log::warn!("Anmeldung eines entfernten Konnektors löschen: {e}");
+    let mut left = to_delete(c);
+    if !left.iter().any(|k| k == key) {
+        left.push(key.to_string());
+        if let Err(e) = c.store(|st| st.set_setting(TO_DELETE, &json!(left))) {
+            log::warn!("Löschen der Anmeldung vormerken: {e}");
+        }
+    }
+    false
+}
+
+/// At the start: delete what the keychain refused to delete before (#311), in the background
+/// because a keychain may ask or be slow.
+pub(crate) fn delete_leftovers(c: &Ctx) {
+    let due = to_delete(c);
+    if due.is_empty() {
+        return;
+    }
+    let ctx = c.clone();
+    c.0.handle.spawn_blocking(move || {
+        let done: Vec<String> = due.into_iter().filter(|k| ctx.0.secrets.set(k, None).is_ok()).collect();
+        // Read again: a connector may have been removed meanwhile.
+        let left: Vec<String> = to_delete(&ctx).into_iter().filter(|k| !done.contains(k)).collect();
+        let saved = if left.is_empty() { ctx.store(|st| st.delete_setting(TO_DELETE)) } else { ctx.store(|st| st.set_setting(TO_DELETE, &json!(left))) };
+        if let Err(e) = saved {
+            log::warn!("Vorgemerkte Anmeldungen löschen: {e}");
+        }
+    });
 }
 
 /// Withdraw `tokens` at `endpoint`, within [`REVOKE_TIMEOUT`].
@@ -122,19 +166,21 @@ async fn withdraw(g: &Grant) -> Revocation {
 }
 
 /// Forget the sign-in of a connector here, then withdraw it at the service. The local copy goes
-/// first and in any case.
-pub(crate) async fn forget(c: &Ctx, id: &str) -> Revocation {
-    let grant = {
+/// first; the second value says whether the keychain deleted it.
+pub(crate) async fn forget(c: &Ctx, id: &str) -> (Revocation, bool) {
+    let (grant, gone) = {
         // A renewal in flight would otherwise save the grant again after it was forgotten.
         let _one = c.0.accounts.refresh.lock().await;
         let g = load(c, id);
-        let _ = c.0.secrets.set(&key(id), None);
-        g
+        // Most connectors have no entry: nothing to delete then, nothing to report.
+        let gone = matches!(c.0.secrets.get(&key(id)), Ok(None)) || delete_secret(c, &key(id));
+        (g, gone)
     };
-    match grant {
+    let revocation = match grant {
         Some(g) => withdraw(&g).await,
         None => Revocation::Nothing,
-    }
+    };
+    (revocation, gone)
 }
 
 /// Whether the connector signs in in the browser.

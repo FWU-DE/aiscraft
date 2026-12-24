@@ -728,16 +728,16 @@ pub(crate) async fn remove(c: &Ctx, id: &str) -> Result<Value> {
     };
     all.retain(|a| a.id != id);
     save_accounts(c, &all)?;
-    let secret = {
+    let (secret, gone) = {
         // A renewal in flight would otherwise save the tokens again.
         let _one = c.0.accounts.refresh.lock().await;
         let secret = load_secret(c, id);
-        c.0.secrets.set(&secret_key(id), None)?;
-        secret
+        // The app is off the list already: a failure here must not stop the rest (#311).
+        (secret, crate::mcp_auth::delete_secret(c, &secret_key(id)))
     };
     let id = id.to_string();
     c.update(move |s| s.connectors.retain(|v| v.id != id));
-    Ok(withdraw(c, &acc, &secret, &all).await.report(c, &acc.name))
+    Ok(withdraw(c, &acc, &secret, &all).await.report(c, &acc.name, gone))
 }
 
 /// Withdraw the sign-in of a removed app at the service (#286); `left`: the apps still connected.

@@ -678,6 +678,58 @@ fn removing_a_connector_withdraws_the_sign_in_at_the_service() {
     assert_eq!((out["revocation"].as_str(), out["warning"].is_null()), (Some("none"), true), "{out}");
 }
 
+/// #311: the keychain refuses to delete the sign-in: said so, not "removed here", and the next
+/// start deletes it.
+#[test]
+fn a_sign_in_the_keychain_keeps_is_reported_and_deleted_at_the_next_start() {
+    let dir = std::env::temp_dir().join(format!("aiscraft-keychain-{}", crate::new_id()));
+    let open = |secrets| Engine::open(Options { data_dir: Some(dir.clone()), secrets: Some(secrets) }).unwrap();
+    let engine = open(crate::Secrets::Undeletable(Default::default()));
+    let add = |name: &str| engine.call("connector.add", json!({"name": name, "url": "http://127.0.0.1:9/mcp"})).unwrap()["id"].as_str().unwrap().to_string();
+
+    // Without a sign-in there is nothing to delete and nothing to say.
+    let out = engine.call("connector.remove", json!({"id": add("Ohne")})).unwrap();
+    assert_eq!((out["deleted_here"].as_bool(), out["warning"].is_null()), (Some(true), true), "{out}");
+
+    let id = add("Hub");
+    let key = format!("mcp-oauth:{id}");
+    let grant = json!({"url": "http://127.0.0.1:9/mcp", "client_id": "c", "authorization_endpoint": "", "token_endpoint": "",
+        "tokens": {"access_token": "", "refresh_token": null, "expires_at": 0, "scope": null}})
+    .to_string();
+    engine.ctx().0.secrets.set(&key, Some(&grant)).unwrap();
+    assert!(crate::mcp_auth::signs_in(engine.ctx(), &id));
+    let out = engine.call("connector.remove", json!({"id": id})).unwrap();
+    let warning = out["warning"].as_str().unwrap();
+    assert!(warning.contains("nicht aus dem Schlüsselbund löschen") && !warning.contains("hier entfernt"), "{out}");
+    assert_eq!(out["deleted_here"], false);
+    assert!(engine.state().connectors.iter().all(|k| k.id != id), "the connector itself is gone");
+
+    // A connected app goes the same way: off the list, and its entry noted.
+    let secrets = &engine.ctx().0.secrets;
+    secrets.set("accounts", Some(&json!([{"id": "app-x", "entry": "outlook", "name": "Mail", "enabled": true}]).to_string())).unwrap();
+    secrets.set("account:app-x", Some("{}")).unwrap();
+    let out = engine.call("connector.remove", json!({"id": "app-x"})).unwrap();
+    assert_eq!(out["deleted_here"], false, "{out}");
+    assert_eq!(secrets.get("accounts").unwrap().as_deref(), Some("[]"));
+    drop(engine);
+
+    // The keychain works again: the start deletes the entry and forgets the note.
+    let secrets = crate::Secrets::memory();
+    secrets.set(&key, Some(&grant)).unwrap();
+    secrets.set("account:app-x", Some("{}")).unwrap();
+    let engine = open(secrets);
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while engine.ctx().store(|st| st.setting("secrets_to_delete")).unwrap().is_some() {
+        assert!(std::time::Instant::now() < until, "deleted at the start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for k in [key.as_str(), "account:app-x"] {
+        assert!(engine.ctx().0.secrets.get(k).unwrap().is_none(), "{k}");
+    }
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn google_is_withdrawn_with_the_last_app_and_microsoft_says_it_cannot() {
     let (engine, shared, _) = setup(Browser::SignsIn, Duration::from_secs(20));

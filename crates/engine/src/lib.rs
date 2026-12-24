@@ -429,6 +429,7 @@ impl Engine {
             let _guard = engine._rt.enter();
             tools::load(&engine.ctx);
             accounts::load(&engine.ctx);
+            mcp_auth::delete_leftovers(&engine.ctx);
             ext::load(&engine.ctx);
             let schedules = schedules::load(&engine.ctx);
             let skills = skills::load(&engine.ctx);
