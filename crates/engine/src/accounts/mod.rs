@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{opt_str, req_str};
+use crate::mcp_auth::{Revocation, revoke_at};
 use crate::{ConnectorTool, ConnectorView, Ctx, NoticeLevel, new_id};
 
 /// AIS.ChatCraft has no app registered with Microsoft yet; until the owner registers one, the
@@ -722,16 +723,38 @@ pub(crate) fn mcp_command(entry: &str, org: bool) -> String {
 
 pub(crate) async fn remove(c: &Ctx, id: &str) -> Result<Value> {
     let mut all = load_accounts(c);
-    let before = all.len();
-    all.retain(|a| a.id != id);
-    if all.len() == before {
+    let Some(acc) = all.iter().find(|a| a.id == id).cloned() else {
         return Err(Error::not_found("Verbundene App nicht gefunden"));
-    }
+    };
+    all.retain(|a| a.id != id);
     save_accounts(c, &all)?;
-    c.0.secrets.set(&secret_key(id), None)?;
+    let secret = {
+        // A renewal in flight would otherwise save the tokens again.
+        let _one = c.0.accounts.refresh.lock().await;
+        let secret = load_secret(c, id);
+        c.0.secrets.set(&secret_key(id), None)?;
+        secret
+    };
     let id = id.to_string();
     c.update(move |s| s.connectors.retain(|v| v.id != id));
-    Ok(json!({}))
+    Ok(withdraw(c, &acc, &secret, &all).await.report(c, &acc.name))
+}
+
+/// Withdraw the sign-in of a removed app at the service (#286); `left`: the apps still connected.
+async fn withdraw(c: &Ctx, acc: &Account, secret: &AccountSecret, left: &[Account]) -> Revocation {
+    let (Some(e), Some(tokens)) = (entry(&acc.entry), &secret.tokens) else { return Revocation::Nothing };
+    if e.provider != "google" {
+        // Microsoft has no address to withdraw a single sign-in.
+        return Revocation::Unsupported;
+    }
+    // Google withdraws everything the person allowed this client ID, not only this app's part.
+    if left.iter().any(|a| a.client_id == acc.client_id && entry(&a.entry).is_some_and(|o| o.provider == "google")) {
+        return Revocation::Shared;
+    }
+    match oauth_client(c, e, acc, secret) {
+        Ok(client) => revoke_at(&endpoint(c, "https://oauth2.googleapis.com/revoke"), &client, tokens).await,
+        Err(_) => Revocation::Failed,
+    }
 }
 
 pub(crate) async fn toggle(c: &Ctx, id: &str, enabled: bool) -> Result<Value> {

@@ -1598,18 +1598,21 @@ pub(crate) async fn remove(c: Ctx, p: Value) -> Result<Value> {
         return crate::accounts::remove(&c, &id).await;
     }
     let mut all = load_configs(&c);
+    let name = all.iter().find(|x| x.id == id).map(|x| x.name.clone()).unwrap_or_default();
     all.retain(|x| x.id != id);
     save_configs(&c, &all)?;
-    crate::mcp_auth::forget(&c, &id);
     let removed = c.0.tools.clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    c.update(|s| s.connectors.retain(|v| v.id != id));
     if let Some(cl) = removed {
         cl.close().await;
     }
-    c.update(|s| s.connectors.retain(|v| v.id != id));
-    if c.state().settings.trusted_connectors.contains(&id) {
-        trust_connector(c, json!({"id": id, "allow": false})).await?;
+    let trusted = c.state().settings.trusted_connectors.contains(&id);
+    // Before the trust rule: a failure there must not keep the sign-in alive (#286).
+    let revocation = crate::mcp_auth::forget(&c, &id).await;
+    if trusted {
+        trust_connector(c.clone(), json!({"id": id, "allow": false})).await?;
     }
-    Ok(json!({}))
+    Ok(revocation.report(&c, &name))
 }
 
 pub(crate) async fn toggle(c: Ctx, p: Value) -> Result<Value> {

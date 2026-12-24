@@ -21,6 +21,10 @@ struct Srv {
     redirect_uri: Option<String>,
     /// The first access token no longer works (the server revoked it).
     reject_first: bool,
+    /// The authorization server names a revocation endpoint (RFC 7009) …
+    revocation: bool,
+    /// … which answers with an error.
+    revocation_fails: bool,
     /// Every request: method, path and body.
     seen: Vec<String>,
 }
@@ -81,6 +85,12 @@ fn server(engine: &Engine, shared: Shared) -> String {
                     let path = target.split('?').next().unwrap_or("").to_string();
                     let auth = head.lines().find_map(|l| l.to_ascii_lowercase().starts_with("authorization:").then(|| l[14..].trim().to_string())).unwrap_or_default();
                     shared.lock().unwrap().seen.push(format!("{method} {target} {body}"));
+                    if method == "POST" && path.ends_with("/revoke") {
+                        // Like Google: the access token ended with the refresh token.
+                        let status = if form_value(&body, "token").starts_with("RT") { "200 OK" } else { "400 Bad Request" };
+                        respond(&mut sock, status, "application/json", "{}").await;
+                        return;
+                    }
                     // The authorization server.
                     if method == "POST" && path.ends_with("/token") {
                         let grant = form_value(&body, "grant_type");
@@ -471,9 +481,17 @@ fn collab_server(engine: &Engine, shared: Shared) -> String {
                         ("GET", "/.well-known/oauth-protected-resource/mcp") => {
                             ("200 OK", json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin], "scopes_supported": ["werkzeuge"]}))
                         }
-                        ("GET", "/.well-known/oauth-authorization-server") => ("200 OK", json!({
-                            "issuer": origin, "authorization_endpoint": format!("{origin}/authorize"), "token_endpoint": format!("{origin}/token"),
-                            "registration_endpoint": format!("{origin}/register"), "code_challenge_methods_supported": ["S256"]})),
+                        ("GET", "/.well-known/oauth-authorization-server") => {
+                            let mut meta = json!({
+                                "issuer": origin, "authorization_endpoint": format!("{origin}/authorize"), "token_endpoint": format!("{origin}/token"),
+                                "registration_endpoint": format!("{origin}/register"), "code_challenge_methods_supported": ["S256"]});
+                            if shared.lock().unwrap().revocation {
+                                meta["revocation_endpoint"] = json!(format!("{origin}/revoke"));
+                            }
+                            ("200 OK", meta)
+                        }
+                        ("POST", "/revoke") if shared.lock().unwrap().revocation_fails => ("503 Service Unavailable", json!({"error": "RT1 kaputt"})),
+                        ("POST", "/revoke") => ("200 OK", json!({})),
                         ("POST", "/register") => {
                             let v: Value = serde_json::from_str(&body).unwrap_or_default();
                             let one_loopback = v["redirect_uris"].as_array().is_some_and(|r| r.len() == 1 && r[0].as_str().unwrap_or("").starts_with("http://127.0.0.1:"));
@@ -585,6 +603,81 @@ fn collabhub_signs_in_with_registration_and_renews_its_token() {
     // Plain http elsewhere than this computer is refused before anything is sent.
     let e = engine.call("connector.connect", json!({"entry": "collabhub", "url": "http://collabhub.example"})).unwrap_err();
     assert!(e.message.contains("https://"), "{}", e.message);
+}
+
+fn revoked(shared: &Shared) -> Vec<(String, String, String)> {
+    let seen = shared.lock().unwrap().seen.clone();
+    seen.iter()
+        .filter(|s| s.starts_with("POST /revoke"))
+        .map(|s| s.rsplit(' ').next().unwrap_or("").to_string())
+        .map(|b| (form_value(&b, "token"), form_value(&b, "token_type_hint"), form_value(&b, "client_id")))
+        .collect()
+}
+
+#[test]
+fn removing_a_connector_withdraws_the_sign_in_at_the_service() {
+    let (engine, shared, _) = setup(Browser::SignsIn, Duration::from_secs(20));
+    let origin = collab_server(&engine, shared.clone());
+    let connect = || engine.call("connector.connect", json!({"entry": "collabhub", "url": origin})).unwrap()["id"].as_str().unwrap().to_string();
+    let both = vec![("RT1".to_string(), "refresh_token".to_string(), "dcr-1".to_string()), ("AT1".into(), "access_token".into(), "dcr-1".into())];
+
+    // Without a revocation endpoint: gone here, and the person is told it lives on there.
+    let id = connect();
+    let out = engine.call("connector.remove", json!({"id": id})).unwrap();
+    assert_eq!(out["revocation"], "unsupported");
+    assert!(out["warning"].as_str().unwrap().contains("Kontoeinstellungen"), "{out}");
+    assert!(crate::mcp_auth::load(engine.ctx(), &id).is_none());
+    assert!(revoked(&shared).is_empty());
+
+    // A sign-in from before the server had one (or before #286): looked up when removed.
+    let id = connect();
+    assert!(crate::mcp_auth::load(engine.ctx(), &id).unwrap().revocation_endpoint.is_none());
+    shared.lock().unwrap().revocation = true;
+    let out = engine.call("connector.remove", json!({"id": id})).unwrap();
+    assert_eq!((out["revocation"].as_str(), out["warning"].is_null()), (Some("revoked"), true), "{out}");
+    assert_eq!(revoked(&shared), both, "refresh token first, then the access token");
+
+    // The tokens go only to the authorization server that gave them.
+    shared.lock().unwrap().seen.clear();
+    let id = connect();
+    let mut g = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
+    g.revocation_endpoint = None;
+    g.token_endpoint = "https://anders.example/token".into();
+    engine.ctx().0.secrets.set(&format!("mcp-oauth:{id}"), Some(&serde_json::to_string(&g).unwrap())).unwrap();
+    assert_eq!(engine.call("connector.remove", json!({"id": id})).unwrap()["revocation"], "failed");
+    assert!(revoked(&shared).is_empty());
+
+    // The service fails: forgotten here all the same, no token in the message.
+    let id = connect();
+    shared.lock().unwrap().revocation_fails = true;
+    let out = engine.call("connector.remove", json!({"id": id})).unwrap();
+    assert_eq!(out["revocation"], "failed");
+    assert!(!out.to_string().contains("RT1") && !out.to_string().contains("AT1"), "{out}");
+    assert!(crate::mcp_auth::load(engine.ctx(), &id).is_none());
+    assert!(engine.state().connectors.iter().all(|k| k.id != id));
+
+    // A connector without a sign-in has nothing to withdraw.
+    let id = engine.call("connector.add", json!({"name": "Ohne", "url": "http://127.0.0.1:9/mcp"})).unwrap()["id"].as_str().unwrap().to_string();
+    let out = engine.call("connector.remove", json!({"id": id})).unwrap();
+    assert_eq!((out["revocation"].as_str(), out["warning"].is_null()), (Some("none"), true), "{out}");
+}
+
+#[test]
+fn google_is_withdrawn_with_the_last_app_and_microsoft_says_it_cannot() {
+    let (engine, shared, _) = setup(Browser::SignsIn, Duration::from_secs(20));
+    let connect = |entry: &str| {
+        engine.call("connector.connect", json!({"entry": entry, "client_id": "cid", "client_secret": "geheim"})).unwrap()["id"].as_str().unwrap().to_string()
+    };
+    let (mail, drive) = (connect("gmail"), connect("google-drive"));
+    // Google would withdraw both at once.
+    assert_eq!(engine.call("connector.remove", json!({"id": mail})).unwrap()["revocation"], "shared");
+    assert!(revoked(&shared).is_empty());
+    assert_eq!(engine.call("connector.remove", json!({"id": drive})).unwrap()["revocation"], "revoked");
+    assert_eq!(revoked(&shared).first().map(|r| r.0.clone()).as_deref(), Some("RT1"));
+    assert!(crate::accounts::load_secret(engine.ctx(), &drive).tokens.is_none());
+
+    let outlook = connect("outlook-mail");
+    assert_eq!(engine.call("connector.remove", json!({"id": outlook})).unwrap()["revocation"], "unsupported");
 }
 
 #[test]
