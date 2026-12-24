@@ -65,7 +65,7 @@ pub struct Tokens {
     /// Tinted accent surface (number circles, chips, icon tiles) and text on it.
     pub accent_soft: Color32,
     pub accent_ink: Color32,
-    /// The second accent: coral in Modern, lavender in Glas (favourites, hints, the active bar).
+    /// The second accent: coral in Modern, lavender in Glas (favourites, hints).
     pub accent2: Color32,
     pub accent2_soft: Color32,
     pub accent2_ink: Color32,

@@ -454,7 +454,7 @@ Nach einem Update zeigt AIS.ChatCraft einmal das Fenster **Neu in Version …** 
 
 Unter **Einstellungen › Darstellung** wählst du, wie AIS.ChatCraft aussieht. Jede Wahl gilt sofort. Beim ersten Start fragt der Begrüßungsdialog danach. Wer AIS.ChatCraft schon eingerichtet hatte, sieht die Frage nach dem Update einmal.
 
-- **Modern** (Standard): nachtblaue Seitenleiste, kräftige Schrift, Karten auf heller Fläche. Koralle markiert den aktiven Eintrag, Favoriten und Hinweise.
+- **Modern** (Standard): nachtblaue Seitenleiste, kräftige Schrift, Karten auf heller Fläche. Koralle markiert Favoriten und Hinweise.
 - **Glas**: leichte, lichtdurchlässige Flächen auf einem weichen Farbverlauf. Lavendel ist der Zweitakzent.
 - **Omarchy**: sieht aus wie „Modern“, nimmt aber die Farben des Desktop-Themes und folgt ihm, wenn du es wechselst. Wo ein Theme zu wenig Kontrast hätte, hellt AIS.ChatCraft die Schrift auf oder dunkelt sie ab, damit alles lesbar bleibt.
 

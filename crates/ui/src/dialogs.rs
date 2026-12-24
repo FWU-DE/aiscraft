@@ -1916,6 +1916,8 @@ fn rail_tab(ui: &mut Ui, t: &crate::theme::Tokens, tab: &mut SettingsTab, k: Set
     if dot {
         p.circle_filled(egui::pos2(text_end + 9.0, rect.center().y), 4.0, t.danger);
     }
+    // Inside the row: the entries touch each other. On the accent fill only its own text colour shows.
+    crate::kit::focus_ring(ui, &r, rect, 12.0, -4.0, if on { t.on_accent } else { t.accent });
     if r.clicked() {
         *tab = k;
     }

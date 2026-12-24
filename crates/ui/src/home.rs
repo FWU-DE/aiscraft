@@ -142,7 +142,10 @@ pub(crate) fn card_head(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, link
         ui.label(crate::theme::bold(title).size(16.0));
         if let Some(link) = link {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                clicked = ui.add(egui::Button::new(RichText::new(link).color(t.accent).small()).frame(false)).clicked();
+                let r = ui.add(egui::Button::new(RichText::new(link).color(t.accent).small()).frame(false));
+                // The word is narrower and the row taller than a ring around it should be.
+                crate::kit::focus_ring(ui, &r, r.rect.expand2(egui::vec2(3.0, -4.0)), 6.0, 0.0, t.accent);
+                clicked = r.clicked();
             });
         }
     });
