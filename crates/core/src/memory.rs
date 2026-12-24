@@ -69,6 +69,10 @@ pub struct MemoryNote {
     /// `archived`, cleared when the owner restores the note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
+    /// An older note this one might replace, while nobody decided it (#290): the app is not sure
+    /// and asks. Cleared by a decision or an edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe_replaces: Option<String>,
 }
 
 /// Polite words in front of the request („Bitte merk dir …“, „Please remember …“, „Lütfen …“).
@@ -283,27 +287,46 @@ fn guess_area(l: &str) -> MemoryArea {
     }
 }
 
-/// Words that say nothing about what a note is about.
-const STOP: [&str; 40] = [
-    "aber", "alle", "als", "auch", "auf", "aus", "bei", "bin", "bis", "das", "dass", "dem", "den", "der", "die", "ein", "eine", "einen", "für", "hat", "ich",
-    "immer", "ist", "jetzt", "macht", "mehr", "mein", "meine", "mit", "nicht", "noch", "nur", "oder", "sich", "sie", "sind", "und", "von", "wie", "wird",
-];
-
-/// The words of a note that carry its subject: lowercase, at least four letters, no filler.
+/// The words of a note that carry its subject.
 fn subject_words(text: &str) -> std::collections::BTreeSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .map(str::to_lowercase)
-        .filter(|w| w.chars().count() >= 4 && !STOP.contains(&w.as_str()) && !w.chars().all(|c| c.is_ascii_digit()))
+    crate::keywords(text).into_iter().filter(|w| !w.chars().all(|c| c.is_ascii_digit())).collect()
+}
+
+/// The older note `note` might replace, while both are active and nobody decided it (#290).
+pub fn open_question<'a>(note: &MemoryNote, notes: &'a [MemoryNote]) -> Option<&'a MemoryNote> {
+    let old = note.maybe_replaces.as_ref().filter(|_| !note.archived)?;
+    notes.iter().find(|n| &n.id == old && !n.archived)
+}
+
+/// The notes that fit a search (#290): every word of `query` stands in the note, in the owner's
+/// words it rests on or in its area. One or two letters match only the start of a word („7b“).
+/// Everything for an empty query.
+pub fn search_notes<'a>(notes: &'a [MemoryNote], query: &str) -> Vec<&'a MemoryNote> {
+    let split = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let terms = split(query);
+    notes
+        .iter()
+        .filter(|n| {
+            let text = format!("{} {} {}", n.text, n.source_quote, n.area.label()).to_lowercase();
+            let words = split(&text);
+            terms.iter().all(|t| {
+                let short = t.chars().count() < 3 && !t.chars().any(unspaced);
+                if short { words.iter().any(|w| w.starts_with(t.as_str())) } else { text.contains(t.as_str()) }
+            })
+        })
         .collect()
 }
 
 /// Active notes a new note might replace (#21): they share a subject word with it, most shared
 /// words first, at most eight. Which one it really replaces, if any, the owner or a model decides.
+/// `notes` stand oldest first; only those before `new` count, so an older note never takes the
+/// place of one that came while it was being checked.
 pub fn replace_candidates<'a>(new: &MemoryNote, notes: &'a [MemoryNote]) -> Vec<&'a MemoryNote> {
     let words = subject_words(&new.text);
     let mut scored: Vec<(usize, &MemoryNote)> = notes
         .iter()
-        .filter(|n| !n.archived && n.id != new.id && n.area != MemoryArea::Style && new.area != MemoryArea::Style)
+        .take_while(|n| n.id != new.id)
+        .filter(|n| !n.archived && n.area != MemoryArea::Style && new.area != MemoryArea::Style)
         .map(|n| (subject_words(&n.text).intersection(&words).count(), n))
         .filter(|(k, _)| *k > 0)
         .collect();
@@ -440,6 +463,7 @@ mod tests {
             created_at: 0,
             archived,
             replaced_by: None,
+            maybe_replaces: None,
         };
         let p = memory_prompt(&[n(MemoryArea::About, "Lehrerin", false), n(MemoryArea::People, "alt", true)]).unwrap();
         assert!(p.contains("Über mich:\n- Lehrerin"));
@@ -458,6 +482,7 @@ mod tests {
             created_at: 0,
             archived,
             replaced_by: None,
+            maybe_replaces: None,
         };
         let notes = [
             n("a", "Anna macht die Rechnungen", false),
@@ -471,6 +496,36 @@ mod tests {
     }
 
     #[test]
+    fn short_names_and_classes_are_subjects_too() {
+        let n = |id: &str, text: &str| MemoryNote {
+            id: id.into(),
+            area: MemoryArea::People,
+            text: text.into(),
+            source_message_id: None,
+            source_quote: format!("Merke dir: {text}"),
+            created_at: 0,
+            archived: false,
+            replaced_by: None,
+            maybe_replaces: None,
+        };
+        let mut notes = vec![n("a", "Eva leitet die AG"), n("b", "Die 7b hat dienstags Sport"), n("c", "Die 7b hat jetzt mittwochs frei")];
+        let ids = |notes: &[MemoryNote], q: &str| search_notes(notes, q).iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+        assert_eq!(replace_candidates(&notes[2], &notes).iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(ids(&notes, "7B"), ["b", "c"]);
+        assert_eq!(ids(&notes, "sport dienst"), ["b"], "parts of words, any order, all of them");
+        assert_eq!(ids(&notes, "ag"), ["a"], "two letters only at the start of a word: not „mittwochs“ or „hat“");
+        assert_eq!(ids(&notes, "  ").len(), 3);
+        assert!(ids(&notes, "Chemie").is_empty());
+
+        // The question stands while both notes are active.
+        notes[2].maybe_replaces = Some("b".into());
+        assert_eq!(open_question(&notes[2], &notes).map(|x| x.id.as_str()), Some("b"));
+        assert!(open_question(&notes[1], &notes).is_none());
+        notes[1].archived = true;
+        assert!(open_question(&notes[2], &notes).is_none());
+    }
+
+    #[test]
     fn style_goes_only_with_writing_requests() {
         let style = MemoryNote {
             id: "s".into(),
@@ -481,6 +536,7 @@ mod tests {
             created_at: 0,
             archived: false,
             replaced_by: None,
+            maybe_replaces: None,
         };
         assert!(memory_prompt(std::slice::from_ref(&style)).is_none(), "never in the general memory");
         assert!(style_prompt(std::slice::from_ref(&style)).unwrap().contains("Kurze Sätze"));

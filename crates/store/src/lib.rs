@@ -289,6 +289,12 @@ impl Store {
             )
             .map_err(db_err)?;
         }
+        // The question whether a note replaces an older one (#290).
+        let has_maybe: bool =
+            db.prepare("SELECT 1 FROM pragma_table_info('memory') WHERE name = 'maybe_replaces'").and_then(|mut st| st.exists([])).map_err(db_err)?;
+        if !has_maybe {
+            db.execute_batch("ALTER TABLE memory ADD COLUMN maybe_replaces TEXT").map_err(db_err)?;
+        }
         // Skill history (#148).
         db.execute_batch(SKILL_VERSIONS).map_err(db_err)?;
         db.execute_batch(USAGE_CALLS).map_err(db_err)?;
@@ -969,7 +975,9 @@ impl Store {
     pub fn memory(&self) -> Result<Vec<MemoryNote>> {
         let mut st = self
             .db
-            .prepare("SELECT id, area, text, source_message_id, source_quote, created_at, archived, replaced_by FROM memory ORDER BY created_at")
+            .prepare(
+                "SELECT id, area, text, source_message_id, source_quote, created_at, archived, replaced_by, maybe_replaces FROM memory ORDER BY created_at",
+            )
             .map_err(db_err)?;
         let rows = st
             .query_map([], |r| {
@@ -982,12 +990,13 @@ impl Store {
                     r.get::<_, i64>(5)?,
                     r.get::<_, i64>(6)?,
                     r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             })
             .map_err(db_err)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, area, text, source_message_id, source_quote, created_at, archived, replaced_by) = row.map_err(db_err)?;
+            let (id, area, text, source_message_id, source_quote, created_at, archived, replaced_by, maybe_replaces) = row.map_err(db_err)?;
             out.push(MemoryNote {
                 id,
                 area: MemoryArea::parse(&area).unwrap_or(MemoryArea::Lessons),
@@ -997,6 +1006,7 @@ impl Store {
                 created_at,
                 archived: archived != 0,
                 replaced_by,
+                maybe_replaces,
             });
         }
         Ok(out)
@@ -1005,9 +1015,10 @@ impl Store {
     pub fn save_memory(&self, n: &MemoryNote) -> Result<()> {
         self.db
             .execute(
-                "INSERT INTO memory (id, area, text, source_message_id, source_quote, created_at, archived, replaced_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(id) DO UPDATE SET area = excluded.area, text = excluded.text, archived = excluded.archived, replaced_by = excluded.replaced_by",
-                params![n.id, n.area.as_str(), n.text, n.source_message_id, n.source_quote, n.created_at, n.archived as i64, n.replaced_by],
+                "INSERT INTO memory (id, area, text, source_message_id, source_quote, created_at, archived, replaced_by, maybe_replaces) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET area = excluded.area, text = excluded.text, archived = excluded.archived, replaced_by = excluded.replaced_by,
+                 maybe_replaces = excluded.maybe_replaces",
+                params![n.id, n.area.as_str(), n.text, n.source_message_id, n.source_quote, n.created_at, n.archived as i64, n.replaced_by, n.maybe_replaces],
             )
             .map_err(db_err)?;
         Ok(())
@@ -1402,9 +1413,10 @@ impl Store {
         let terms: Vec<String> = words
             .iter()
             .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
-            .filter(|w| w.chars().count() >= 3)
-            .take(8)
-            .map(|w| format!("\"{w}\"*"))
+            .filter(|w| w.chars().count() >= 2)
+            .take(aiscraft_core::MAX_KEYWORDS)
+            // A short word only as it is: „Eva“ does not find „Evaluation“ (#290).
+            .map(|w| if w.chars().count() < 4 { format!("\"{w}\"") } else { format!("\"{w}\"*") })
             .collect();
         if terms.is_empty() {
             return Ok(Vec::new());
@@ -1925,6 +1937,7 @@ mod tests {
             created_at: 0,
             archived: false,
             replaced_by: None,
+            maybe_replaces: None,
         };
         s.save_memory(&n).unwrap();
         n.archived = true;
@@ -1932,6 +1945,9 @@ mod tests {
         s.save_memory(&n).unwrap();
         assert!(s.memory().unwrap()[0].archived);
         assert_eq!(s.memory().unwrap()[0].replaced_by.as_deref(), Some("neu"), "#21: the replacing note is kept");
+        n.maybe_replaces = Some("alt".into());
+        s.save_memory(&n).unwrap();
+        assert_eq!(s.memory().unwrap()[0].maybe_replaces.as_deref(), Some("alt"), "#290: the open question is kept");
 
         s.set_setting("theme", &serde_json::json!("dark")).unwrap();
         assert_eq!(s.setting("theme").unwrap(), Some(serde_json::json!("dark")));
