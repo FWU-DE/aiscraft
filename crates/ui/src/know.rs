@@ -472,7 +472,11 @@ impl AisCraftApp {
                         if !v.heard.is_empty() {
                             text.push_str(&format!(" · „{}“", v.heard.chars().take(60).collect::<String>()));
                         }
-                        ui.add_sized([w.max(40.0), 20.0], egui::Label::new(RichText::new(text).color(t.accent_ink)).truncate())
+                        let left = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(egui::vec2(w.max(40.0), 20.0), left, |ui| {
+                            ui.set_min_width(w.max(40.0));
+                            ui.add(egui::Label::new(RichText::new(text).color(t.accent_ink)).truncate())
+                        })
                     },
                 );
                 let _ = r;

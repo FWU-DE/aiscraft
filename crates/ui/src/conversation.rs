@@ -185,6 +185,13 @@ impl AisCraftApp {
                     // The same menu as the chat's row in the sidebar (#123).
                     egui::Popup::menu(&more).show(|ui| self.chat_menu(ui, c, crate::chat_menu::Place::Header));
                 }
+                // A slim view (#303) with the sidebar folded: a new chat stays one click away.
+                if self.slim_view()
+                    && !self.sidebar_open
+                    && crate::kit::icon_button(ui, &t, crate::icons::Icon::Plus, "Neuer Chat (Strg+N)", t.text2, 19.0, 36.0).clicked()
+                {
+                    self.new_chat();
+                }
                 self.inbox_button(ui);
                 // The side panel on the right, also with nothing in it (it shows what goes there).
                 if self.state.panel.tabs.is_empty() {

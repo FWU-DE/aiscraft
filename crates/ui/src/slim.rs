@@ -10,7 +10,7 @@ use egui::{Align, Color32, CornerRadius, Id, Layout, RichText, Sense, Stroke, St
 use serde_json::{Value, json};
 
 use crate::app::AisCraftApp;
-use crate::dialogs::{Dialog, SettingsTab, setting_row};
+use crate::dialogs::{Dialog, SettingsTab, compact_row};
 use crate::home::{GAP, TWO_COLUMNS, card_head, kind_name, starter_card};
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -234,14 +234,30 @@ impl AisCraftApp {
                 rows.push((st, x.title.clone(), "task.open", json!({"id": x.id})));
             }
         }
-        for (st, title, cmd, params) in rows.into_iter().take(4) {
+        if rows.is_empty() {
+            return;
+        }
+        rows.truncate(4);
+        if self.slim_view() && self.area_shown(Area::Schedules) {
+            // They belong to „Geplant“ above.
+            ui.indent("side-background", |ui| self.paint_background_rows(ui, &t, rows));
+        } else {
+            self.paint_background_rows(ui, &t, rows);
+        }
+    }
+
+    fn paint_background_rows(&mut self, ui: &mut Ui, t: &Tokens, rows: Vec<(TaskStatus, String, &'static str, Value)>) {
+        for (st, title, cmd, params) in rows {
             let icon = match st {
                 TaskStatus::Working => Icon::Refresh,
                 TaskStatus::Waiting => Icon::Bell,
                 TaskStatus::Failed | TaskStatus::Done => Icon::Info,
             };
+            // The icon shows the status, the tooltip and screen readers say it.
             let label = format!("{title} · {}", st.label());
-            if crate::kit::side_item(ui, &t, icon, &label, false).on_hover_text(&label).clicked() {
+            let r = crate::kit::side_item(ui, t, icon, &title, false);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            if r.on_hover_text(&label).clicked() {
                 self.leave_pages();
                 self.run(cmd, params);
             }
@@ -407,6 +423,7 @@ impl AisCraftApp {
                 ui.painter().circle_filled(rect.center(), 20.0, t.text.gamma_multiply(0.06));
             }
             Icon::Plus.paint(ui.painter(), rect.center(), 20.0, fg);
+            crate::kit::focus_ring(ui, &plus, rect, 20.0, 2.0, t.accent);
             if plus.clicked() && !is_open {
                 self.plus_page = PlusPage::Main;
             }
@@ -627,7 +644,7 @@ impl AisCraftApp {
                 let title = self.state.conversation(&a.conversation_id).map(|c| self.engine.reveal(&c.id, &c.title)).filter(|t| !t.trim().is_empty());
                 Waiting {
                     title: title.unwrap_or_else(|| "Rückfrage".into()),
-                    text: format!("{}: Ausgeführt wird erst, wenn du zustimmst.", a.label),
+                    text: waiting_text(&a.tool, &a.label),
                     button: "Prüfen",
                     command: "chat.open",
                     params: json!({"id": a.conversation_id}),
@@ -756,7 +773,7 @@ impl AisCraftApp {
     /// „Dein Tag“ before there is a schedule: first the calendar, then the schedule.
     fn day_empty(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
-        let connected = self.state.connectors.iter().any(|c| c.enabled);
+        let connected = self.state.connectors.iter().any(|c| c.enabled && has_calendar_or_mail(c));
         let (text, button) = if connected {
             ("Lass dir jeden Werktag um 7:00 zusammenstellen, was ansteht.", "Tagesüberblick anlegen")
         } else {
@@ -820,6 +837,7 @@ impl AisCraftApp {
                 if r.hovered() || r.has_focus() {
                     ui.painter().rect_filled(rect.expand2(vec2(8.0, 1.0)), CornerRadius::same(8), t.text.gamma_multiply(0.05));
                 }
+                crate::kit::focus_ring(ui, &r, rect.expand2(vec2(8.0, 1.0)), 8.0, -2.0, t.accent);
                 let g1 = crate::kit::line(ui, &s.title, crate::kit::font(14.5, crate::theme::SEMIBOLD), t.text, rect.width());
                 let g2 = crate::kit::line(ui, &line, crate::kit::font(13.0, ""), color, rect.width());
                 ui.painter().galley(rect.min + vec2(0.0, 1.0), g1, t.text);
@@ -889,6 +907,7 @@ impl AisCraftApp {
                 if r.hovered() || r.has_focus() {
                     ui.painter().rect_filled(rect.expand2(vec2(8.0, 0.0)), CornerRadius::same(8), t.text.gamma_multiply(0.05));
                 }
+                crate::kit::focus_ring(ui, &r, rect.expand2(vec2(8.0, 0.0)), 8.0, -2.0, t.accent);
                 let p = ui.painter();
                 crate::learn_panel::kind_lucide(a.kind).paint(p, pos2(rect.left() + 9.0, rect.center().y), 18.0, t.text2);
                 let kind = format!("{}, {}", kind_name(a.kind), aiscraft_engine::friendly_time(a.updated_at, now));
@@ -916,7 +935,7 @@ impl AisCraftApp {
         ui.add(
             egui::Label::new(muted(&t, "Danach richtet sich, was du zuerst siehst. Alles andere bleibt erreichbar, und du kannst jederzeit wechseln.")).wrap(),
         );
-        ui.add_space(16.0);
+        ui.add_space(11.0);
         const TEXTS: [(&str, &str, &[&str]); 3] = [
             (
                 "Für den Büroalltag",
@@ -932,10 +951,13 @@ impl AisCraftApp {
         ];
         let w = ui.available_width();
         let cols = if w < 640.0 { 1 } else { 3 };
-        let cw = (w - GAP * (cols as f32 - 1.0)) / cols as f32;
+        // Stacked, the cards scroll: the bar gets room next to them.
+        let cw = (w - GAP * (cols as f32 - 1.0)) / cols as f32 - if cols == 1 { 14.0 } else { 0.0 };
         let cards: Vec<_> = views().into_iter().zip(TEXTS).collect();
         let max = (ui.ctx().content_rect().height() - 300.0).max(160.0);
         egui::ScrollArea::vertical().id_salt("view-cards").max_height(max).auto_shrink([false, true]).show(ui, |ui| {
+            // Room for the focus ring of the first row.
+            ui.add_space(5.0);
             for row in cards.chunks(cols) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
@@ -982,7 +1004,7 @@ impl AisCraftApp {
         if view != current {
             self.set_view(view);
         }
-        ui.add_space(14.0);
+        ui.add_space(8.0);
         ui.label(crate::theme::bold("In der Seitenleiste zeigen").size(16.0).color(t.text));
         let a = self.state.settings.view_areas;
         for (key, on, title, line) in [
@@ -992,16 +1014,16 @@ impl AisCraftApp {
             ("create", a.create, "Erstellen", "Dokumente, Arbeitsblätter, Quiz, Lern-Apps, Bilder"),
             ("explore", a.explore, "Entdecken", "Assistenten und Lernszenarien aus AIS.chat"),
         ] {
-            setting_row(ui, &t, title, line, |ui| {
+            compact_row(ui, &t, title, line, |ui| {
                 let mut v = on;
                 if crate::widgets::toggle(ui, &t, &mut v, title).changed() {
                     self.run("view.set", json!({"areas": {key: v}}));
                 }
             });
         }
-        ui.add_space(14.0);
+        ui.add_space(8.0);
         ui.label(crate::theme::bold("Im Eingabefeld").size(16.0).color(t.text));
-        setting_row(ui, &t, "Alle Schalter zeigen", "Quellen, Antwortstil und Erstellen direkt statt im Plus-Menü", |ui| {
+        compact_row(ui, &t, "Alle Schalter zeigen", "Quellen, Antwortstil und Erstellen direkt statt im Plus-Menü", |ui| {
             let mut v = self.state.settings.all_controls;
             if crate::widgets::toggle(ui, &t, &mut v, "Alle Schalter zeigen").changed() {
                 self.run("view.set", json!({"all_controls": v}));
@@ -1056,6 +1078,25 @@ fn day_lines(text: &str) -> Vec<(Option<String>, String)> {
     out
 }
 
+/// What an approval waits for. A tool without a title for people has only its technical name in
+/// `label` („Kalender · notify“); that one is left out.
+fn waiting_text(tool: &str, label: &str) -> String {
+    match label.split_once(" · ") {
+        Some((who, what)) if !what.is_empty() && tool.ends_with(what) => format!("{who} möchte etwas ausführen. Es passiert erst, wenn du zustimmst."),
+        _ => format!("{label}: Es passiert erst, wenn du zustimmst."),
+    }
+}
+
+/// Whether a connector gives access to a calendar or to mail, judged by its name, address and tools.
+fn has_calendar_or_mail(c: &aiscraft_engine::ConnectorView) -> bool {
+    const WORDS: [&str; 8] = ["kalender", "calendar", "caldav", "mail", "outlook", "microsoft 365", "ms-365", "google workspace"];
+    let named = |s: &str| {
+        let s = s.to_lowercase();
+        WORDS.iter().any(|w| s.contains(w))
+    };
+    named(&c.name) || named(&c.target) || c.tools.iter().any(|t| named(&t.name) || named(&t.title))
+}
+
 /// The icon of what a creating command makes.
 fn create_icon(cmd: &str) -> Icon {
     match cmd {
@@ -1074,6 +1115,8 @@ fn menu_row(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, value: &str, more:
     if r.hovered() || r.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::same(10), t.text.gamma_multiply(0.06));
     }
+    // Inside: the rows fill the menu.
+    crate::kit::focus_ring(ui, &r, rect, 10.0, -2.0, t.accent);
     let y = rect.center().y;
     icon.paint(ui.painter(), pos2(rect.left() + 20.0, y), 18.0, t.text2);
     let mut right = rect.right() - 10.0;
@@ -1101,6 +1144,7 @@ pub(crate) fn plain_model(ui: &mut Ui, t: &Tokens, label: &str, max_w: f32) -> e
     if r.hovered() || r.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::same(20), t.text.gamma_multiply(0.06));
     }
+    crate::kit::focus_ring(ui, &r, rect, 20.0, 2.0, t.accent);
     let w = g.size().x;
     ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, t.text2);
     Icon::ChevronDown.paint(ui.painter(), pos2(rect.left() + 10.0 + w + 12.0, rect.center().y), 15.0, t.text2);
@@ -1131,6 +1175,8 @@ fn mark(ui: &mut Ui, t: &Tokens, m: &Mark) -> (bool, bool) {
     if x.hovered() || x.has_focus() {
         p.circle_filled(x_rect.center() - vec2(3.0, 0.0), 12.0, t.accent_ink.gamma_multiply(0.14));
     }
+    crate::kit::focus_ring(ui, &body, rect, 20.0, 2.0, t.accent);
+    crate::kit::focus_ring(ui, &x, egui::Rect::from_center_size(x_rect.center() - vec2(3.0, 0.0), vec2(24.0, 24.0)), 12.0, 0.0, t.accent);
     m.icon.paint(p, pos2(rect.left() + 20.0, rect.center().y), 16.0, t.accent_ink);
     p.galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, t.accent_ink);
     Icon::X.paint(p, x_rect.center() - vec2(3.0, 0.0), 15.0, t.accent_ink);
@@ -1199,6 +1245,7 @@ fn view_card(ui: &mut Ui, t: &Tokens, icon: Icon, title: &str, line: &str, point
     if r.hovered() || r.has_focus() {
         p.rect_filled(rect, CornerRadius::same(18), t.text.gamma_multiply(0.04));
     }
+    crate::kit::focus_ring(ui, &r, rect, 18.0, 2.0, t.accent);
     let x = rect.left() + 20.0;
     icon.paint(p, pos2(x + 11.0, rect.top() + 30.0), 22.0, t.accent_ink);
     let c = pos2(rect.right() - 30.0, rect.top() + 30.0);
@@ -1223,6 +1270,12 @@ fn view_card(ui: &mut Ui, t: &Tokens, icon: Icon, title: &str, line: &str, point
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_never_shows_a_technical_name() {
+        assert_eq!(waiting_text("kalender__notify", "Kalender · notify"), "Kalender möchte etwas ausführen. Es passiert erst, wenn du zustimmst.");
+        assert_eq!(waiting_text("mail__send_mail", "Mail · Mail senden"), "Mail · Mail senden: Es passiert erst, wenn du zustimmst.");
+    }
 
     #[test]
     fn the_day_shows_a_cards_times_or_the_first_lines() {

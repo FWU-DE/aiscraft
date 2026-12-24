@@ -1922,7 +1922,16 @@ fn rail_tab(ui: &mut Ui, t: &crate::theme::Tokens, tab: &mut SettingsTab, k: Set
 }
 
 pub(crate) fn setting_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, control: impl FnOnce(&mut Ui)) {
-    ui.add_space(12.0);
+    padded_row(ui, t, title, sub, 12.0, control);
+}
+
+/// A [`setting_row`] with less air, for a page whose rows should all be in sight.
+pub(crate) fn compact_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, control: impl FnOnce(&mut Ui)) {
+    padded_row(ui, t, title, sub, 4.0, control);
+}
+
+fn padded_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, pad: f32, control: impl FnOnce(&mut Ui)) {
+    ui.add_space(pad);
     ui.horizontal(|ui| {
         let w = ui.available_width();
         ui.allocate_ui_with_layout(egui::vec2((w * 0.55).max(160.0), 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -1932,7 +1941,7 @@ pub(crate) fn setting_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, su
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
-    ui.add_space(12.0);
+    ui.add_space(pad);
     let y = ui.cursor().top();
     ui.painter().line_segment([egui::pos2(ui.max_rect().left(), y), egui::pos2(ui.max_rect().right(), y)], egui::Stroke::new(1.0, t.border));
 }

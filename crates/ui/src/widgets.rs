@@ -60,7 +60,9 @@ pub fn field_then_buttons<F, R>(ui: &mut Ui, trailing: impl FnOnce(&mut Ui) -> R
 
 /// A secondary action that reads as a link ("Später"), so the main button stands out.
 pub fn link_button(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).color(t.accent)).frame(false))
+    let r = ui.add(egui::Button::new(RichText::new(text).color(t.accent)).frame(false));
+    crate::kit::focus_ring(ui, &r, r.rect, 4.0, 2.0, t.accent);
+    r
 }
 
 /// The AIS logo (ring, bar and dot), drawn from its SVG geometry (viewBox 269.8 × 230.1).
@@ -92,7 +94,7 @@ pub fn segmented<T: PartialEq + Copy, const N: usize>(ui: &mut Ui, t: &Tokens, v
 }
 
 /// A segmented control with optional icons (Modern, Glas): a recessed pill, the chosen segment
-/// raised on the surface.
+/// filled with the accent.
 pub fn segmented_icons<T: PartialEq + Copy, const N: usize>(ui: &mut Ui, t: &Tokens, value: &mut T, options: [(T, Option<crate::icons::Icon>, &str); N]) {
     let fill = if t.glass.is_some() { t.chip } else { t.sunken };
     // In a right-to-left row the segments would come out mirrored.
@@ -103,21 +105,17 @@ pub fn segmented_icons<T: PartialEq + Copy, const N: usize>(ui: &mut Ui, t: &Tok
     Frame::new().fill(fill).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.horizontal(|ui| {
+            let mut focused = None;
             for (option, icon, label) in options {
                 let on = *value == option;
-                let fg = if on { t.text } else { t.muted };
+                let fg = if on { t.on_accent } else { t.text2 };
                 let g = crate::kit::line(ui, label, crate::kit::font(13.5, crate::theme::SEMIBOLD), fg, 300.0);
                 let w = 22.0 + g.size().x + if icon.is_some() { 22.0 } else { 0.0 };
                 let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
                 let p = ui.painter();
                 if on {
-                    let face = if t.glass.is_some() { if t.dark { Color32::from_white_alpha(36) } else { Color32::WHITE } } else { t.surface };
-                    p.add(
-                        egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_rgba_unmultiplied(0x0b, 0x2a, 0x45, 0x1f) }
-                            .as_shape(rect, CornerRadius::same(15)),
-                    );
-                    p.rect_filled(rect, CornerRadius::same(15), face);
+                    crate::kit::accent_fill(p, rect, CornerRadius::same(15), t);
                 } else if r.hovered() {
                     p.rect_filled(rect, CornerRadius::same(15), t.text.gamma_multiply(0.05));
                 }
@@ -130,6 +128,13 @@ pub fn segmented_icons<T: PartialEq + Copy, const N: usize>(ui: &mut Ui, t: &Tok
                 if r.clicked() {
                     *value = option;
                 }
+                if r.has_focus() {
+                    focused = Some((r, rect));
+                }
+            }
+            // Last, so the next segment does not cover it.
+            if let Some((r, rect)) = focused {
+                crate::kit::focus_ring(ui, &r, rect, 15.0, 2.0, t.accent);
             }
         });
     });
@@ -145,6 +150,7 @@ pub fn toggle(ui: &mut Ui, t: &Tokens, on: &mut bool, name: &str) -> Response {
     }
     let k = ui.ctx().animate_bool(r.id, *on);
     paint_toggle(ui, t, rect, *on, k);
+    crate::kit::focus_ring(ui, &r, rect, 13.0, 2.0, t.accent);
     r
 }
 

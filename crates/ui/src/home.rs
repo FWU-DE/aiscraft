@@ -743,6 +743,7 @@ pub(crate) fn starter_card(ui: &mut Ui, t: &crate::theme::Tokens, icon: Icon, ti
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     paint_card(ui, t, rect, resp.hovered() || resp.has_focus());
     let p = ui.painter();
+    crate::kit::focus_ring(ui, &resp, rect, f32::from(t.r_card), 2.0, t.accent);
     let tile = egui::Rect::from_min_size(rect.min + vec2(KEYLINE, 14.0), vec2(36.0, 36.0));
     crate::kit::icon_tile(p, tile, 11, t.accent_soft, icon, 19.0, t.accent_ink);
     Icon::ChevronRight.paint(p, egui::pos2(rect.right() - 22.0, tile.center().y), 16.0, t.muted);

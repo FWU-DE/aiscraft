@@ -118,7 +118,19 @@ pub fn pill(ui: &mut Ui, t: &Tokens, kind: Pill, icon: Option<Icon>, label: &str
     if let Some(i) = trailing {
         i.paint(p, pos2(x + (size + 1.0) / 2.0, rect.center().y), size + 1.0, fg);
     }
+    focus_ring(ui, &resp, rect, h / 2.0, 2.0, t.accent);
     resp
+}
+
+/// The keyboard focus: a 2 px ring around `rect`, `gap` px away from it (negative: inside, where
+/// a row fills its list). It may reach a few pixels past a scroll area's edge.
+pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: f32, gap: f32, color: Color32) {
+    if !resp.has_focus() {
+        return;
+    }
+    let outer = rect.expand(gap + 2.0);
+    let r = CornerRadius::same((radius + gap + 2.0).clamp(0.0, 255.0) as u8);
+    ui.painter().with_clip_rect(ui.clip_rect().expand(5.0)).rect_stroke(outer, r, Stroke::new(2.0, color), StrokeKind::Inside);
 }
 
 /// A round icon button (36 px target); its name is the tooltip and the accessible label.
@@ -131,8 +143,8 @@ pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, color: Color
     } else if resp.hovered() || resp.has_focus() {
         p.circle_filled(rect.center(), box_ / 2.0, color.gamma_multiply(0.10));
     }
-    let _ = t;
     icon.paint(p, rect.center(), size, color);
+    focus_ring(ui, &resp, rect, box_ / 2.0, -2.0, t.accent);
     resp.on_hover_text(name)
 }
 
@@ -310,6 +322,8 @@ fn paint_side_item(ui: &Ui, t: &Tokens, icon: Option<Icon>, label: &str, active:
     let family = if active { theme::SEMIBOLD } else { "" };
     let g = line(ui, label, font(14.5, family), fg, side_label_right(rect, more) - x);
     p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, fg);
+    // The accent does not stand out on the night-blue sidebar.
+    focus_ring(ui, resp, rect, 12.0, -2.0, t.side_text);
 }
 
 /// A small key cap ("Strg K").
