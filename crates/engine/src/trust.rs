@@ -96,7 +96,9 @@ pub(crate) fn owner_wrote(m: &Message) -> bool {
 
 /// The owner's messages of a chat (the shown branch, as the store returns it), each with the
 /// answer it replied to. A turn that was stopped or failed does not count, and its answer is not
-/// a proposal a later message can agree to. Tool results and prompts the app wrote (schedules,
+/// a proposal a later message can agree to. A message handed to a bot is a request to the bot,
+/// not to this chat, and in the bot's chat it replies only to the answer the person had before
+/// them (#309). Tool results and prompts the app wrote (schedules,
 /// tasks) are never owner words.
 pub(crate) fn evidence(messages: &[Message]) -> Evidence {
     // Turns: a user message and everything up to the next one. Messages before the first user
@@ -111,23 +113,22 @@ pub(crate) fn evidence(messages: &[Message]) -> Evidence {
     }
     let mut out = Vec::new();
     let mut n = 0;
-    let mut previous_answer: Option<String> = None;
+    let mut previous_answer: Option<&Message> = None;
     for (user, rest) in &turns {
         let stopped = rest.iter().any(|m| stopped_or_failed(m));
         if let Some(u) = user.filter(|u| owner_wrote(u)) {
             n += 1;
-            if !stopped && !u.content.trim().is_empty() {
-                out.push(OwnerMessage { n, text: cap(u.content.trim(), MAX_OWNER_CHARS), answered: previous_answer.clone(), id: u.id.clone() });
+            if !stopped && !u.content.trim().is_empty() && !crate::delegate::is_handed_over(u) {
+                let answered = previous_answer.filter(|a| crate::delegate::replies_to(u).is_none_or(|id| id == a.id));
+                let answered = answered.map(|a| cap(a.content.trim(), MAX_ANSWER_CHARS));
+                out.push(OwnerMessage { n, text: cap(u.content.trim(), MAX_OWNER_CHARS), answered, id: u.id.clone() });
             }
         }
         previous_answer = if stopped {
             None
         } else {
             // A bot's result is no proposal here: its question is answered in its own chat (#293).
-            rest.iter()
-                .rev()
-                .find(|m| m.role == Role::Assistant && !m.content.trim().is_empty() && !crate::delegate::is_result(m))
-                .map(|m| cap(m.content.trim(), MAX_ANSWER_CHARS))
+            rest.iter().rev().find(|m| m.role == Role::Assistant && !m.content.trim().is_empty() && !crate::delegate::is_result(m)).copied()
         };
     }
     let skip = out.len().saturating_sub(MAX_MESSAGES);

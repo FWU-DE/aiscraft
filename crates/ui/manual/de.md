@@ -157,7 +157,7 @@ Projekte bündeln Chats mit gemeinsamen Anweisungen, etwa „Antworte für Siebt
 
 Ein Bot übernimmt eine Aufgabe, die immer wiederkommt, etwa Elternbriefe. Er hat einen eigenen Chat, ein eigenes Modell und eigene Anweisungen. Mit „+“ neben **Bots** in der Seitenleiste legst du ihn an.
 
-**Aus jedem Chat beauftragen:** Schreib „@“ und den Namen, zum Beispiel „@Elternbriefe schreib die Einladung zum Sommerfest“. Über dem Textfeld steht, an welchen Bot und welchen Dienst die Nachricht geht. Der Bot bekommt deine Nachricht und als Zusammenhang die letzten Nachrichten dieses Chats, ohne Ergebnisse von Werkzeugen. Er arbeitet in seinem eigenen Chat; sein Ergebnis oder seine Rückfrage erscheint hier unter seinem Namen. Du kannst inzwischen weiterschreiben.
+**Aus jedem Chat beauftragen:** Schreib „@“ und den Namen, zum Beispiel „@Elternbriefe schreib die Einladung zum Sommerfest“. Über dem Textfeld steht, an welchen Bot und welchen Dienst die Nachricht geht. Der Bot bekommt deine Nachricht und als Zusammenhang die letzten Nachrichten dieses Chats, ohne Ergebnisse von Werkzeugen. Er arbeitet in seinem eigenen Chat; sein Ergebnis oder seine Rückfrage erscheint hier unter seinem Namen. Du kannst inzwischen weiterschreiben. Der Auftrag gilt nur für den Bot, nicht für das Modell dieses Chats. Ein kurzes „@Elternbriefe ja, mach das“ meint die Antwort, die hier steht; hat der Bot in seinem Chat inzwischen etwas anderes vorgeschlagen, fragt AIS.ChatCraft vor der Aktion nach.
 
 - **Antworten** unter dem Ergebnis schreibt dem Bot noch einmal, **Chat öffnen** zeigt, was er getan hat.
 - Will der Bot etwas ausführen, das eine Freigabe braucht, fragt er auch in diesem Chat. Ein „ja“ auf seine Rückfrage zählt nur, wenn du es an ihn schreibst.
