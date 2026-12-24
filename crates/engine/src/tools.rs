@@ -450,12 +450,15 @@ struct Ready {
     secrets: Vec<String>,
     /// Why it may run, for the action log (#23).
     why: crate::action_log::Why,
-    /// Computer use (#97): the window content the check saw (card and check).
+    /// Computer use (#97): the window content the check saw (card and check); in the browser what
+    /// the element is called (#292).
     window: Option<String>,
     /// Computer use: the fingerprint (content and element) that must be unchanged when it runs.
     guard: Option<String>,
     /// The request being answered (computer use opens a program for it only).
     turn: String,
+    /// Why the person is asked, for the card (#292), where the verdict does not say it.
+    asked: Option<String>,
 }
 
 /// A call of the step that waits for the owner: index, the call, the verdict, a card warning.
@@ -529,7 +532,9 @@ pub(crate) async fn run_step(c: &Ctx, conv: &str, calls: &[ToolCall], ev: &crate
         let asked = async {
             // One approval, one result: the yes is claimed before the call runs.
             let call = ready.call.clone();
-            if let Some((id, edited)) = ask(c, conv, &ready.conn, &ready.tool, &ready.call.arguments, trust, note, ready.window.clone()).await {
+            if let Some((id, edited)) =
+                ask(c, conv, &ready.conn, &ready.tool, &ready.call.arguments, trust, note, ready.window.clone(), ready.asked.clone()).await
+            {
                 let claim = Some(format!("approval:{id}"));
                 match edited {
                     None => execute(c, conv, Ready { why: crate::action_log::Why::Approved, ..*ready }, claim).await,
@@ -577,11 +582,12 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     // The own computer (#94): folder and time limit filled in first, so the trust check, the
     // question and the action log name exactly what will run.
     let normalized;
+    let mut element = None;
     let call = if crate::sandbox::is_tool(&call.name) {
         let mut args = crate::sandbox::normalize(&call.name, &call.arguments, c.state().sandbox.network);
         // A browser step that may change something names its page and the form's target (#107).
         if interactive {
-            args = crate::sandbox::browser::enrich(c, conv, &call.name, args).await;
+            (args, element) = crate::sandbox::browser::enrich(c, conv, &call.name, args).await;
         }
         normalized = ToolCall { arguments: args, ..call.clone() };
         &normalized
@@ -616,7 +622,7 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     let is_local = crate::local_files::is_tool(&call.name);
     // The own computer (#94) is local too: its files are the person's work, with the names.
     let is_sandbox = crate::sandbox::is_tool(&call.name);
-    let (mut window, mut guard) = (None, None);
+    let (mut window, mut guard) = (element, None);
     let found = if crate::computer::is_tool(&call.name) {
         // Computer use (#97): off, background work, blocked programs and programs not opened
         // for this request end here, without a question.
@@ -680,8 +686,18 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
             Err(e) => return Prep::Done((e.message, true, "error")),
         }
     };
-    let ready =
-        Box::new(Ready { conn, tool, call: call.clone(), arguments, secrets, why: crate::action_log::Why::ReadOnly, window, guard, turn: ev.turn.clone() });
+    let mut ready = Box::new(Ready {
+        conn,
+        tool,
+        call: call.clone(),
+        arguments,
+        secrets,
+        why: crate::action_log::Why::ReadOnly,
+        window,
+        guard,
+        turn: ev.turn.clone(),
+        asked: None,
+    });
     // While local files are off, the first call asks once: the yes switches them on and runs it.
     let switch_on = if is_local { crate::local_files::enable_note(c) } else { None };
     if ready.tool.read_only && ready.secrets.is_empty() && switch_on.is_none() {
@@ -701,8 +717,15 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     // fall silent.
     let trust = if settings.trust_check || !rules.is_empty() {
         let shown = crate::privacy::reveal_value(c, conv, &call.arguments);
-        crate::trust::check(c, &ready.conn.name, &ready.tool, &shown, ev, &rules, ready.window.as_deref()).await
+        match crate::trust::check(c, &ready.conn.name, &ready.tool, &shown, ev, &rules, ready.window.as_deref()).await {
+            Ok(t) => Some(t),
+            Err(why) => {
+                ready.asked = Some(why.text());
+                None
+            }
+        }
     } else {
+        ready.asked = Some("Die Vertrauensprüfung ist ausgeschaltet. Deshalb entscheidest du.".into());
         None
     };
     // Prohibitions win: the action does not run and nobody is asked.
@@ -725,6 +748,21 @@ async fn prepare(c: &Ctx, conv: &str, call: &ToolCall, ev: &crate::trust::Eviden
     // model's calls, never those of a view (its page could loop calls nobody asked for).
     let trusted = !is_app && !ev.from_view && settings.trusted_connectors.contains(&ready.conn.id);
     let auto = (covered || trusted) && !ready.tool.destructive && ready.secrets.is_empty();
+    // Covered, and still a question: say what makes it one (#292).
+    if !auto && trust.as_ref().is_some_and(|t| t.covered) {
+        ready.asked = Some(
+            if ready.tool.destructive {
+                "Löschendes und Endgültiges fragt immer nach."
+            } else if !ready.secrets.is_empty() {
+                "Zugangsdaten aus dem Tresor fragen immer nach."
+            } else if !settings.auto_allow_covered {
+                "Du hast eingestellt, dass AIS.ChatCraft auch dann nachfragt."
+            } else {
+                "Zeitpläne und Aufgaben deckt nur deine aktuelle Bitte, keine ältere."
+            }
+            .into(),
+        );
+    }
     // The same action ended uncertain before: the person checks first, nothing reruns on its own.
     let hash = args_hash(&call.arguments);
     if c.store(|st| st.uncertain_claim(conv, &call.name, &hash)).unwrap_or(true) {
@@ -989,13 +1027,13 @@ async fn forbidden_after_edit(c: &Ctx, conv: &str, r: &Ready, arguments: &Value,
     }
     let shown = crate::privacy::reveal_value(c, conv, arguments);
     match crate::trust::check(c, &r.conn.name, &r.tool, &shown, ev, &rules, r.window.as_deref()).await {
-        Some(t) => t.forbidden.map(|rule| {
+        Ok(t) => t.forbidden.map(|rule| {
             c.notice(NoticeLevel::Warning, format!("Nicht ausgeführt: Deine Regel „{rule}“ verbietet die geänderte Aktion."));
             format!(
                 "Abgelehnt: Die Regel der Person „{rule}“ verbietet diese Aktion in der geänderten Fassung. Nicht erneut versuchen; sag der Person, dass ihre Regel das verbietet."
             )
         }),
-        None => Some("Die geänderte Fassung ließ sich nicht gegen die Verbote der Person prüfen. Sag der Person, dass sie es noch einmal versuchen soll.".into()),
+        Err(_) => Some("Die geänderte Fassung ließ sich nicht gegen die Verbote der Person prüfen. Sag der Person, dass sie es noch einmal versuchen soll.".into()),
     }
 }
 
@@ -1012,6 +1050,7 @@ async fn ask(
     trust: Option<TrustVerdict>,
     note: Option<String>,
     window: Option<String>,
+    reason: Option<String>,
 ) -> Option<(String, Option<crate::approval_edit::Edited>)> {
     let id = new_id();
     // A schedule the model plans reads in plain words (#197): when, what it costs, what it may do.
@@ -1027,6 +1066,7 @@ async fn ask(
         arguments: args.clone(),
         destructive: tool.destructive,
         trust,
+        reason,
         highlights: if is_schedule {
             crate::schedule_text::approval_highlights(c, &crate::privacy::reveal_value(c, conv, args))
         } else {

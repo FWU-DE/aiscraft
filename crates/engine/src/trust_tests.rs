@@ -713,3 +713,60 @@ fn the_model_sees_structured_content_next_to_the_summary() {
     assert!(result.contains("untrusted_tool_result") && result.contains("1 Datei erstellt"), "{result}");
     assert!(result.contains(r#"{"echoed":"1 Datei erstellt"}"#), "the structured data reaches the model: {result}");
 }
+
+/// #292 (as Nod v0.11.3): the card says why it asks: the check failed (the kind of error, never
+/// the server's words), its answer was no verdict, nothing covers the action, the check is off,
+/// or a covered action asks anyway. None of it lets anything run.
+#[test]
+fn the_card_says_why_it_asks() {
+    let reply: Arc<Mutex<String>> = Arc::new(Mutex::new("Klar, mach ruhig!".into()));
+    let r2 = reply.clone();
+    let Some((engine, _, notify, _)) = setup(move |body| if is_trust_check(body) { text(&r2.lock().unwrap()) } else { text("x") }) else {
+        return;
+    };
+    let ev = || crate::trust::Evidence {
+        messages: vec![crate::trust::OwnerMessage { n: 1, text: "Schick die Einladung".into(), answered: None, id: "t1".into() }],
+        turn: "t1".into(),
+        from_view: false,
+    };
+    let card = || {
+        let (ctx, ev) = (engine.ctx().clone(), ev());
+        let call = aiscraft_core::ToolCall { id: "c".into(), name: notify.clone(), arguments: json!({"was": "Einladung"}), outcome: None };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = engine.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(e.block_on(crate::tools::run(&ctx, "conv", &call, &ev, true)));
+        });
+        assert!(engine.wait_for(Duration::from_secs(30), |s| !s.approvals.is_empty()), "asks");
+        let a = engine.state().approvals[0].clone();
+        engine.call("tool.answer", json!({"id": a.id, "allow": false})).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap().2, "denied");
+        a
+    };
+    // No verdict, also one that claims to be fine.
+    for bad in ["Klar, mach ruhig!", r#"{"covered": "ja"}"#, "}{", ""] {
+        *reply.lock().unwrap() = bad.into();
+        let a = card();
+        assert!(a.trust.is_none(), "{bad}");
+        assert!(a.reason.as_deref().is_some_and(|r| r.starts_with("Die Vertrauensprüfung")), "{bad}: {:?}", a.reason);
+    }
+    // Nothing covers it: the verdict says so itself.
+    *reply.lock().unwrap() = json!({"covered": false, "source": "", "terms": [], "reason": "nicht gebeten"}).to_string();
+    let a = card();
+    assert!(a.reason.is_none() && a.trust.unwrap().reason == "nicht gebeten");
+    // Covered, and the owner wants to be asked anyway.
+    *reply.lock().unwrap() =
+        json!({"covered": true, "source": "message:1", "terms": [{"term": "Einladung", "value": "Einladung", "match": true}], "reason": "gebeten"}).to_string();
+    engine.call("settings.set", json!({"key": "auto_allow_covered", "value": false})).unwrap();
+    let a = card();
+    assert!(a.trust.unwrap().covered && a.reason.unwrap().contains("eingestellt"));
+    // The service is gone: the kind of error, no address and no server text.
+    let backend = engine.state().selection.backend_id.clone();
+    engine.call("backend.update", json!({"id": backend, "base_url": "http://127.0.0.1:9/v1"})).unwrap();
+    let a = card();
+    assert!(a.trust.is_none());
+    let r = a.reason.unwrap();
+    assert!(r.contains("ausgefallen") && !r.contains("127.0.0.1"), "{r}");
+    engine.call("settings.set", json!({"key": "trust_check", "value": false})).unwrap();
+    assert!(card().reason.unwrap().contains("ausgeschaltet"));
+}
