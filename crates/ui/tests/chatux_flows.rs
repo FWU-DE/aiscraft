@@ -334,3 +334,59 @@ fn shows(h: &egui_kittest::Harness<'static, AisCraftApp>, text: &str) -> bool {
         a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
     })
 }
+
+/// #289 (as Nod): each chat keeps what is typed in it, the start page too; a message sent from
+/// the start page takes what is typed meanwhile into its new chat.
+#[test]
+fn each_chat_keeps_its_own_draft() {
+    use egui_kittest::kittest::By;
+    let field = || By::new().role(egui::accesskit::Role::MultilineTextInput);
+    let typed = |h: &egui_kittest::Harness<'static, AisCraftApp>| h.get(field()).accesskit_node().value().map(|v| v.to_string()).unwrap_or_default();
+    let write = |h: &mut egui_kittest::Harness<'static, AisCraftApp>, text: &str| {
+        h.get(field()).focus();
+        h.run_steps(2);
+        h.get(field()).type_text(text);
+        let want = text.to_string();
+        step_until(h, "the text is typed", move |h| typed(h).contains(&want));
+    };
+    let engine = engine_with(|_| vec![json!({"choices":[{"delta":{"content":"Ok."}}]})]);
+    let chat = |text: &str| {
+        engine.call("chat.new", json!({})).unwrap();
+        engine.call("chat.send", json!({"text": text})).unwrap();
+        engine.state().current.clone().unwrap()
+    };
+    let (a, b) = (chat("Elternabend"), chat("Wandertag"));
+    let mut h = harness(&engine);
+    let open = |h: &mut egui_kittest::Harness<'static, AisCraftApp>, id: &str| {
+        engine.call("chat.open", json!({"id": id})).unwrap();
+        h.run_steps(4);
+    };
+    write(&mut h, "Bus für den Wandertag");
+    open(&mut h, &a);
+    assert_eq!(typed(&h), "", "nothing of the other chat");
+    write(&mut h, "Einladung zum Elternabend");
+    open(&mut h, &b);
+    assert_eq!(typed(&h), "Bus für den Wandertag");
+    // The start page has a draft of its own; it is still there after a look into a chat.
+    engine.call("chat.new", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(typed(&h), "");
+    write(&mut h, "Neue Idee");
+    open(&mut h, &a);
+    assert_eq!(typed(&h), "Einladung zum Elternabend");
+    engine.call("chat.new", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(typed(&h), "Neue Idee");
+
+    // Sent from the start page: the composer is empty and goes along into the new chat.
+    h.key_press(egui::Key::Enter);
+    let e = engine.clone();
+    step_until(&mut h, "the message made a chat", move |_| e.state().current.is_some());
+    h.run_steps(4);
+    assert_eq!(typed(&h), "");
+    // A chat deleted for good takes its draft along, the others keep theirs.
+    engine.call("chat.delete", json!({"id": b})).unwrap();
+    engine.call("chat.purge", json!({"id": b})).unwrap();
+    open(&mut h, &a);
+    assert_eq!(typed(&h), "Einladung zum Elternabend");
+}

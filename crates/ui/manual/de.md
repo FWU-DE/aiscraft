@@ -52,6 +52,7 @@ Zugangsdaten liegen im Schlüsselbund des Systems, nie in der Datenbank.
 ## Chatten
 
 - **Modell wechseln:** jederzeit über „Dienst · Modell“; die nächste Antwort kommt vom neuen Modell.
+- **Entwürfe:** Was du schreibst und nicht abschickst, bleibt bei seinem Chat. Wechselst du den Chat, wartet der Text dort, bis du zurückkommst oder AIS.ChatCraft schließt.
 - **Antwort anhalten:** Esc oder das Quadrat im Eingabefeld.
 - **Neu erzeugen:** „Neu erzeugen“ unter der letzten Antwort oder Strg+R.
 - **Bearbeiten:** über einer eigenen Nachricht auf das Stift-Symbol; alles danach wird neu erzeugt.
