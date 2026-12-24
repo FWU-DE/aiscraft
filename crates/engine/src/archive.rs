@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aiscraft_core::{BackendKind, Conversation, Error, Result, TRASH_DAYS};
+use aiscraft_core::{BackendKind, Conversation, Error, Result, TOOL_RESULT_DAYS, TRASH_DAYS};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, opt_str};
@@ -303,6 +303,40 @@ pub(crate) fn purge_expired(c: &Ctx) {
         if let Err(e) = purge(c, &id, false) {
             log::warn!("Papierkorb leeren: {e}");
         }
+    }
+}
+
+/// What tools returned more than [`TOOL_RESULT_DAYS`] days ago goes for good (#287, at start and
+/// hourly), in every chat, also in the archive and the trash: the text, the connector's pictures
+/// and what a view showed. Messages, answers, documents and notes stay.
+pub(crate) fn expire_tool_results(c: &Ctx) {
+    let before = now_ms() - TOOL_RESULT_DAYS * 24 * 3_600_000;
+    let expired = match c.store(|st| st.expire_tool_results(before)) {
+        Ok(e) => e,
+        Err(e) => {
+            log::warn!("Alte Werkzeugergebnisse löschen: {e}");
+            return;
+        }
+    };
+    if expired.is_empty() {
+        return;
+    }
+    let dirs = [c.0.attachments_dir.clone(), crate::temporary::attachments_dir(c)];
+    for path in expired.iter().flat_map(|(_, lost)| lost).filter_map(|a| a.local_path.as_deref()).map(PathBuf::from) {
+        if in_one_of(&path, &dirs) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    // The open chat shows it at once.
+    let now: std::collections::HashMap<String, aiscraft_core::Message> = expired.into_iter().map(|(m, _)| (m.id.clone(), m)).collect();
+    if c.state().messages.iter().any(|m| now.contains_key(&m.id)) {
+        c.update(|s| {
+            for m in s.messages.iter_mut() {
+                if let Some(n) = now.get(&m.id) {
+                    *m = n.clone();
+                }
+            }
+        });
     }
 }
 

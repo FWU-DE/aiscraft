@@ -1390,7 +1390,7 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                     let view = crate::tools::take_view(&c, &call.id);
                     let view = view.or_else(|| crate::apps::cancelled_view(&c, &call.name, outcome));
                     tool_msg.tool_result =
-                        Some(aiscraft_core::ToolResultInfo { call_id: call.id.clone(), name: call.name.clone(), is_error, view, from_view: None });
+                        Some(aiscraft_core::ToolResultInfo { call_id: call.id.clone(), name: call.name.clone(), is_error, view, ..Default::default() });
                     put_message(&c, &conv_id, &tool_msg);
                 }
                 if *cancel_rx.borrow() {

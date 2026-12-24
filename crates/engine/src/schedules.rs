@@ -296,6 +296,7 @@ pub(crate) fn start(c: &Ctx) {
                 let _ = crate::skills::lint_memory(&ctx);
                 // And empty the trash of chats deleted more than 30 days ago (#77).
                 crate::archive::purge_expired(&ctx);
+                crate::archive::expire_tool_results(&ctx);
             }
             // A minute after the start and hourly: schedule ideas from recurring requests (#68),
             // found on the device; announced only with the hints below.

@@ -74,6 +74,15 @@ fn a_tool_with_a_view_gets_a_card_and_the_view_is_checked_before_it_opens() {
     let user = s.messages.iter().find(|m| m.role == aiscraft_core::Role::User).unwrap();
     assert!(engine.call("view.check", json!({"message": user.id})).is_err());
     assert!(engine.call("view.open", json!({"message": "gibt-es-nicht"})).is_err());
+
+    // After 14 days the result is gone (#287), also what the view showed: it says so.
+    engine.backdate_message(&msg.id, 1).unwrap();
+    crate::archive::expire_tool_results(engine.ctx());
+    let gone = engine.state().messages.iter().find(|m| m.id == msg.id).cloned().unwrap();
+    assert!(gone.tool_result.as_ref().unwrap().view.as_ref().unwrap().structured.is_none());
+    assert!(!serde_json::to_string(&gone).unwrap().contains("termine"));
+    let err = engine.call("view.open", json!({"message": msg.id})).unwrap_err();
+    assert!(err.message.contains("nach 14 Tagen gelöscht"), "{}", err.message);
 }
 
 #[test]
