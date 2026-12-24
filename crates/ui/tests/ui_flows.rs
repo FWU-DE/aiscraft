@@ -566,8 +566,9 @@ fn welcome_asks_for_the_look_once() {
     assert!(h.query_by_label("Weiter").is_some(), "the onboarding assistant follows");
     let e2 = engine.clone();
     click_until(&mut h, "Glas", "the choice applies at once", move |_| e2.state().settings.theme == "glas");
-    click_until(&mut h, "Weiter", "onboarding assistant", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
-    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.settings.look_chosen), "asked once");
+    click_until(&mut h, "Weiter", "the question for the view", |h| h.query_by_label("Wofür nutzt du AIS.ChatCraft vor allem?").is_some());
+    click_until(&mut h, "Später entscheiden", "onboarding assistant", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.settings.look_chosen && s.settings.view_chosen), "asked once");
 
     // Set up already (two services, one signed in counts as set up), no flag: only the look.
     let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
@@ -619,7 +620,8 @@ fn onboarding_assistant_sets_up_the_chosen_services() {
         .allow_missing_glyphs()
         .build_eframe(move |cc| common::app(cc, &e, None, OmarchyTheme::none()));
     h.run_steps(4);
-    click_until(&mut h, "Weiter", "onboarding assistant", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
+    click_until(&mut h, "Weiter", "the question for the view", |h| h.query_by_label("Später entscheiden").is_some());
+    click_until(&mut h, "Später entscheiden", "onboarding assistant", |h| h.query_by_label("Welche Dienste möchtest du nutzen?").is_some());
     assert!(
         h.query(By::new().label("AIS.chat").role(Role::CheckBox)).is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)),
         "AIS.chat is ticked from the start"

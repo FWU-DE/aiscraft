@@ -273,30 +273,6 @@ impl AisCraftApp {
 
     pub(crate) fn create_menu(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
-        let body = |app: &mut Self, ui: &mut Ui| {
-            ui.set_min_width(260.0);
-            // Text already in the composer is the topic; with an empty composer the choice waits
-            // there for the topic („Arbeitsblatt: Thema eingeben“), and Enter creates it.
-            let topic = app.composer.trim().to_string();
-            let usable = topic_usable(&topic);
-            for (label, cmd, what, tip) in CREATE_KINDS {
-                let tip = if usable {
-                    format!("{tip} zum Thema „{}“", topic.chars().take(60).collect::<String>())
-                } else {
-                    format!("{tip}; das Thema schreibst du danach ins Eingabefeld")
-                };
-                if ui.button(label).on_hover_text(tip).clicked() {
-                    if usable {
-                        app.composer.clear();
-                        app.run(cmd, json!({"topic": topic}));
-                    } else {
-                        app.create_pending = Some((cmd, what));
-                    }
-                    app.focus_composer = true;
-                    ui.close();
-                }
-            }
-        };
         let tip = "Lern-App, Arbeitsblatt, H5P-Quiz, Whiteboard oder Termine erstellen lassen";
         let r = if self.create_as_icon {
             crate::kit::icon_button(
@@ -311,12 +287,47 @@ impl AisCraftApp {
         } else {
             crate::kit::pill(ui, &t, crate::kit::Pill::Chip, None, "Erstellen", 13.5, Some(crate::icons::Icon::ChevronDown)).on_hover_text(tip)
         };
-        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| body(self, ui));
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.create_items(ui));
+    }
+
+    /// What „Erstellen“ offers, as entries of a menu; a choice closes it.
+    pub(crate) fn create_items(&mut self, ui: &mut Ui) {
+        let app = self;
+        {
+            ui.set_min_width(260.0);
+            // Text already in the composer is the topic; with an empty composer the choice waits
+            // there for the topic („Arbeitsblatt: Thema eingeben“), and Enter creates it.
+            let topic = app.composer.trim().to_string();
+            let usable = topic_usable(&topic);
+            for (label, cmd, what, tip) in CREATE_KINDS {
+                let tip = if usable {
+                    format!("{tip} zum Thema „{}“", topic.chars().take(60).collect::<String>())
+                } else {
+                    format!("{tip}; das Thema schreibst du danach ins Eingabefeld")
+                };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    app.create_kind(cmd, what);
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    /// Create `what` from the composer's text; with none, the next text is the topic.
+    pub(crate) fn create_kind(&mut self, cmd: &'static str, what: &'static str) {
+        let topic = self.composer.trim().to_string();
+        if topic_usable(&topic) {
+            self.composer.clear();
+            self.run(cmd, json!({"topic": topic}));
+        } else {
+            self.create_pending = Some((cmd, what));
+        }
+        self.focus_composer = true;
     }
 }
 
 /// What „Erstellen“ offers: (label, command, what it is, tooltip).
-const CREATE_KINDS: [(&str, &str, &str, &str); 5] = [
+pub(crate) const CREATE_KINDS: [(&str, &str, &str, &str); 5] = [
     ("🎮 Lern-App", "learning_app.request", "Lern-App", "Eine interaktive Lern-App (eine HTML-Datei)"),
     ("📝 Arbeitsblatt", "worksheet.request", "Arbeitsblatt", "Ein interaktives Arbeitsblatt, zum Lösen am Rechner und zum Drucken"),
     ("📦 H5P-Quiz", "h5p.request", "H5P-Quiz", "Ein H5P-Quiz als .h5p-Datei für Moodle, Mebis, ByCS und andere Lernplattformen"),

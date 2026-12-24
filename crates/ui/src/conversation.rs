@@ -94,6 +94,7 @@ impl AisCraftApp {
                     // Room between messages (#230): each reads as its own block.
                     ui.add_space(MESSAGE_GAP);
                 }
+                self.create_offer(ui);
                 self.approval_cards(ui);
                 self.browser_takeover_panel(ui);
                 self.queued_messages(ui);
@@ -184,6 +185,13 @@ impl AisCraftApp {
                     // The same menu as the chat's row in the sidebar (#123).
                     egui::Popup::menu(&more).show(|ui| self.chat_menu(ui, c, crate::chat_menu::Place::Header));
                 }
+                // A slim view (#303) with the sidebar folded: a new chat stays one click away.
+                if self.slim_view()
+                    && !self.sidebar_open
+                    && crate::kit::icon_button(ui, &t, crate::icons::Icon::Plus, "Neuer Chat (Strg+N)", t.text2, 19.0, 36.0).clicked()
+                {
+                    self.new_chat();
+                }
                 self.inbox_button(ui);
                 // The side panel on the right, also with nothing in it (it shows what goes there).
                 if self.state.panel.tabs.is_empty() {
@@ -271,6 +279,11 @@ impl AisCraftApp {
 
     /// Backend and model picker: one menu, grouped by backend.
     pub(crate) fn model_picker(&mut self, ui: &mut Ui) {
+        self.model_menu(ui, None);
+    }
+
+    /// The same as plain text, at most `max_w` wide (#303): „AIS.chat, GPT-5“.
+    pub(crate) fn model_menu(&mut self, ui: &mut Ui, plain: Option<f32>) {
         let t = self.tokens.clone();
         let sel = self.state.selection.clone();
         let label = match self.state.backend(&sel.backend_id) {
@@ -333,7 +346,11 @@ impl AisCraftApp {
             }
         };
         let model = if sel.model_id.is_empty() { label.clone() } else { self.state.model_name(&sel.backend_id, &sel.model_id) };
-        let r = model_chip(ui, &t, &model).on_hover_text(label);
+        let r = match plain {
+            Some(max_w) => crate::slim::plain_model(ui, &t, &self.service_and_model(), max_w),
+            None => model_chip(ui, &t, &model),
+        }
+        .on_hover_text(label);
         egui::Popup::menu(&r).show(|ui| body(self, ui));
     }
 
@@ -1085,8 +1102,27 @@ fn context_ring(p: &egui::Painter, center: egui::Pos2, radius: f32, frac: f32, t
 }
 
 impl AisCraftApp {
+    /// How many of the four sources (tools, notes, project instructions, other chats) go along.
+    pub(crate) fn sources_on(&self) -> usize {
+        let src = &self.state.selection.sources;
+        let takes_label = self.state.backend(&self.state.selection.backend_id).is_none_or(|b| b.capabilities.system_prompt);
+        [src.tools, src.memory_for(takes_label), src.project_for(takes_label), src.history].iter().filter(|x| **x).count()
+    }
+
     /// What this chat may draw on: tools, memory, project instructions, history, each connector.
     fn sources_menu(&mut self, ui: &mut Ui) {
+        let t = self.tokens.clone();
+        let src = self.state.selection.sources.clone();
+        let on = self.sources_on();
+        let label = if on == 4 && src.connectors.is_none() { "Quellen".to_string() } else { format!("Quellen ({on}/4)") };
+        // Stays open while switching; closes with its button, the toggle button or Esc.
+        let toggle = crate::kit::pill(ui, &t, crate::kit::Pill::Chip, None, &label, 13.5, Some(crate::icons::Icon::ChevronDown));
+        let popup_id = egui::Popup::default_response_id(&toggle);
+        egui::Popup::from_toggle_button_response(&toggle).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| self.sources_body(ui, popup_id));
+    }
+
+    /// The switches of the sources, in the popup `popup_id`.
+    pub(crate) fn sources_body(&mut self, ui: &mut Ui, popup_id: egui::Id) {
         let t = self.tokens.clone();
         let src = self.state.selection.sources.clone();
         let caps = self
@@ -1094,13 +1130,7 @@ impl AisCraftApp {
             .backend(&self.state.selection.backend_id)
             .map(|b| b.capabilities.for_model(b.config.kind, &self.state.selection.model_id))
             .unwrap_or_default();
-        let takes_label = self.state.backend(&self.state.selection.backend_id).is_none_or(|b| b.capabilities.system_prompt);
-        let on = [src.tools, src.memory_for(takes_label), src.project_for(takes_label), src.history].iter().filter(|x| **x).count();
-        let label = if on == 4 && src.connectors.is_none() { "Quellen".to_string() } else { format!("Quellen ({on}/4)") };
-        // Stays open while switching; closes with its button, the toggle button or Esc.
-        let toggle = crate::kit::pill(ui, &t, crate::kit::Pill::Chip, None, &label, 13.5, Some(crate::icons::Icon::ChevronDown));
-        let popup_id = egui::Popup::default_response_id(&toggle);
-        egui::Popup::from_toggle_button_response(&toggle).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
+        {
             ui.set_min_width(280.0);
             ui.horizontal(|ui| {
                 ui.label(small_muted(&t, "Was dieser Chat nutzen darf"));
@@ -1279,7 +1309,7 @@ impl AisCraftApp {
                 }
                 ui.label(small_muted(&t, format!("{name} nimmt {} nicht an.", missing.join(" und "))));
             }
-        });
+        }
     }
 
     /// How answers are written (#31): normal, concise, explanatory, formal, or after an example.
@@ -1294,7 +1324,14 @@ impl AisCraftApp {
         let toggle = crate::kit::pill(ui, &t, crate::kit::Pill::Chip, None, &label, 13.5, Some(crate::icons::Icon::ChevronDown))
             .on_hover_text("Wie die Antworten geschrieben sind");
         let popup_id = egui::Popup::default_response_id(&toggle);
-        egui::Popup::from_toggle_button_response(&toggle).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
+        egui::Popup::from_toggle_button_response(&toggle).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| self.style_body(ui, popup_id));
+    }
+
+    /// The answer styles, in the popup `popup_id`.
+    pub(crate) fn style_body(&mut self, ui: &mut Ui, popup_id: egui::Id) {
+        let t = self.tokens.clone();
+        let src = self.state.selection.sources.clone();
+        {
             ui.set_min_width(260.0);
             ui.set_max_width(320.0);
             ui.horizontal(|ui| {
@@ -1341,7 +1378,7 @@ impl AisCraftApp {
                 let name = self.state.backend(&self.state.selection.backend_id).map(|b| b.config.name.clone()).unwrap_or_default();
                 ui.label(small_muted(&t, format!("Geht als Hinweis in deiner nächsten Nachricht an {name} mit.")));
             }
-        });
+        }
     }
 
     /// A readable name for a tool the model called.
@@ -1468,6 +1505,8 @@ impl AisCraftApp {
         let enter_sends = self.state.settings.enter_sends;
         let image_mode = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.kind).unwrap_or(self.state.selection.kind)
             == aiscraft_core::ConversationKind::Image;
+        // A slim view (#303): plus, model, microphone and send; image chats keep their switches.
+        let slim = !image_mode && !self.state.settings.all_controls;
         let mut send = false;
         let mut deliverable = true;
         let big = std::mem::take(&mut self.composer_big);
@@ -1563,8 +1602,12 @@ impl AisCraftApp {
             }
             let newline = if enter_sends { KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter) } else { KeyboardShortcut::new(Modifiers::NONE, Key::Enter) };
             // „Erstellen“ chosen with nothing typed: the next text is its topic.
-            let create_hint = self.create_pending.map(|(_, what)| format!("Thema für {what}, z. B. Brüche vergleichen, Klasse 6"));
-            if let Some((_, what)) = self.create_pending {
+            let create_hint = self
+                .create_pending
+                .map(|(_, what)| if slim { "Zu welchem Thema?".to_string() } else { format!("Thema für {what}, z. B. Brüche vergleichen, Klasse 6") });
+            if let Some((_, what)) = self.create_pending
+                && !slim
+            {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{what} erstellen: Thema eingeben, dann Enter")).color(t.accent).strong());
                     if ui.small_button("Abbrechen").on_hover_text("Wieder eine normale Nachricht schreiben").clicked() {
@@ -1576,6 +1619,10 @@ impl AisCraftApp {
                 h
             } else if image_mode {
                 "Beschreibe das Bild, das entstehen soll …"
+            } else if slim && let Some(v) = &self.state.voice_mode {
+                v.label()
+            } else if slim && big {
+                "Schreib, was du brauchst …"
             } else if big {
                 "Frag etwas oder beschreib, was du brauchst …"
             } else {
@@ -1603,7 +1650,11 @@ impl AisCraftApp {
                 self.focus_composer = true;
             }
             ui.add_space(if big { 10.0 } else { 4.0 });
-            self.composer_tools(ui, generating, image_mode, &mut send);
+            if slim {
+                self.slim_tools(ui, generating, &mut send);
+            } else {
+                self.composer_tools(ui, generating, image_mode, &mut send);
+            }
         });
         if !big {
             self.context_hint(ui);
@@ -1642,6 +1693,71 @@ impl AisCraftApp {
         }
     }
 
+    /// The round send button; „Anhalten“ while an answer runs and nothing is typed.
+    pub(crate) fn send_button(&mut self, ui: &mut Ui, generating: bool, image_mode: bool, send: &mut bool) {
+        let t = self.tokens.clone();
+        let ok = !self.composer.trim().is_empty() || !self.pending_files.is_empty() || !self.pending_links.is_empty();
+        // While an answer runs, typed text can still be sent: it waits and is answered in
+        // the same turn (#142); Esc stops.
+        let generating = generating && !(ok && !image_mode);
+        let (rect, b) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+        let name = if generating { "Anhalten (Esc)" } else { "Senden" };
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, generating || ok, name));
+        {
+            let p = ui.painter();
+            let round = CornerRadius::same(20);
+            p.add(
+                egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: t.accent.gamma_multiply(if ok || generating { 0.35 } else { 0.0 }) }
+                    .as_shape(rect, round),
+            );
+            // Always the solid accent, as designed; with nothing to send the arrow is quieter.
+            crate::kit::accent_fill(p, rect, round, &t);
+            if (ok || generating) && b.hovered() {
+                p.rect_filled(rect, round, egui::Color32::from_white_alpha(28));
+            }
+            let icon = if generating { crate::icons::Icon::Stop } else { crate::icons::Icon::ArrowUp };
+            let fg = if ok || generating { t.on_accent } else { t.on_accent.gamma_multiply(0.7) };
+            icon.paint(p, rect.center(), if generating { 16.0 } else { 20.0 }, fg);
+        }
+        if b.on_hover_text(name).clicked() {
+            if generating {
+                self.run("chat.stop", json!({}));
+            } else if ok {
+                *send = true;
+            }
+        }
+    }
+
+    /// The microphone, or „Diktat beenden“ with the level while it records.
+    pub(crate) fn mic_button(&mut self, ui: &mut Ui) {
+        let t = self.tokens.clone();
+        if self.state.recording {
+            if crate::kit::pill(ui, &t, crate::kit::Pill::Accent2, Some(crate::icons::Icon::Stop), "Diktat beenden", 13.5, None).clicked() {
+                let engine = self.engine.clone();
+                let out = self.dictated.clone();
+                std::thread::spawn(move || match engine.call("voice.record_stop", json!({})) {
+                    Ok(v) => {
+                        if let (Some(t), Ok(mut slot)) = (v.get("text").and_then(|x| x.as_str()), out.lock()) {
+                            *slot = Some(t.to_string());
+                        }
+                    }
+                    Err(e) => {
+                        engine.ctx().notice(aiscraft_engine::NoticeLevel::Error, e.message);
+                    }
+                });
+            }
+            let level = self.engine.mic_level();
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(4), t.chip);
+            let mut fill = rect;
+            fill.set_width((rect.width() * (level * 3.0).clamp(0.05, 1.0)).max(2.0));
+            ui.painter().rect_filled(fill, CornerRadius::same(4), t.danger);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        } else if crate::kit::icon_button(ui, &t, crate::icons::Icon::Mic, "Diktieren", t.text2, 19.0, 36.0).clicked() {
+            self.run("voice.record_start", json!({}));
+        }
+    }
+
     /// Attach and link icons, the model, "Quellen" and "Erstellen" as filled
     /// chips, the microphone and the round send button.
     fn composer_tools(&mut self, ui: &mut Ui, generating: bool, image_mode: bool, send: &mut bool) {
@@ -1654,64 +1770,11 @@ impl AisCraftApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = !self.composer.trim().is_empty() || !self.pending_files.is_empty() || !self.pending_links.is_empty();
-                // While an answer runs, typed text can still be sent: it waits and is answered in
-                // the same turn (#142); Esc stops.
-                let generating = generating && !(ok && !image_mode);
-                let (rect, b) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
-                let name = if generating { "Anhalten (Esc)" } else { "Senden" };
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, generating || ok, name));
-                {
-                    let p = ui.painter();
-                    let round = CornerRadius::same(20);
-                    p.add(
-                        egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: t.accent.gamma_multiply(if ok || generating { 0.35 } else { 0.0 }) }
-                            .as_shape(rect, round),
-                    );
-                    // Always the solid accent, as designed; with nothing to send the arrow is quieter.
-                    crate::kit::accent_fill(p, rect, round, &t);
-                    if (ok || generating) && b.hovered() {
-                        p.rect_filled(rect, round, egui::Color32::from_white_alpha(28));
-                    }
-                    let icon = if generating { crate::icons::Icon::Stop } else { crate::icons::Icon::ArrowUp };
-                    let fg = if ok || generating { t.on_accent } else { t.on_accent.gamma_multiply(0.7) };
-                    icon.paint(p, rect.center(), if generating { 16.0 } else { 20.0 }, fg);
-                }
-                if b.on_hover_text(name).clicked() {
-                    if generating {
-                        self.run("chat.stop", json!({}));
-                    } else if ok {
-                        *send = true;
-                    }
-                }
+                self.send_button(ui, generating, image_mode, send);
                 if !image_mode && !self.state.recording {
                     self.voice_mode_button(ui);
                 }
-                if self.state.recording {
-                    if crate::kit::pill(ui, &t, crate::kit::Pill::Accent2, Some(crate::icons::Icon::Stop), "Diktat beenden", 13.5, None).clicked() {
-                        let engine = self.engine.clone();
-                        let out = self.dictated.clone();
-                        std::thread::spawn(move || match engine.call("voice.record_stop", json!({})) {
-                            Ok(v) => {
-                                if let (Some(t), Ok(mut slot)) = (v.get("text").and_then(|x| x.as_str()), out.lock()) {
-                                    *slot = Some(t.to_string());
-                                }
-                            }
-                            Err(e) => {
-                                engine.ctx().notice(aiscraft_engine::NoticeLevel::Error, e.message);
-                            }
-                        });
-                    }
-                    let level = self.engine.mic_level();
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 8.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(4), t.chip);
-                    let mut fill = rect;
-                    fill.set_width((rect.width() * (level * 3.0).clamp(0.05, 1.0)).max(2.0));
-                    ui.painter().rect_filled(fill, CornerRadius::same(4), t.danger);
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
-                } else if crate::kit::icon_button(ui, &t, crate::icons::Icon::Mic, "Diktieren", t.text2, 19.0, 36.0).clicked() {
-                    self.run("voice.record_start", json!({}));
-                }
+                self.mic_button(ui);
                 // Everything right of here (send, voice, microphone) is drawn already.
                 let right_used = ui.max_rect().width() - ui.available_width();
                 ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {

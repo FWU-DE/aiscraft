@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::app::AisCraftApp;
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
+use crate::slim::Area;
 use crate::widgets::{age_group, muted, small_muted};
 
 /// The space between two groups of the sidebar (#230): calmer, like Nod.
@@ -32,16 +33,28 @@ impl AisCraftApp {
             ui.set_max_width((ui.available_width() - 12.0).max(80.0));
             if self.state.search.is_some() && !self.search_text.trim().is_empty() {
                 self.search_results(ui);
+            } else if self.slim_view() {
+                self.slim_sidebar(ui);
             } else {
-                self.projects_section(ui);
-                ui.add_space(SECTION_GAP);
-                self.bots_section(ui);
-                ui.add_space(SECTION_GAP);
-                self.artifacts_section(ui);
-                ui.add_space(SECTION_GAP);
-                self.schedules_section(ui);
-                self.tasks_section(ui);
-                ui.add_space(SECTION_GAP);
+                if self.area_shown(Area::Projects) {
+                    self.projects_section(ui);
+                    ui.add_space(SECTION_GAP);
+                }
+                if self.area_shown(Area::Bots) {
+                    self.bots_section(ui);
+                    ui.add_space(SECTION_GAP);
+                }
+                if self.area_shown(Area::Create) {
+                    self.artifacts_section(ui);
+                    ui.add_space(SECTION_GAP);
+                }
+                if self.area_shown(Area::Schedules) {
+                    self.schedules_section(ui);
+                    self.tasks_section(ui);
+                    ui.add_space(SECTION_GAP);
+                } else {
+                    self.background_rows(ui);
+                }
                 self.personas_section(ui);
                 self.chat_list(ui);
                 self.archive_links(ui);
@@ -53,7 +66,11 @@ impl AisCraftApp {
 
     /// A section heading with an optional "+" (its tooltip); returns the plus button.
     fn heading(&self, ui: &mut Ui, label: &str, plus: Option<&str>) -> Option<egui::Response> {
-        crate::kit::section(ui, &self.tokens, label, plus)
+        // Under an area's own row (#303) the row is the heading: „+“ becomes the first entry.
+        match plus {
+            Some(tip) if self.side_nested => Some(self.entry(ui, Icon::Plus, tip, false)),
+            _ => crate::kit::section(ui, &self.tokens, label, plus),
+        }
     }
 
     /// One entry of a list: its icon and label.
@@ -78,6 +95,7 @@ impl AisCraftApp {
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 self.update_banner(ui);
+                self.more_functions(ui);
                 self.account_row(ui);
             });
         ui.horizontal(|ui| {
@@ -152,7 +170,7 @@ impl AisCraftApp {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
         let search = child.add(
             egui::TextEdit::singleline(&mut self.search_text)
-                .hint_text(RichText::new("Chats durchsuchen").color(t.side_search_text))
+                .hint_text(RichText::new(if self.state.settings.view == "all" { "Chats durchsuchen" } else { "Suchen" }).color(t.side_search_text))
                 .text_color(t.side_text)
                 .frame(egui::Frame::NONE)
                 .font(egui::FontId::proportional(14.5))
@@ -195,7 +213,7 @@ impl AisCraftApp {
         }
     }
 
-    fn projects_section(&mut self, ui: &mut Ui) {
+    pub(crate) fn projects_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         if self.heading(ui, "Projekte", Some("Neues Projekt")).is_some_and(|r| r.clicked()) {
             self.dialog = Some(Dialog::project(None));
@@ -284,7 +302,7 @@ impl AisCraftApp {
         }
     }
 
-    fn artifacts_section(&mut self, ui: &mut Ui) {
+    pub(crate) fn artifacts_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         if let Some(plus) = self.heading(ui, "Dokumente & Whiteboards", Some("Neues Dokument oder Whiteboard")) {
             egui::Popup::menu(&plus).show(|ui| {
@@ -352,31 +370,38 @@ impl AisCraftApp {
         self.documents_link(ui);
     }
 
-    fn chat_list(&mut self, ui: &mut Ui) {
+    pub(crate) fn chat_list(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         // A temporary chat (#34) is not listed: it is gone once closed; an archived one (#77)
         // lies in the archive. Chats of a project are in its group above (#146).
         let projects: std::collections::HashSet<&str> = self.state.projects.iter().map(|p| p.id.as_str()).collect();
         // A bot's chat is its row under „Bots“ (#199).
+        // Where projects or bots are out of sight (#303), their chats stay in the list.
+        let (with_projects, with_bots) = (!self.area_shown(Area::Projects), !self.area_shown(Area::Bots));
+        let slim = self.slim_view();
         let convs: Vec<_> = self
             .state
             .listed_conversations()
             .filter(|c| {
-                c.project_id.as_deref().is_none_or(|p| !projects.contains(p)) && aiscraft_engine::bot_for_conversation(&self.state.bots, &c.id).is_none()
+                (with_projects || c.project_id.as_deref().is_none_or(|p| !projects.contains(p)))
+                    && (with_bots || aiscraft_engine::bot_for_conversation(&self.state.bots, &c.id).is_none())
             })
             .cloned()
             .collect();
         if convs.is_empty() {
             ui.add_space(8.0);
-            empty_hint(ui, &t, if self.state.projects.is_empty() { "Noch keine Chats." } else { "Noch keine Chats außerhalb der Projekte." });
+            empty_hint(ui, &t, if self.state.projects.is_empty() || with_projects { "Noch keine Chats." } else { "Noch keine Chats außerhalb der Projekte." });
             return;
+        }
+        if slim {
+            self.plain_heading(ui, "Chats");
         }
         self.selection_bar(ui);
         let order: Vec<String> = convs.iter().map(|c| c.id.clone()).collect();
         let mut last_group = "";
         for c in convs {
             let group = if c.pinned { "Angeheftet" } else { age_group(c.updated_at) };
-            if group != last_group {
+            if !slim && group != last_group {
                 ui.add_space(SECTION_GAP);
                 self.heading(ui, group, None);
                 last_group = group;
@@ -394,7 +419,7 @@ impl AisCraftApp {
         let generating = self.state.is_generating(&c.id);
         // „Namen schützen“: the title keeps placeholders, shown with the names (#55).
         let shown = self.engine.reveal(&c.id, &c.title);
-        let (resp, more) = crate::kit::side_chat_item(ui, &t, Icon::Chat, &shown, selected, crate::chat_menu::ROW_BUTTON);
+        let (resp, more) = crate::kit::side_chat_item(ui, &t, (!self.slim_view()).then_some(Icon::Chat), &shown, selected, crate::chat_menu::ROW_BUTTON);
         let resp = resp.on_hover_text(&shown);
         if generating {
             let r = resp.rect;
@@ -471,7 +496,7 @@ impl AisCraftApp {
 
     /// Scheduled actions: always visible in the navigation, active ones by their next run.
     /// A click opens the schedule's chat (or the settings page before its first run).
-    fn schedules_section(&mut self, ui: &mut Ui) {
+    pub(crate) fn schedules_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         if self.heading(ui, "Zeitpläne", Some("Neuer Zeitplan")).is_some_and(|r| r.clicked()) {
             self.dialog = Some(Dialog::AddSchedule { title: String::new(), prompt: String::new(), when: "0 7 * * 1-5".into(), recurring: true, watch: false });
@@ -545,7 +570,7 @@ impl AisCraftApp {
     /// Tasks in the background (#196, Nod 0.10.8), below the schedules: those still working or
     /// waiting for the person first, the finished ones folded up. A click on a finished task
     /// jumps to its result in the chat it came from.
-    fn tasks_section(&mut self, ui: &mut Ui) {
+    pub(crate) fn tasks_section(&mut self, ui: &mut Ui) {
         use aiscraft_engine::TaskStatus;
         if self.state.tasks.is_empty() {
             return;
@@ -603,6 +628,13 @@ impl AisCraftApp {
         if ais.is_empty() {
             return;
         }
+        let areas = self.state.settings.view_areas;
+        if !areas.explore {
+            if areas.create {
+                self.image_entry(ui);
+            }
+            return;
+        }
         self.prefetch_personas(false);
         let count: usize = ais.iter().filter_map(|b| b.personas.as_ref()).map(Vec::len).sum();
         let loaded = ais.iter().any(|b| b.personas.is_some());
@@ -621,16 +653,8 @@ impl AisCraftApp {
                 self.open_explore();
             }
         }
-        // Image generation, where AIS.chat offers it (it hides it, too, when the state switched
-        // it off).
-        if let Some(b) = ais.iter().find(|b| !b.image_models.is_empty()) {
-            let active = self.explore.is_none() && self.state.current.is_none() && self.state.selection.kind == aiscraft_core::ConversationKind::Image;
-            let r = self.entry(ui, Icon::Image, "Bild erzeugen", active);
-            if r.on_hover_text("Neuer Bild-Chat: beschreibe, was das Bild zeigen soll").clicked() {
-                self.explore = None;
-                self.run("chat.new_image", json!({"backend": b.config.id}));
-                self.focus_composer = true;
-            }
+        if areas.create {
+            self.image_entry(ui);
         }
         let favorites: Vec<(String, aiscraft_core::PersonaInfo)> =
             ais.iter().flat_map(|b| b.personas.iter().flatten().filter(|p| p.favorite).map(|p| (b.config.id.clone(), p.clone()))).take(5).collect();
@@ -650,8 +674,19 @@ impl AisCraftApp {
         ui.add_space(4.0);
     }
 
+    /// Image generation, where AIS.chat offers it (it hides it, too, when the state switched
+    /// it off).
+    pub(crate) fn image_entry(&mut self, ui: &mut Ui) {
+        let Some(backend) = self.image_backend() else { return };
+        let active = self.explore.is_none() && self.state.current.is_none() && self.state.selection.kind == aiscraft_core::ConversationKind::Image;
+        let r = self.entry(ui, Icon::Image, "Bild erzeugen", active);
+        if r.on_hover_text("Neuer Bild-Chat: beschreibe, was das Bild zeigen soll").clicked() {
+            self.new_image(&backend);
+        }
+    }
+
     /// Conversations on the AIS.chat server that are not here yet.
-    fn remote_section(&mut self, ui: &mut Ui) {
+    pub(crate) fn remote_section(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         let ais: Vec<_> =
             self.state.backends.iter().filter(|b| b.config.kind == BackendKind::AisChat && matches!(b.status, BackendStatus::Ready { .. })).cloned().collect();
@@ -734,6 +769,10 @@ impl AisCraftApp {
             .find_map(|b| b.quota)
         {
             let left = q.left() as f32;
+            // A slim view (#303) names it only once it runs short.
+            if self.slim_view() && left > 0.2 {
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(small_muted(&t, format!("AIS.chat-Kontingent: {:.0} % übrig", left * 100.0)));
             });
@@ -759,7 +798,11 @@ impl AisCraftApp {
     /// Avatar with initials, name, status, and the settings and handbook buttons.
     fn account_row(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
-        let (color, line1, line2, view) = self.account_status();
+        let (color, line1, mut line2, view) = self.account_status();
+        // A slim view (#303) says only what is not in order.
+        if self.slim_view() && view.as_ref().is_some_and(|b| matches!(b.status, BackendStatus::Ready { .. })) {
+            line2.clear();
+        }
         ui.add_space(4.0);
         let top = ui.cursor().top();
         ui.painter().line_segment([egui::pos2(ui.max_rect().left(), top), egui::pos2(ui.max_rect().right(), top)], egui::Stroke::new(1.0, t.side_line));
@@ -786,6 +829,10 @@ impl AisCraftApp {
                     ui.allocate_ui_with_layout(rest, Layout::top_down(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.set_width(rest.x);
+                        if line2.is_empty() {
+                            // The name alone sits in the middle of the picture's height.
+                            ui.add_space(9.0);
+                        }
                         ui.add(egui::Label::new(crate::theme::semibold(&line1).size(14.5).color(t.text)).truncate().selectable(false));
                         if !line2.is_empty() {
                             ui.horizontal(|ui| {
@@ -837,7 +884,7 @@ fn click_modifiers(ui: &Ui) -> egui::Modifiers {
 }
 
 /// What an empty section says, with a little room above and the entries' indent.
-fn empty_hint(ui: &mut Ui, t: &crate::theme::Tokens, text: &str) {
+pub(crate) fn empty_hint(ui: &mut Ui, t: &crate::theme::Tokens, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(ui.spacing().button_padding.x);
         ui.add(egui::Label::new(small_muted(t, text)).wrap());

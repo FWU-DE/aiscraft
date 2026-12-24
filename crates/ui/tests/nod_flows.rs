@@ -392,6 +392,8 @@ fn a_bot_is_asked_from_any_chat() {
         }
         h.query_all_by_label("Antworten").last().unwrap().click();
         h.run_steps(5);
+        // The scrolling takes time, not frames.
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     step_until(&mut h, "the bot is addressed", |h| h.query_by_label(goes).is_some());
     assert!(h.query_by_label("Neu erzeugen (Strg+R)").is_none(), "this chat's model does not answer for the bot");

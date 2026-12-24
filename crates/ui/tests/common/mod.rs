@@ -4,7 +4,8 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use aiscraft_ui::AisCraftApp;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{By, NodeT, Queryable};
 
 pub type Harness = egui_kittest::Harness<'static, AisCraftApp>;
 
@@ -56,6 +57,29 @@ pub fn settled(h: &mut egui_kittest::Harness<'static, AisCraftApp>, label: &str)
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("„{label}“ did not settle: {}", screen(h));
+}
+
+/// Like [`click_until`], for a button whose name stands elsewhere on the page too (a heading).
+pub fn press_until(
+    h: &mut egui_kittest::Harness<'static, AisCraftApp>,
+    label: &str,
+    what: &str,
+    done: impl Fn(&egui_kittest::Harness<'static, AisCraftApp>) -> bool,
+) {
+    for _ in 0..5 {
+        h.run_steps(3);
+        if let Some(b) = h.query_all(By::new().label(label).role(Role::Button)).next() {
+            b.click();
+        }
+        for _ in 0..100 {
+            h.step();
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    panic!("pressing „{label}“ did not lead to: {what}: {}", screen(h));
 }
 
 /// Clicks `label` until `done` holds. Under heavy load (many test processes at once) a simulated

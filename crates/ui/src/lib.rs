@@ -53,6 +53,7 @@ mod rich;
 mod sandbox_settings;
 mod share;
 mod sidebar;
+mod slim;
 mod status_line;
 pub mod theme;
 mod trust_rules;

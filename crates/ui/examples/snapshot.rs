@@ -30,6 +30,7 @@
 //! `--demo-vertex` adds a local stand-in for Google Vertex AI (service account, model checks).
 //! `--demo-update` hands the update check a made-up newer release (no request to GitHub) and
 //! checks, so the hint shows (`["ui.show", {"what": "about"}]` for the settings part).
+//! `--demo-voice` shows the voice mode as if it listened (no microphone).
 //! The engine runs in memory; nothing touches your real data.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
@@ -515,7 +516,10 @@ fn demo_ais(engine: &Engine) {
                     let flight = |value: &str| format!("0:{{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b\"}}\n1:{value}\n");
                     let action = req.lines().find_map(|l| l.strip_prefix("next-action: ")).unwrap_or("").to_string();
                     let models = r#"3:{"usedBudget":120,"maxBudget":1000,"models":[{"id":"m-gpt","name":"gpt","displayName":"GPT-5","priceMetadata":{"type":"text"}},{"id":"m-img","name":"img","displayName":"Bildmodell","priceMetadata":{"type":"image"}}],"speech":["$","$L9",null,{"settings":{"defaultSpeechVoice":"de-DE-Katja"},"speechVoices":[{"name":"de-DE-Katja","displayName":"Katja"},{"name":"de-DE-Conrad","displayName":"Conrad"},{"name":"de-DE-Amala","displayName":"Amala"}]}]}"#;
-                    let (ctype, body) = if req.starts_with("GET /api/auth/session") {
+                    // The secret "abgelaufen": the session is over (`backend.login` with it).
+                    let (ctype, body) = if req.starts_with("GET /api/auth/session") && req.contains("abgelaufen") {
+                        ("application/json", "null".to_string())
+                    } else if req.starts_with("GET /api/auth/session") {
                         ("application/json", r#"{"user":{"id":"me","firstName":"Ada","lastName":"Lehrerin","schoolIds":["s1"],"school":{"name":"Gesamtschule Nord"},"federalState":{"featureToggles":{"isShareTemplateWithSchoolEnabled":true,"isSpeechModelEnabled":true}}},"expires":"2030-01-01"}"#.to_string())
                     } else if req.starts_with("GET /api/conversations") {
                         ("application/json", r#"{"conversations":[]}"#.to_string())
@@ -636,6 +640,13 @@ fn main() {
         engine.set_update_feed(Ok(release.to_string())).unwrap();
         engine.call("app.check_update", json!({})).unwrap();
     }
+    // `--demo-voice`: the voice mode as if it listened; no microphone opens.
+    if args.iter().any(|a| a == "--demo-voice") {
+        engine.use_test_audio().unwrap();
+        // It needs a service with transcription; this one is never asked.
+        engine.call("backend.add", json!({"kind": "openai", "name": "Sprache", "base_url": "http://127.0.0.1:9/v1", "secret": "demo"})).unwrap();
+        engine.call("voice.mode", json!({})).unwrap();
+    }
     // `--demo-update-install`: the hint with „Jetzt aktualisieren“; `--demo-update-progress`: an
     // update downloading (#125). Nothing is downloaded.
     if args.iter().any(|a| a == "--demo-update-install") {
@@ -668,6 +679,9 @@ fn main() {
         let params: Value = serde_json::from_str(&params.to_string().replace("$last", &last)).unwrap_or(params);
         if cmd == "ui.click" {
             harness.get_by_label(params["label"].as_str().unwrap_or("")).click();
+        } else if cmd == "ui.focus" {
+            // The keyboard focus on a control, to see its ring: {"label": "Weiter"}.
+            harness.get_by_label(params["label"].as_str().unwrap_or("")).focus();
         } else if cmd == "ui.show" {
             let (rtx, _rrx) = mpsc::channel();
             tx.send(UiRequest::Show { what: params["what"].as_str().unwrap_or("").into(), reply: rtx }).unwrap();

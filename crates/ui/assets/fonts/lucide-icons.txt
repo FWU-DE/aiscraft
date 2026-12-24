@@ -67,3 +67,7 @@ Printer printer
 ListChecks list-checks
 House house
 Wand wand-sparkles
+Bot bot
+Layers layers
+Grid layout-grid
+Shield shield-check
