@@ -222,6 +222,10 @@ pub struct ToolResultInfo {
     /// as a request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_view: Option<String>,
+    /// The result itself was deleted [`TOOL_RESULT_DAYS`] days after it came (#287); the message
+    /// says so in its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
 }
 
 /// A connector tool's view (MCP Apps, #74): where it is and what it shows first.
@@ -292,6 +296,13 @@ pub struct Conversation {
 
 /// Days a deleted chat stays in the trash before it is purged (#77).
 pub const TRASH_DAYS: i64 = 30;
+
+/// Days a chat keeps what tools returned (mails, appointments, pages, pictures of connectors);
+/// after that only the note [`TOOL_RESULT_GONE`] is left (#287, owner's decision 2026-12-24).
+pub const TOOL_RESULT_DAYS: i64 = 14;
+
+/// Stands in the place of a deleted tool result, for the person and the model.
+pub const TOOL_RESULT_GONE: &str = "[Werkzeugergebnis nach 14 Tagen gelöscht. Bei Bedarf das Werkzeug erneut aufrufen.]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

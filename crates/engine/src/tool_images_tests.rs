@@ -97,3 +97,55 @@ fn a_text_model_gets_a_note_instead_of_the_picture() {
     assert_eq!(content.len(), 1, "text only");
     assert_eq!(content[0]["text"].as_str().unwrap().matches(NO_VISION).count(), 4);
 }
+
+#[test]
+fn tool_results_go_after_14_days_and_everything_else_stays() {
+    use aiscraft_core::{Role, TOOL_RESULT_DAYS, TOOL_RESULT_GONE};
+    let Some((engine, seen, _)) = setup("gpt-4o") else { return };
+    let conv = engine.state().current.clone().unwrap();
+    let all = || engine.ctx().store(|st| st.all_messages(&conv)).unwrap();
+    let before = all();
+    let tools: Vec<_> = before.iter().filter(|m| m.role == Role::Tool).cloned().collect();
+    let files: Vec<String> = tools.iter().flat_map(|m| &m.attachments).filter_map(|a| a.local_path.clone()).collect();
+    assert!(tools.len() == 2 && files.len() == 4);
+    let found = |q: &str| engine.ctx().store(|st| st.search(q, 10)).unwrap().len();
+    assert!(found("Diagramm erstellt") > 0);
+    let day = 24 * 3_600_000;
+    let age = |days: i64| {
+        for m in &before {
+            engine.backdate_message(&m.id, crate::now_ms() - days * day).unwrap();
+        }
+    };
+
+    // Within the time nothing goes.
+    age(TOOL_RESULT_DAYS - 1);
+    crate::archive::expire_tool_results(engine.ctx());
+    assert!(all().iter().zip(&before).all(|(a, b)| a.content == b.content && a.attachments == b.attachments));
+
+    // After it: text and pictures of the results, also from the search and the open chat.
+    age(TOOL_RESULT_DAYS + 1);
+    crate::archive::expire_tool_results(engine.ctx());
+    let after = all();
+    assert_eq!(after.len(), before.len(), "every message keeps its place");
+    for (a, b) in after.iter().zip(&before) {
+        if b.role == Role::Tool {
+            let (now, was) = (a.tool_result.as_ref().unwrap(), b.tool_result.as_ref().unwrap());
+            assert_eq!((a.content.as_str(), a.attachments.len(), now.expired), (TOOL_RESULT_GONE, 0, true));
+            assert_eq!((&now.call_id, &now.name), (&was.call_id, &was.name), "call and result still pair up");
+        } else {
+            assert_eq!((&a.content, &a.tool_calls, &a.role), (&b.content, &b.tool_calls, &b.role), "messages and answers stay");
+        }
+    }
+    assert!(files.iter().all(|f| !std::path::Path::new(f).exists()), "the pictures' files");
+    assert_eq!(found("Diagramm erstellt"), 0, "the full-text index");
+    let shown = engine.state().messages.clone();
+    assert!(shown.iter().filter(|m| m.role == Role::Tool).all(|m| m.content == TOOL_RESULT_GONE), "the open chat");
+
+    // The chat goes on; the model reads that the result is gone.
+    seen.lock().unwrap().clear();
+    engine.call("chat.send", json!({"text": "Und was zeigte es?"})).unwrap();
+    let req = tool_round(&seen);
+    assert!(tool_texts(&req).iter().all(|t| t.contains("nach 14 Tagen gelöscht")), "{req}");
+    // A second pass finds nothing new.
+    assert!(engine.ctx().store(|st| st.expire_tool_results(crate::now_ms() - TOOL_RESULT_DAYS * day)).unwrap().is_empty());
+}
