@@ -199,7 +199,7 @@ pub fn section(ui: &mut Ui, t: &Tokens, label: &str, plus: Option<&str>) -> Opti
     Some(resp.on_hover_text(tip))
 }
 
-/// An entry of the sidebar: icon and label; the active one filled (Modern: with the coral bar).
+/// An entry of the sidebar: icon and label; the active one filled.
 pub fn side_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool) -> Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
@@ -300,9 +300,6 @@ fn paint_side_item(ui: &Ui, t: &Tokens, icon: Option<Icon>, label: &str, active:
             );
         }
         p.rect_filled(rect, r, t.side_active);
-        if t.flush_modern() {
-            p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.center().y - 9.0), vec2(3.0, 18.0)), CornerRadius::same(2), t.accent2);
-        }
     } else if resp.hovered() || resp.has_focus() || (more && ui.rect_contains_pointer(rect)) {
         p.rect_filled(rect, r, t.side_active.gamma_multiply(0.5));
     }

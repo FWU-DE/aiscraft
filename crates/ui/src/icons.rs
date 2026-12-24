@@ -149,10 +149,12 @@ pub enum Icon {
     Grid,
     /// `shield-check`
     Shield,
+    /// `triangle-alert`
+    Warning,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 71] = [
+    pub const ALL: [Icon; 72] = [
         Icon::Plus,
         Icon::Search,
         Icon::Folder,
@@ -224,6 +226,7 @@ impl Icon {
         Icon::Layers,
         Icon::Grid,
         Icon::Shield,
+        Icon::Warning,
     ];
 
     pub fn char(self) -> char {
@@ -299,6 +302,7 @@ impl Icon {
             Icon::Layers => '\u{E529}',
             Icon::Grid => '\u{E0FF}',
             Icon::Shield => '\u{E1FF}',
+            Icon::Warning => '\u{E193}',
         }
     }
 

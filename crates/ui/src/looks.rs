@@ -160,9 +160,4 @@ pub(crate) fn paint_preview(p: &egui::Painter, r: Rect, t: &Tokens) {
     let comp = Rect::from_min_max(pos2(mx(0.08), at(0.0, 0.74).y), pos2(mx(0.92), at(0.0, 0.9).y));
     p.rect(comp, CornerRadius::same(8), t.composer, Stroke::new(1.0, t.composer_stroke), StrokeKind::Inside);
     p.circle_filled(pos2(comp.right() - comp.height() * 0.5, comp.center().y), comp.height() * 0.32, t.accent);
-    if t.flush_modern() {
-        // The coral bar on the active entry.
-        let y = side.top() + 0.44 * h;
-        p.rect_filled(Rect::from_min_size(pos2(side.left(), y - 0.01 * h), vec2(2.0, 0.065 * h)), CornerRadius::same(1), t.accent2);
-    }
 }

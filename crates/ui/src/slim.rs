@@ -251,7 +251,8 @@ impl AisCraftApp {
             let icon = match st {
                 TaskStatus::Working => Icon::Refresh,
                 TaskStatus::Waiting => Icon::Bell,
-                TaskStatus::Failed | TaskStatus::Done => Icon::Info,
+                TaskStatus::Failed => Icon::Warning,
+                TaskStatus::Done => Icon::Info,
             };
             // The icon shows the status, the tooltip and screen readers say it.
             let label = format!("{title} · {}", st.label());
@@ -1021,7 +1022,7 @@ impl AisCraftApp {
                 }
             });
         }
-        ui.add_space(8.0);
+        ui.add_space(16.0);
         ui.label(crate::theme::bold("Im Eingabefeld").size(16.0).color(t.text));
         compact_row(ui, &t, "Alle Schalter zeigen", "Quellen, Antwortstil und Erstellen direkt statt im Plus-Menü", |ui| {
             let mut v = self.state.settings.all_controls;
@@ -1047,6 +1048,7 @@ impl AisCraftApp {
             let g = ui.painter().layout("Zeitpläne, Fähigkeiten, Tresor, Nutzung".into(), crate::kit::font(12.5, ""), t.muted, rect.width() - 50.0);
             ui.painter().galley(pos2(rect.left() + 41.0, rect.top() + 32.0), g, t.muted);
         }
+        crate::kit::focus_ring(ui, &r, rect, 12.0, -4.0, t.accent);
         r
     }
 }

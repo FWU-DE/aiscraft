@@ -71,3 +71,4 @@ Bot bot
 Layers layers
 Grid layout-grid
 Shield shield-check
+Warning triangle-alert
