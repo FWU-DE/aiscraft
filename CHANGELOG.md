@@ -3,6 +3,33 @@
 Ein Abschnitt pro Version, die neueste oben. AIS.ChatCraft zeigt nach einem Update den Abschnitt
 der neuen Version in der App („Was ist neu“, auch ohne Internet).
 
+## 0.12.0 (2026-12-24)
+
+- **Ansichten:** „Büroalltag“, „Unterricht“ oder „Alles“ legt fest, was du zuerst siehst. Eine
+  neue Installation fragt beim ersten Start; wer AIS.ChatCraft schon hat, behält „Alles“.
+  Wechseln kannst du unter Einstellungen › Ansicht. Ausgeblendetes bleibt unter „Mehr Funktionen“
+  und in der Suche.
+- **Werkzeug-Ergebnisse nur noch 14 Tage:** Was Werkzeuge gelesen haben (Mails, Termine,
+  Webseiten, Ansichten, Bilder), löscht AIS.ChatCraft 14 Tage nach dem Aufruf. Beim ersten Start
+  dieser Version verschwindet alles Ältere. Nachrichten, Antworten und Dokumente bleiben.
+- **Bots mit @ beauftragen:** „@Elternbriefe schreib die Einladung“ geht aus jedem Chat an diesen
+  Bot. Er arbeitet in seinem eigenen Chat; Ergebnis oder Rückfrage erscheint dort, wo du
+  geschrieben hast.
+- **KI-CollabHub:** Skills aus CollabHub stehen dir hier zur Verfügung. Ein Projekt lässt sich mit
+  einem CollabHub-Projekt verknüpfen; was du daraus teilst, landet dort.
+- **Eigene Agenten als Dienst:** AIS.ChatCraft spricht mit Agenten, die das offene
+  AG-UI-Protokoll anbieten, etwa aus LangGraph, CrewAI oder Mastra.
+- **Gedächtnis:** Notizen lassen sich durchsuchen. Ist unklar, ob eine neue Notiz eine ältere
+  ersetzt, entscheidest du unter Einstellungen › Gedächtnis. Frühere Chats werden auch über kurze
+  Wörter wie „7b“ gefunden.
+- **Freigaben und Konnektoren:** Die Karte sagt, warum sie fragt. Entfernst du einen Konnektor,
+  widerruft AIS.ChatCraft den Zugang auch beim Dienst, soweit der Dienst das anbietet.
+- **Zeitpläne:** Konnte ein Lauf nichts lesen, gilt er als gescheitert und nennt, was nicht
+  erreichbar war.
+- **Entwürfe und Nutzung:** Ein angefangener Text bleibt bei seinem Chat. Die Nutzung trennt deine
+  Anfragen von Hintergrundarbeit.
+- **Seitenleiste rechts:** Sie lässt sich auch leer öffnen und zeigt zuletzt bearbeitete Inhalte.
+
 ## 0.11.0 (2026-12-20)
 
 - **Apps neben dem Chat:** Liefert ein Konnektor eine Ansicht (etwa ein KI-CollabHub-Dokument
