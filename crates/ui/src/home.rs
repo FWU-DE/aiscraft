@@ -15,9 +15,9 @@ use crate::icons::Icon;
 use crate::widgets::{bell_button, muted, plain, small_muted, status_dot};
 
 /// Gap between cards.
-const GAP: f32 = 12.0;
+pub(crate) const GAP: f32 = 12.0;
 /// From this width on, cards sit in two columns.
-const TWO_COLUMNS: f32 = 640.0;
+pub(crate) const TWO_COLUMNS: f32 = 640.0;
 /// The start page's text keyline: the inner left padding of the composer, the cards and the
 /// entries, and the indent of date, greeting and section titles, so every text block starts on
 /// the same x („Text auf Text“).
@@ -25,7 +25,7 @@ pub(crate) const KEYLINE: f32 = 20.0;
 pub(crate) const KEYLINE_I8: i8 = 20;
 
 /// A card on the start page: the card surface with the keyline as horizontal padding.
-fn keyline_card(t: &crate::theme::Tokens, vertical: i8) -> egui::Frame {
+pub(crate) fn keyline_card(t: &crate::theme::Tokens, vertical: i8) -> egui::Frame {
     crate::kit::card_frame(t).inner_margin(egui::Margin::symmetric(KEYLINE_I8, vertical))
 }
 
@@ -136,7 +136,7 @@ pub(crate) fn usage_split(ui: &mut Ui, t: &crate::theme::Tokens, own: u64, backg
 }
 
 /// The title row of a card, with an optional link on the right. Returns true when it was clicked.
-fn card_head(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, link: Option<&str>) -> bool {
+pub(crate) fn card_head(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, link: Option<&str>) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.label(crate::theme::bold(title).size(16.0));
@@ -165,7 +165,7 @@ impl AisCraftApp {
         self.state.backends.iter().filter(|b| b.config.kind == BackendKind::AisChat && matches!(b.status, BackendStatus::Ready { .. })).cloned().collect()
     }
 
-    fn card_row(&mut self, ui: &mut Ui, two: bool, a: fn(&mut Self, &mut Ui), b: fn(&mut Self, &mut Ui)) {
+    pub(crate) fn card_row(&mut self, ui: &mut Ui, two: bool, a: fn(&mut Self, &mut Ui), b: fn(&mut Self, &mut Ui)) {
         if two {
             let w = ((ui.available_width() - GAP) / 2.0).max(0.0);
             ui.horizontal_top(|ui| {
@@ -187,7 +187,7 @@ impl AisCraftApp {
     }
 
     /// A card that fills the width it is given.
-    fn home_card(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
+    pub(crate) fn home_card(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
         let t = self.tokens.clone();
         let frame = keyline_card(&t, 16);
         frame.show(ui, |ui| {
@@ -458,6 +458,10 @@ impl AisCraftApp {
             Some(n) => format!("{hello}, {n}."),
             None => format!("{hello}."),
         };
+        if self.slim_view() {
+            self.slim_home(ui, first.as_deref(), &date, hello);
+            return;
+        }
         let project = self.state.selection.project_id.as_ref().and_then(|pid| self.state.projects.iter().find(|p| &p.id == pid)).map(|p| p.name.clone());
         // Indented by the keyline: the greeting starts where the text inside the boxes starts.
         egui::Frame::new().inner_margin(egui::Margin { left: KEYLINE_I8, ..Default::default() }).show(ui, |ui| {
@@ -666,14 +670,7 @@ impl AisCraftApp {
             items.push((c.updated_at, Icon::Chat, title, "Chat".into(), Item::Chat(c.id.clone())));
         }
         for a in &self.state.artifacts {
-            let kind = match a.kind {
-                aiscraft_core::ArtifactKind::Document => "Dokument",
-                aiscraft_core::ArtifactKind::Board => "Whiteboard",
-                aiscraft_core::ArtifactKind::Worksheet => "Arbeitsblatt",
-                aiscraft_core::ArtifactKind::App => "Lern-App",
-                aiscraft_core::ArtifactKind::H5p => "H5P-Inhalt",
-            };
-            items.push((a.updated_at, crate::learn_panel::kind_lucide(a.kind), a.title.clone(), kind.into(), Item::Artifact(a.id.clone())));
+            items.push((a.updated_at, crate::learn_panel::kind_lucide(a.kind), a.title.clone(), kind_name(a.kind).into(), Item::Artifact(a.id.clone())));
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.0));
         if items.is_empty() {
@@ -716,6 +713,17 @@ impl AisCraftApp {
     }
 }
 
+/// What an artifact is, for people.
+pub(crate) fn kind_name(kind: aiscraft_core::ArtifactKind) -> &'static str {
+    match kind {
+        aiscraft_core::ArtifactKind::Document => "Dokument",
+        aiscraft_core::ArtifactKind::Board => "Whiteboard",
+        aiscraft_core::ArtifactKind::Worksheet => "Arbeitsblatt",
+        aiscraft_core::ArtifactKind::App => "Lern-App",
+        aiscraft_core::ArtifactKind::H5p => "H5P-Inhalt",
+    }
+}
+
 /// The surface of a clickable card in the designed looks, lit on hover.
 fn paint_card(ui: &Ui, t: &crate::theme::Tokens, rect: egui::Rect, hovered: bool) {
     let p = ui.painter();
@@ -730,7 +738,7 @@ fn paint_card(ui: &Ui, t: &crate::theme::Tokens, rect: egui::Rect, hovered: bool
 }
 
 /// A prompt starter: an icon tile, a chevron, the title and a line.
-fn starter_card(ui: &mut Ui, t: &crate::theme::Tokens, icon: Icon, title: &str, line: &str, w: f32) -> egui::Response {
+pub(crate) fn starter_card(ui: &mut Ui, t: &crate::theme::Tokens, icon: Icon, title: &str, line: &str, w: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 118.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     paint_card(ui, t, rect, resp.hovered() || resp.has_focus());

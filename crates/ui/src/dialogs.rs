@@ -8,6 +8,7 @@ use crate::widgets::{accent_button, card, dialog_frame, link_button, muted, smal
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
+    View,
     Backends,
     Connectors,
     Schedules,
@@ -24,6 +25,7 @@ impl SettingsTab {
     /// The part `app.settings` names (`aiscraft_engine::SETTINGS_TABS`).
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "view" => SettingsTab::View,
             "backends" => SettingsTab::Backends,
             "connectors" => SettingsTab::Connectors,
             "schedules" => SettingsTab::Schedules,
@@ -48,6 +50,10 @@ pub enum Dialog {
     },
     /// The welcome's second part: the onboarding assistant (which services, each set up, summary).
     Onboarding(Box<crate::onboarding::Onboarding>),
+    /// Between the two, on a first start: what AIS.ChatCraft is used for (#303).
+    View {
+        choice: Option<&'static str>,
+    },
     Login {
         backend_id: String,
         secret: String,
@@ -303,6 +309,7 @@ impl AisCraftApp {
                 Dialog::Settings { .. } => (ctx.content_rect().width() - 48.0).clamp(600.0, 940.0),
                 Dialog::Welcome { .. } | Dialog::PrivacySetup(_) => 640.0,
                 Dialog::Login { .. } => 520.0,
+                Dialog::View { .. } => (ctx.content_rect().width() - 96.0).clamp(320.0, 860.0),
                 Dialog::Onboarding(_) => 600.0,
                 Dialog::Install { .. } | Dialog::Share { .. } | Dialog::SkillHistory { .. } | Dialog::PasteSkill { .. } | Dialog::WhatsNew => 600.0,
                 _ => 460.0,
@@ -323,8 +330,12 @@ impl AisCraftApp {
             keep = false;
         }
         // The look question shows once: picking, going on or closing all count.
-        if matches!(dialog, Dialog::Onboarding(_) | Dialog::Login { .. }) || (!keep && matches!(dialog, Dialog::Welcome { .. })) {
+        if matches!(dialog, Dialog::Onboarding(_) | Dialog::View { .. } | Dialog::Login { .. }) || (!keep && matches!(dialog, Dialog::Welcome { .. })) {
             self.mark_look_chosen();
+        }
+        // The question for the view closed without an answer is „Später entscheiden“.
+        if !keep && matches!(dialog, Dialog::View { .. }) && !self.state.settings.view_chosen {
+            self.run("view.set", json!({"view": "all"}));
         }
         // „Neu in Version X“ closed in any way: seen, it does not come again.
         if !keep && matches!(dialog, Dialog::WhatsNew) {
@@ -378,7 +389,7 @@ impl AisCraftApp {
                         }
                     } else {
                         if accent_button(ui, &t, "Weiter").clicked() {
-                            next = Some(self.onboarding());
+                            next = Some(if self.state.settings.view_chosen { self.onboarding() } else { Dialog::View { choice: None } });
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if link_button(ui, &t, "Später").clicked() {
@@ -391,6 +402,12 @@ impl AisCraftApp {
                     *dialog = n;
                 }
                 keep
+            }
+            Dialog::View { choice } => {
+                if self.view_question(ui, choice) {
+                    *dialog = self.onboarding();
+                }
+                true
             }
             Dialog::Onboarding(o) => self.onboarding_body(ui, o),
             Dialog::Login { backend_id, secret, sent } => self.login_body(ui, backend_id, secret, sent),
@@ -999,6 +1016,7 @@ impl AisCraftApp {
         ui.set_min_height(h);
         let mut keep = true;
         let (chapter, title, sub) = match tab {
+            SettingsTab::View => ("Ansichten", "Ansicht", "Was du ausblendest, bleibt unter „Mehr Funktionen“ und in der Suche. Gelöscht wird nichts."),
             SettingsTab::Backends => ("Anmelden", "Dienste", "AIS.chat und andere KI-Dienste, mit denen AIS.ChatCraft spricht."),
             SettingsTab::Connectors => ("Konnektoren und Freigaben", "Konnektoren", "Werkzeuge, die Modelle aufrufen dürfen, und was sie dafür fragen."),
             SettingsTab::Schedules => ("Zeitpläne und Aufgaben", "Zeitpläne", "Aufträge, die regelmäßig oder einmal zu einer Zeit laufen."),
@@ -1026,40 +1044,38 @@ impl AisCraftApp {
                         ui.add_space(14.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let attention = self.state.backends_need_attention();
-                        for (k, icon, label) in [
-                            (SettingsTab::Backends, Icon::Cloud, "Dienste"),
-                            (SettingsTab::Connectors, Icon::Plug, "Konnektoren"),
-                            (SettingsTab::Schedules, Icon::Calendar, "Zeitpläne"),
-                            (SettingsTab::Skills, Icon::Bulb, "Fähigkeiten"),
-                            (SettingsTab::Vault, Icon::Lock, "Tresor"),
-                            (SettingsTab::Privacy, Icon::Users, "Namen schützen"),
-                            (SettingsTab::Usage, Icon::Chart, "Nutzung"),
-                            (SettingsTab::Memory, Icon::Memory, "Gedächtnis"),
-                            (SettingsTab::Appearance, Icon::Palette, "Darstellung"),
-                            (SettingsTab::About, Icon::Info, "Über"),
-                        ] {
-                            let on = *tab == k;
-                            let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
-                            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
-                            let p = ui.painter();
-                            if on {
-                                crate::kit::accent_fill(p, rect, egui::CornerRadius::same(12), &t);
-                            } else if r.hovered() {
-                                p.rect_filled(rect, egui::CornerRadius::same(12), t.text.gamma_multiply(0.06));
+                        // Small windows scroll the list; the handbook link stays below it.
+                        let max = (ui.available_height() - 40.0).max(120.0);
+                        egui::ScrollArea::vertical().id_salt("settings-rail").max_height(max).auto_shrink([false, true]).show(ui, |ui| {
+                            for (k, icon, label) in [
+                                (SettingsTab::View, Icon::Grid, "Ansicht"),
+                                (SettingsTab::Backends, Icon::Cloud, "Dienste"),
+                                (SettingsTab::Connectors, Icon::Plug, "Konnektoren"),
+                                (SettingsTab::Memory, Icon::Memory, "Gedächtnis"),
+                                (SettingsTab::Privacy, Icon::Shield, "Namen schützen"),
+                                (SettingsTab::Appearance, Icon::Palette, "Darstellung"),
+                                (SettingsTab::About, Icon::Info, "Über"),
+                            ] {
+                                rail_tab(ui, &t, tab, k, icon, label, k == SettingsTab::Backends && attention);
                             }
-                            let fg = if on { t.on_accent } else { t.text2 };
-                            icon.paint(p, egui::pos2(rect.left() + 21.0, rect.center().y), 18.0, fg);
-                            let g = crate::kit::line(ui, label, crate::kit::font(15.0, if on { crate::theme::SEMIBOLD } else { "" }), fg, 160.0);
-                            let text_end = rect.left() + 41.0 + g.size().x;
-                            p.galley(egui::pos2(rect.left() + 41.0, rect.center().y - g.size().y / 2.0), g, fg);
-                            // #195: a dot at „Dienste“ while a connection needs attention.
-                            if k == SettingsTab::Backends && attention {
-                                p.circle_filled(egui::pos2(text_end + 9.0, rect.center().y), 4.0, t.danger);
+                            // „Erweitert“ (#303): folded in a slim view, unless one of its parts is open.
+                            let inside = matches!(tab, SettingsTab::Schedules | SettingsTab::Skills | SettingsTab::Vault | SettingsTab::Usage);
+                            let open = inside || self.settings_more.unwrap_or(!self.slim_view());
+                            ui.add_space(6.0);
+                            if self.rail_more(ui, open).clicked() && !inside {
+                                self.settings_more = Some(!open);
                             }
-                            if r.clicked() {
-                                *tab = k;
+                            if open {
+                                for (k, icon, label) in [
+                                    (SettingsTab::Schedules, Icon::Calendar, "Zeitpläne"),
+                                    (SettingsTab::Skills, Icon::Bulb, "Fähigkeiten"),
+                                    (SettingsTab::Vault, Icon::Lock, "Tresor"),
+                                    (SettingsTab::Usage, Icon::Chart, "Nutzung"),
+                                ] {
+                                    rail_tab(ui, &t, tab, k, icon, label, false);
+                                }
                             }
-                        }
+                        });
                         ui.add_space((ui.available_height() - 30.0).max(8.0));
                         if crate::kit::pill(ui, &t, crate::kit::Pill::Link, Some(Icon::Help), &format!("Handbuch: {title}"), 13.5, None)
                             .on_hover_text("Das passende Kapitel im Handbuch (F1)")
@@ -1112,6 +1128,7 @@ impl AisCraftApp {
         // names and buttons touch.
         ui.spacing_mut().item_spacing.x = 8.0;
         egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| match tab {
+            SettingsTab::View => self.view_settings(ui),
             SettingsTab::Backends => {
                 for b in self.state.backends.clone() {
                     card(&t).show(ui, |ui| {
@@ -1879,7 +1896,32 @@ impl AisCraftApp {
     }
 }
 
-fn setting_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, control: impl FnOnce(&mut Ui)) {
+/// One part in the settings' list; `dot`: a connection there needs attention (#195).
+fn rail_tab(ui: &mut Ui, t: &crate::theme::Tokens, tab: &mut SettingsTab, k: SettingsTab, icon: crate::icons::Icon, label: &str, dot: bool) {
+    let on = *tab == k;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+    let p = ui.painter();
+    if on {
+        crate::kit::accent_fill(p, rect, egui::CornerRadius::same(12), t);
+    } else if r.hovered() {
+        p.rect_filled(rect, egui::CornerRadius::same(12), t.text.gamma_multiply(0.06));
+    }
+    let fg = if on { t.on_accent } else { t.text2 };
+    icon.paint(p, egui::pos2(rect.left() + 21.0, rect.center().y), 18.0, fg);
+    let g = crate::kit::line(ui, label, crate::kit::font(15.0, if on { crate::theme::SEMIBOLD } else { "" }), fg, 160.0);
+    let text_end = rect.left() + 41.0 + g.size().x;
+    p.galley(egui::pos2(rect.left() + 41.0, rect.center().y - g.size().y / 2.0), g, fg);
+    // #195: a dot at „Dienste“ while a connection needs attention.
+    if dot {
+        p.circle_filled(egui::pos2(text_end + 9.0, rect.center().y), 4.0, t.danger);
+    }
+    if r.clicked() {
+        *tab = k;
+    }
+}
+
+pub(crate) fn setting_row(ui: &mut Ui, t: &crate::theme::Tokens, title: &str, sub: &str, control: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         let w = ui.available_width();

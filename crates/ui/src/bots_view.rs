@@ -43,7 +43,12 @@ impl AisCraftApp {
         // Without bots only the heading: its „+“ says what a bot is, the list keeps its room.
         let bots = self.state.bots.clone();
         let tip = if bots.is_empty() { "Neuer Bot: übernimmt eine Aufgabe mit eigenem Chat, Modell und Anweisungen" } else { "Neuer Bot" };
-        if crate::kit::section(ui, &t, "Bots", Some(tip)).is_some_and(|r| r.clicked()) {
+        let new = if self.side_nested {
+            Some(crate::kit::side_item(ui, &t, Icon::Plus, "Neuer Bot", false).on_hover_text(tip))
+        } else {
+            crate::kit::section(ui, &t, "Bots", Some(tip))
+        };
+        if new.is_some_and(|r| r.clicked()) {
             self.dialog = Some(bot_dialog(None, &self.state));
         }
         for bot in bots {
@@ -53,7 +58,7 @@ impl AisCraftApp {
                 None => bot.name.clone(),
             };
             let active = self.state.current.as_deref() == Some(bot.conversation_id.as_str());
-            let (resp, more) = crate::kit::side_chat_item(ui, &t, Icon::Sparkles, &label, active, crate::chat_menu::ROW_BUTTON);
+            let (resp, more) = crate::kit::side_chat_item(ui, &t, Some(Icon::Sparkles), &label, active, crate::chat_menu::ROW_BUTTON);
             // The avatar where the icon is.
             let r = resp.rect;
             avatar(ui.painter(), egui::pos2(r.left() + 20.5, r.center().y), 20.0, &bot);

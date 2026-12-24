@@ -457,7 +457,8 @@ impl AisCraftApp {
                 let (r, ended) = crate::widgets::field_then_buttons(
                     ui,
                     |ui| {
-                        let end = ui.small_button("Beenden").clicked();
+                        // The slim composer has „Sprachmodus beenden“ in place of send (#303).
+                        let end = self.state.settings.all_controls && ui.small_button("Beenden").clicked();
                         let next = if v.phase == "speaking" { "Unterbrechen" } else { "Fertig gesprochen" };
                         if v.phase != "thinking" && ui.small_button(next).clicked() {
                             self.run("voice.mode_next", json!({}));
@@ -465,7 +466,9 @@ impl AisCraftApp {
                         end
                     },
                     |ui, w| {
-                        let mut text = format!("Sprachmodus: {}", v.label());
+                        // The slim composer says what it does in the field itself.
+                        let slim = !self.state.settings.all_controls;
+                        let mut text = if slim { "Sprachmodus".to_string() } else { format!("Sprachmodus: {}", v.label()) };
                         if !v.heard.is_empty() {
                             text.push_str(&format!(" · „{}“", v.heard.chars().take(60).collect::<String>()));
                         }

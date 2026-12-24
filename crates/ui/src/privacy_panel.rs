@@ -68,6 +68,14 @@ impl AisCraftApp {
         };
         let r = crate::kit::pill(ui, &t, if on { crate::kit::Pill::Soft } else { crate::kit::Pill::Chip }, Some(crate::icons::Icon::Lock), label, 13.5, None);
         if r.on_hover_text(hint).clicked() {
+            self.toggle_protection();
+        }
+    }
+
+    /// „Namen schützen“ for this chat on or off.
+    pub(crate) fn toggle_protection(&mut self) {
+        let on = self.state.protection_on();
+        {
             // Switched on for the first time: the setup explains it (#73); „Einrichtung
             // abbrechen“ switches it back.
             let setup = (!on && !self.state.settings.privacy_onboarded).then(|| self.privacy_setup(0, false));

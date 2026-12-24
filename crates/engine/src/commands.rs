@@ -46,6 +46,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::ai_label::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::readability::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::onboarding::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::view::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::attach::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::templates::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::update::COMMANDS.iter().map(CommandSpec::copy));
@@ -546,7 +547,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Einstellung ändern",
         "Einstellungen",
         None,
-        "key: theme|transparency|wait_animation|look_chosen|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|collabhub_unverified_skills|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only, value: any",
+        "key: theme|transparency|wait_animation|look_chosen|view_chosen|create_hint_done|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|collabhub_unverified_skills|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only, value: any",
         false,
         |c, p| Box::pin(async move {
             let key = req_str(&p, "key")?;
@@ -561,6 +562,9 @@ static COMMANDS: &[CommandSpec] = &[
             }
             if key == "background_backend" || key == "background_model" {
                 return Err(Error::invalid("Das Modell für Hintergrundarbeit ändert background.model"));
+            }
+            if matches!(key.as_str(), "view" | "view_areas" | "all_controls") {
+                return Err(Error::invalid("Die Ansicht ändert view.set"));
             }
             if key == "autostart" {
                 return Err(Error::invalid("„Beim Anmelden starten“ ändert app.autostart"));

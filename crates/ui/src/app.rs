@@ -59,7 +59,7 @@ pub struct AisCraftApp {
     pub(crate) engine: Engine,
     pub(crate) state: Arc<State>,
     pub(crate) tokens: Tokens,
-    theme_key: (String, bool, String),
+    pub(crate) theme_key: (String, bool, String),
     watcher: ThemeWatcher,
     /// Where the Omarchy desktop theme comes from (the desktop's; tests set their own).
     pub(crate) omarchy: OmarchyTheme,
@@ -93,6 +93,14 @@ pub struct AisCraftApp {
     pub(crate) settings_seen: u64,
     pub(crate) settings_reported: Option<bool>,
     pub(crate) settings_tab: crate::dialogs::SettingsTab,
+    /// „Erweitert“ in the settings, folded or open by hand; else open where every area shows (#303).
+    pub(crate) settings_more: Option<bool>,
+    /// The sidebar area whose entries are unfolded, or that shows although switched off (#303).
+    pub(crate) side_open: Option<crate::slim::Area>,
+    /// Drawing entries below an area's own row, which is their heading.
+    pub(crate) side_nested: bool,
+    /// The page the composer's plus menu shows.
+    pub(crate) plus_page: crate::slim::PlusPage,
     /// The search field of Strg+F in the open chat (#41), while it is open.
     pub(crate) find: Option<String>,
     pub(crate) focus_find: bool,
@@ -333,6 +341,10 @@ impl AisCraftApp {
             settings_seen: 0,
             settings_reported: None,
             settings_tab: crate::dialogs::SettingsTab::Backends,
+            settings_more: None,
+            side_open: None,
+            side_nested: false,
+            plus_page: Default::default(),
             find: None,
             focus_find: false,
             find_scrolled: None,
@@ -858,6 +870,15 @@ impl AisCraftApp {
                         }
                         "welcome" => {
                             self.dialog = Some(Dialog::Welcome { look_only: false });
+                            true
+                        }
+                        // The question for the view (#303), and its settings.
+                        "view_question" => {
+                            self.dialog = Some(Dialog::View { choice: None });
+                            true
+                        }
+                        "view" => {
+                            self.dialog = Some(Dialog::Settings { tab: crate::dialogs::SettingsTab::View, new_note: String::new() });
                             true
                         }
                         "look" => {

@@ -229,13 +229,15 @@ fn check(h: &mut Harness, what: &str) {
     }
     assert!(!controls.is_empty(), "{what}: no controls found");
     let win = layout.window;
+    // An open menu lies on the page like a dialog: its rows only have to stay in the window.
+    let overlay = layout.overlay || egui::Popup::is_any_open(&h.ctx);
     for Control { label, rect: r, empty_field } in &controls {
         // Scrolled content may sit above or below the window; sideways nothing may stick out.
         assert!(r.left() >= win.left() - 0.5 && r.right() <= win.right() + 0.5, "{what}: „{label}“ at {r:?} lies outside the window {win:?}");
         // Two controls of one row on top of each other: a field that took the buttons' room.
         // Only the same row (scrolled content may pass under a bar, clipped, and that is fine),
         // and not under a dialog (the panels behind it keep their controls).
-        if !layout.overlay && !empty_field && win.y_range().contains(r.center().y) {
+        if !overlay && !empty_field && win.y_range().contains(r.center().y) {
             for Control { label: other, rect: o, .. } in controls.iter().filter(|c| !c.empty_field) {
                 let both = r.intersect(*o);
                 let nested = r.contains_rect(*o) || o.contains_rect(*r);
@@ -245,7 +247,7 @@ fn check(h: &mut Harness, what: &str) {
                 );
             }
         }
-        if layout.overlay {
+        if overlay {
             continue;
         }
         // A control belongs to the panel its centre is in and must stay inside it.
@@ -716,6 +718,118 @@ Igel, Winterschlaf und Fotosynthese.",
     let (mut h, _tx) = open(&fresh, screen, omarchy);
     settle(&mut h, &at("Willkommen"), |h| label(h, "Willkommen bei AIS.ChatCraft"));
     check(&mut h, &at("Willkommen"));
+}
+
+/// The views „Büroalltag“ and „Unterricht“ (#303): both start pages, the folded-out areas, the
+/// composer's menu and marks, the narrow window, the question on a first start, and the settings.
+fn gate_views(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
+    let at = |view: &str| format!("{theme} {}×{} @{}: {view}", screen.0, screen.1, screen.2);
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    call(&engine, "settings.set", json!({"key": "theme", "value": theme}));
+    call(&engine, "settings.set", json!({"key": "look_chosen", "value": true}));
+    let url = answer_backend(&engine, CARD_ANSWER);
+    let id =
+        call(&engine, "backend.add", json!({"kind": "openai", "base_url": url, "name": "Schulserver der Gesamtschule", "secret": "sk-test"}))["id"].clone();
+    call(&engine, "backend.check", json!({"id": id}));
+    call(&engine, "chat.select_model", json!({"backend": id, "model": "m"}));
+    call(&engine, "project.create", json!({"name": "Biologie in der Klasse 7b mit allen Unterlagen des Schuljahrs", "instructions": ""}));
+    call(&engine, "view.set", json!({"view": "office"}));
+    let day = call(
+        &engine,
+        "schedule.create",
+        json!({"title": "Tagesüberblick mit Terminen, Mails und Aufgaben", "prompt": "Mein Tag", "cron": "0 7 * * 1-5"}),
+    )["id"]
+        .clone();
+    for title in ["Wochenbericht für die Schulleitung und das Kollegium der Gesamtschule", "Pressespiegel", "Protokolle"] {
+        call(&engine, "schedule.create", json!({"title": title, "prompt": "x", "cron": "0 14 * * 5"}));
+    }
+    call(&engine, "schedule.run", json!({"id": day}));
+    assert!(engine.wait_for(std::time::Duration::from_secs(20), |s| s.schedules.iter().any(|x| x.last_result.is_some())), "the overview ran");
+    call(&engine, "chat.close", json!({}));
+    let (mut h, tx) = open(&engine, screen, omarchy);
+    settle(&mut h, &at("Büroalltag"), |h| label(h, "Dein Tag") && label(h, "Mehr Funktionen") && label(h, "08:10"));
+    check(&mut h, &at("Büroalltag"));
+
+    common::press_until(&mut h, "Geplant", "the area unfolds", |h| label(h, "Neuer Zeitplan"));
+    settle(&mut h, &at("Büroalltag, Geplant offen"), |h| label(h, "Neuer Zeitplan"));
+    check(&mut h, &at("Büroalltag, Geplant offen"));
+    common::press_until(&mut h, "Mehr Funktionen", "the menu opens", |h| label(h, "Seitenleiste anpassen"));
+    settle(&mut h, &at("Mehr Funktionen"), |h| label(h, "Archiv und Papierkorb"));
+    check(&mut h, &at("Mehr Funktionen"));
+    h.key_press(egui::Key::Escape);
+    settle(&mut h, &at("Mehr Funktionen zu"), |h| !label(h, "Seitenleiste anpassen"));
+
+    // The composer with every mark, then its menu; the voice mode in place of model and send.
+    call(&engine, "chat.set_sources", json!({"tools": false, "web": false}));
+    call(&engine, "chat.set_style", json!({"style": "explanatory"}));
+    settle(&mut h, &at("Marken"), |h| label(h, "Quellen 3 von 4") && label(h, "Stil: Erklärend"));
+    check(&mut h, &at("Marken"));
+    common::press_until(&mut h, "Anhängen und einstellen", "the menu opens", |h| label(h, "Webseite anhängen"));
+    settle(&mut h, &at("Plus-Menü"), |h| label(h, "Etwas erstellen"));
+    check(&mut h, &at("Plus-Menü"));
+    for (row, inside) in [("Quellen", "Was dieser Chat nutzen darf"), ("Antwortstil", "Formell"), ("Etwas erstellen", "Leeres Dokument")] {
+        common::press_until(&mut h, row, "its page opens", |h| label(h, inside));
+        settle(&mut h, &at(row), |h| label(h, inside));
+        check(&mut h, &at(&format!("Plus-Menü › {row}")));
+        common::press_until(&mut h, row, "back", |h| label(h, "Webseite anhängen"));
+    }
+    h.key_press(egui::Key::Escape);
+    settle(&mut h, &at("Plus-Menü zu"), |h| !label(h, "Webseite anhängen"));
+    engine.use_test_audio().unwrap();
+    call(&engine, "voice.mode", json!({}));
+    settle(&mut h, &at("Büroalltag, Sprachmodus"), |h| label(h, "Sprachmodus beenden") && label(h, "Fertig gesprochen"));
+    check(&mut h, &at("Büroalltag, Sprachmodus"));
+    call(&engine, "voice.mode", json!({"on": false}));
+
+    // A chat next to a panel: the marks get a row of their own.
+    call(&engine, "view.set", json!({"view": "teaching"}));
+    call(&engine, "chat.send", json!({"text": "Stundenablauf Photosynthese"}));
+    call(&engine, "artifact.create", json!({"kind": "document", "content": "# Elternbrief\n\nLiebe Eltern"}));
+    settle(&mut h, &at("Unterricht, Chat + Dokument"), |h| label(h, "Im Chat") && label(h, "Stil: Erklärend") && h.state().panel_layout().artifact.is_some());
+    check(&mut h, &at("Unterricht, Chat + Dokument"));
+    call(&engine, "artifact.close", json!({}));
+    call(&engine, "chat.close", json!({}));
+    settle(&mut h, &at("Unterricht"), |h| label(h, "Lern-App") && label(h, "Zuletzt bearbeitet") && h.state().panel_layout().artifact.is_none());
+    check(&mut h, &at("Unterricht"));
+    for (area, inside) in [("Projekte", "Neues Projekt"), ("Erstellen", "Mit KI erstellen")] {
+        common::press_until(&mut h, area, "the area unfolds", |h| label(h, inside));
+        settle(&mut h, &at(area), |h| label(h, inside));
+        check(&mut h, &at(&format!("Unterricht, {area} offen")));
+    }
+    show(&mut h, &tx, "view");
+    settle(&mut h, &at("Einstellungen › Ansicht"), |h| label(h, "Im Eingabefeld"));
+    check(&mut h, &at("Einstellungen › Ansicht"));
+    show(&mut h, &tx, "view_question");
+    settle(&mut h, &at("Frage nach der Ansicht"), |h| label(h, "Für den Büroalltag"));
+    check(&mut h, &at("Frage nach der Ansicht"));
+    drop(h);
+
+    // Half a window: the sidebar is folded, cards stack.
+    for view in ["office", "teaching"] {
+        call(&engine, "view.set", json!({"view": view}));
+        call(&engine, "chat.set_style", json!({"style": "explanatory"}));
+        let (mut h, tx) = open(&engine, (640.0, screen.1, screen.2), omarchy);
+        let what = at(&format!("schmal, {view}"));
+        settle(&mut h, &what, |h| label(h, "Stil: Erklärend"));
+        check(&mut h, &what);
+        show(&mut h, &tx, "view_question");
+        settle(&mut h, &what, |h| label(h, "Später entscheiden"));
+        check(&mut h, &format!("{what}, Frage"));
+    }
+}
+
+#[test]
+fn layout_gate_views_modern() {
+    for screen in SCREENS {
+        gate_views("modern-light", screen, &OmarchyTheme::none());
+    }
+}
+
+#[test]
+fn layout_gate_views_glas() {
+    for screen in SCREENS {
+        gate_views("glas-dark", screen, &OmarchyTheme::none());
+    }
 }
 
 #[test]

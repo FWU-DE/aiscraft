@@ -192,7 +192,7 @@ pub struct SettingsView {
 }
 
 /// The parts of the settings, as `app.settings` and `ui.show` name them.
-pub const SETTINGS_TABS: [&str; 10] = ["backends", "connectors", "schedules", "skills", "vault", "privacy", "usage", "memory", "appearance", "about"];
+pub const SETTINGS_TABS: [&str; 11] = ["view", "backends", "connectors", "schedules", "skills", "vault", "privacy", "usage", "memory", "appearance", "about"];
 
 /// Work running in the background (#69).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -599,6 +599,18 @@ pub struct Settings {
     /// The person has picked a look (or closed the question) once; until then the welcome
     /// dialog asks on start.
     pub look_chosen: bool,
+    /// Ansicht (#303), one of [`crate::VIEWS`]: "office", "teaching" or "all"; changed with
+    /// `view.set`, as are the areas and switches below.
+    pub view: String,
+    /// The person has chosen a view, or used the app before there were views; until then the
+    /// first start may ask.
+    pub view_chosen: bool,
+    /// The areas the sidebar shows.
+    pub view_areas: crate::ViewAreas,
+    /// The composer shows every switch instead of keeping them in the plus menu.
+    pub all_controls: bool,
+    /// The one-time offer to put „Erstellen“ into the sidebar was answered (#303).
+    pub create_hint_done: bool,
     /// „Namen schützen“ was set up once (`privacy.onboarding_done`, #73); until then switching
     /// protection on opens the setup.
     pub privacy_onboarded: bool,
@@ -711,6 +723,11 @@ impl Default for Settings {
             transparency: "gradient".into(),
             wait_animation: "mix".into(),
             look_chosen: false,
+            view: "all".into(),
+            view_chosen: false,
+            view_areas: crate::ViewAreas::default(),
+            all_controls: true,
+            create_hint_done: false,
             privacy_onboarded: false,
             memory: true,
             zoom: 1.0,

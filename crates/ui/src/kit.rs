@@ -191,7 +191,7 @@ pub fn section(ui: &mut Ui, t: &Tokens, label: &str, plus: Option<&str>) -> Opti
 pub fn side_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool) -> Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-    paint_side_item(ui, t, icon, label, active, rect, &resp, false);
+    paint_side_item(ui, t, Some(icon), label, active, rect, &resp, false);
     resp
 }
 
@@ -201,9 +201,24 @@ pub fn side_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool)
 pub fn side_fold_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool, open: bool) -> Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-    paint_side_item(ui, t, icon, label, active, rect, &resp, true);
+    paint_side_item(ui, t, Some(icon), label, active, rect, &resp, true);
     let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     arrow.paint(ui.painter(), side_more_rect(rect).center(), 15.0, t.side_muted);
+    resp
+}
+
+/// An area of a slim view's sidebar (#303): icon, label and how many it holds; open, an arrow
+/// down says that its entries follow.
+pub fn side_area_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, count: usize, active: bool, open: bool) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+    paint_side_item(ui, t, Some(icon), label, active, rect, &resp, true);
+    let at = side_more_rect(rect).center();
+    if open {
+        Icon::ChevronDown.paint(ui.painter(), at, 15.0, t.side_muted);
+    } else if count > 0 {
+        ui.painter().text(at, egui::Align2::CENTER_CENTER, count.to_string(), font(13.5, theme::SEMIBOLD), t.side_text2);
+    }
     resp
 }
 
@@ -220,7 +235,7 @@ pub fn side_label_right(row: Rect, more: bool) -> f32 {
 /// A chat's row in the sidebar: like [`side_item`], with a „…“ button (named `name`) on the
 /// right while the row is hovered, focused or active, or its menu is open (#123). The title is
 /// shortened before the button, never under it. Returns the row and, when shown, the button.
-pub fn side_chat_item(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool, name: &str) -> (Response, Option<Response>) {
+pub fn side_chat_item(ui: &mut Ui, t: &Tokens, icon: Option<Icon>, label: &str, active: bool, name: &str) -> (Response, Option<Response>) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let more_id = resp.id.with("more");
@@ -259,7 +274,7 @@ pub fn hidden_side_rows(ctx: &egui::Context) -> Vec<Rect> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_side_item(ui: &Ui, t: &Tokens, icon: Icon, label: &str, active: bool, rect: Rect, resp: &Response, more: bool) {
+fn paint_side_item(ui: &Ui, t: &Tokens, icon: Option<Icon>, label: &str, active: bool, rect: Rect, resp: &Response, more: bool) {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     if !ui.clip_rect().contains_rect(rect) {
         ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(hidden_rows_id()).push(rect));
@@ -282,15 +297,19 @@ fn paint_side_item(ui: &Ui, t: &Tokens, icon: Icon, label: &str, active: bool, r
     let fg = if active { t.side_active_text } else { t.side_text2 };
     let ic = if active {
         t.side_active_text
-    } else if icon == Icon::Folder {
+    } else if icon == Some(Icon::Folder) {
         t.side_muted
     } else {
         t.side_text2
     };
-    icon.paint(p, pos2(rect.left() + 12.0 + 8.5, rect.center().y), 17.0, ic);
+    // Without an icon (the plain chat list of a slim view, #303) the label starts where icons do.
+    let x = rect.left() + if icon.is_some() { 41.0 } else { 12.0 };
+    if let Some(icon) = icon {
+        icon.paint(p, pos2(rect.left() + 12.0 + 8.5, rect.center().y), 17.0, ic);
+    }
     let family = if active { theme::SEMIBOLD } else { "" };
-    let g = line(ui, label, font(14.5, family), fg, side_label_right(rect, more) - (rect.left() + 41.0));
-    p.galley(pos2(rect.left() + 41.0, rect.center().y - g.size().y / 2.0), g, fg);
+    let g = line(ui, label, font(14.5, family), fg, side_label_right(rect, more) - x);
+    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, fg);
 }
 
 /// A small key cap ("Strg K").

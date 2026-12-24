@@ -73,6 +73,7 @@ mod trust;
 mod update;
 mod usage;
 mod vault;
+mod view;
 mod voice;
 pub mod voice_mode;
 mod whats_new;
@@ -123,6 +124,7 @@ pub use tasks::{
 pub use tools::{obsidian_vaults, presets as connector_presets};
 pub use update::{CURRENT_VERSION, finish_update_helper};
 pub use vault::{EntryInfo as VaultEntry, totp_at};
+pub use view::{VIEWS, ViewAreas};
 pub use whats_new::{CHANGELOG, ChangelogSection, WhatsNew, changelog};
 pub use windows::{DetachedView, WindowPlace};
 
@@ -835,10 +837,12 @@ impl Ctx {
 
     fn load(&self) -> Result<()> {
         let (mut backends, conversations, trash, projects, memory, settings, artifacts) = self.store(|st| {
-            let settings: Settings = st.setting("settings")?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            let stored = st.setting("settings")?;
+            let mut settings: Settings = stored.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
             // Archived chats come along (marked), so they open and are found by title (#77).
             let mut conversations = st.conversations(500)?;
             conversations.extend(st.archived_conversations(2000)?);
+            view::keep_for_existing(&mut settings, stored.as_ref(), !conversations.is_empty());
             Ok((st.backends()?, conversations, st.trashed_conversations(2000)?, st.projects()?, st.memory()?, settings, st.artifacts()?))
         })?;
         if backends.is_empty() {
@@ -972,6 +976,8 @@ mod schedule_tests;
 mod tool_images_tests;
 #[cfg(test)]
 mod update_tests;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(test)]
 pub(crate) fn chat_system_prompt_for_test(c: &Ctx, conv: &aiscraft_core::Conversation, send: bool, takes: bool) -> Option<String> {

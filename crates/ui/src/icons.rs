@@ -141,10 +141,18 @@ pub enum Icon {
     House,
     /// `wand-sparkles`
     Wand,
+    /// `bot`
+    Bot,
+    /// `layers`
+    Layers,
+    /// `layout-grid`
+    Grid,
+    /// `shield-check`
+    Shield,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 67] = [
+    pub const ALL: [Icon; 71] = [
         Icon::Plus,
         Icon::Search,
         Icon::Folder,
@@ -212,6 +220,10 @@ impl Icon {
         Icon::ListChecks,
         Icon::House,
         Icon::Wand,
+        Icon::Bot,
+        Icon::Layers,
+        Icon::Grid,
+        Icon::Shield,
     ];
 
     pub fn char(self) -> char {
@@ -283,6 +295,10 @@ impl Icon {
             Icon::ListChecks => '\u{E1D0}',
             Icon::House => '\u{E0F5}',
             Icon::Wand => '\u{E357}',
+            Icon::Bot => '\u{E1BB}',
+            Icon::Layers => '\u{E529}',
+            Icon::Grid => '\u{E0FF}',
+            Icon::Shield => '\u{E1FF}',
         }
     }
 

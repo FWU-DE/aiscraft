@@ -30,6 +30,7 @@
 //! `--demo-vertex` adds a local stand-in for Google Vertex AI (service account, model checks).
 //! `--demo-update` hands the update check a made-up newer release (no request to GitHub) and
 //! checks, so the hint shows (`["ui.show", {"what": "about"}]` for the settings part).
+//! `--demo-voice` shows the voice mode as if it listened (no microphone).
 //! The engine runs in memory; nothing touches your real data.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
@@ -635,6 +636,13 @@ fn main() {
             "html_url": "https://github.com/FWU-DE/aiscraft/releases/tag/v9.0.0", "body": "## Neu\n\n- Startseite\n- Bilder in AIS.chat", "assets": []}]);
         engine.set_update_feed(Ok(release.to_string())).unwrap();
         engine.call("app.check_update", json!({})).unwrap();
+    }
+    // `--demo-voice`: the voice mode as if it listened; no microphone opens.
+    if args.iter().any(|a| a == "--demo-voice") {
+        engine.use_test_audio().unwrap();
+        // It needs a service with transcription; this one is never asked.
+        engine.call("backend.add", json!({"kind": "openai", "name": "Sprache", "base_url": "http://127.0.0.1:9/v1", "secret": "demo"})).unwrap();
+        engine.call("voice.mode", json!({})).unwrap();
     }
     // `--demo-update-install`: the hint with „Jetzt aktualisieren“; `--demo-update-progress`: an
     // update downloading (#125). Nothing is downloaded.

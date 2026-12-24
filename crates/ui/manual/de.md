@@ -10,7 +10,7 @@ AIS.ChatCraft ist kein offizielles Werkzeug des AIS.chat-Teams, sondern ein Comm
 2. **Modell wählen.** Im Eingabefeld auf das Modell klicken.
 3. **Schreiben.** Enter sendet, Umschalt+Enter macht eine neue Zeile.
 
-Beim ersten Start führt dich ein **Einrichtungsassistent** durch: Erst wählst du das Aussehen, dann, welche Dienste du nutzen möchtest (AIS.chat, Claude über Abo oder API, OpenAI, Google Vertex AI, Ollama, LM Studio) und ob CollabHub als Konnektor dazukommt (Adresse der Instanz, vorgeschlagen ist https://collabhub.pansophia.de; angemeldet wird im Browser). Was AIS.ChatCraft schon auf dem Rechner findet (die Claude-CLI, ein laufendes Ollama oder LM Studio), ist vorausgewählt. Danach richtest du jeden gewählten Dienst nacheinander ein (anmelden, Schlüssel eingeben oder einfach hinzufügen); jeder Schritt lässt sich überspringen. Am Ende wählst du, mit welchem Dienst neue Chats starten. Den Assistenten startest du jederzeit erneut unter **Einstellungen › Dienste › Einrichtungsassistent starten …**.
+Beim ersten Start führt dich ein **Einrichtungsassistent** durch: Erst wählst du das Aussehen, dann, wofür du AIS.ChatCraft vor allem nutzt (siehe „Ansichten“), dann, welche Dienste du nutzen möchtest (AIS.chat, Claude über Abo oder API, OpenAI, Google Vertex AI, Ollama, LM Studio) und ob CollabHub als Konnektor dazukommt (Adresse der Instanz, vorgeschlagen ist https://collabhub.pansophia.de; angemeldet wird im Browser). Was AIS.ChatCraft schon auf dem Rechner findet (die Claude-CLI, ein laufendes Ollama oder LM Studio), ist vorausgewählt. Danach richtest du jeden gewählten Dienst nacheinander ein (anmelden, Schlüssel eingeben oder einfach hinzufügen); jeder Schritt lässt sich überspringen. Am Ende wählst du, mit welchem Dienst neue Chats starten. Den Assistenten startest du jederzeit erneut unter **Einstellungen › Dienste › Einrichtungsassistent starten …**.
 
 Weitere Dienste (OpenRouter, AIS.chat API, eigene Server …) fügst du unter **Einstellungen › Dienste** hinzu.
 
@@ -18,7 +18,7 @@ Weitere Dienste (OpenRouter, AIS.chat API, eigene Server …) fügst du unter **
 
 ### Startseite
 
-Ist kein Chat offen, zeigt AIS.ChatCraft die Startseite: oben das Eingabefeld (Schreiben beginnt einen neuen Chat), darunter Karten. In „Modern“, „Glas“ und „Omarchy“ begrüßt dich die Startseite mit Datum und Namen (aus der AIS.chat-Anmeldung, sonst aus dem Benutzerkonto des Rechners).
+So sieht sie in der Ansicht „Alles“ aus; die kürzeren stehen unter „Ansichten“. Ist kein Chat offen, zeigt AIS.ChatCraft die Startseite: oben das Eingabefeld (Schreiben beginnt einen neuen Chat), darunter Karten. In „Modern“, „Glas“ und „Omarchy“ begrüßt dich die Startseite mit Datum und Namen (aus der AIS.chat-Anmeldung, sonst aus dem Benutzerkonto des Rechners).
 
 - **Vorschläge** (Modern, Glas, Omarchy): Stundenentwurf, Arbeitsblatt, Elternbrief und Quiz; ein Klick schreibt einen Anfang ins Eingabefeld, den du anpasst und abschickst.
 - **Zuletzt bearbeitet** (Modern, Glas, Omarchy): die drei Chats, Dokumente oder Whiteboards, an denen du zuletzt gearbeitet hast.
@@ -30,6 +30,22 @@ Ist kein Chat offen, zeigt AIS.ChatCraft die Startseite: oben das Eingabefeld (S
 **Chat schließen:** das × oben rechts im Chat (in Modern, Glas und Omarchy im Menü ⋯ oben rechts), Esc bei leerem Eingabefeld oder „Chat schließen“ in den Befehlen (Strg+K). Der Chat bleibt in der Seitenleiste.
 
 **Fenster schließen:** Jedes Fenster, das sich öffnet (Einstellungen, Fragen, Dialoge, das Handbuch, ein Beleg), schließt mit dem × oben rechts, mit Esc oder mit einem Klick daneben.
+
+## Ansichten
+
+Eine Ansicht legt fest, was du zuerst siehst. Beim ersten Start fragt AIS.ChatCraft, wofür du es vor allem nutzt; wechseln kannst du jederzeit unter **Einstellungen › Ansicht**. Wer AIS.ChatCraft schon vorher hatte, bleibt bei „Alles“ und wird nicht gefragt.
+
+- **Büroalltag:** In der Seitenleiste stehen Start, Geplant, Bots und deine Chats. Die Startseite zeigt **Dein Tag** und **Geplant**.
+- **Unterricht:** In der Seitenleiste stehen Start, Erstellen, Entdecken, Projekte und deine Chats. Auf der Startseite wählst du Arbeitsblatt, H5P-Quiz oder Lern-App und schreibst danach das Thema; darunter steht, was du zuletzt erstellt hast.
+- **Alles:** alle Bereiche und alle Schalter, wie bisher.
+
+**Ausgeblendet heißt nicht abgeschaltet.** Zeitpläne laufen weiter, die Suche (Strg+K) findet alles, und Freigaben, laufende und gescheiterte Aufgaben siehst du in jeder Ansicht. Was deine Seitenleiste nicht zeigt, steht unten unter **Mehr Funktionen**; ein Klick zeigt den Bereich, bis du einen anderen aufklappst. Dauerhaft ein- und ausblenden kannst du jeden Bereich einzeln unter **Einstellungen › Ansicht**.
+
+**Wartet auf dich** steht auf der Startseite, wenn eine Aktion deine Freigabe braucht oder ein Bot etwas gefragt hat, das Älteste zuerst.
+
+**Dein Tag** zeigt das letzte Ergebnis eines Zeitplans: des ersten mit „Tagesüberblick“ im Titel, sonst des ersten, der täglich oder werktags läuft. Darunter steht, aus welchem Zeitplan es kommt und von wann es ist. Gibt es noch keinen, verbindest du hier Kalender und Mail und legst danach den Tagesüberblick an.
+
+**Eingabefeld:** In „Büroalltag“ und „Unterricht“ stecken Anhänge, Quellen, Antwortstil, „Namen schützen“, der Sprachmodus und „Etwas erstellen“ im Menü **+**. Was du davon änderst, steht als Marke neben dem Plus, etwa „Namen geschützt“ oder „Stil: Knapp“. Ein Klick auf die Marke öffnet die Auswahl, das × stellt sie zurück. Willst du alle Schalter direkt sehen, schalte **Alle Schalter zeigen** ein.
 
 ## Anmelden
 

@@ -143,17 +143,22 @@ pub fn toggle(ui: &mut Ui, t: &Tokens, on: &mut bool, name: &str) -> Response {
         *on = !*on;
         r.mark_changed();
     }
-    let p = ui.painter();
     let k = ui.ctx().animate_bool(r.id, *on);
-    if *on {
+    paint_toggle(ui, t, rect, *on, k);
+    r
+}
+
+/// The switch itself, its knob at `k` (0 off, 1 on). Off it stands out by 3:1 in every look.
+pub fn paint_toggle(ui: &Ui, t: &Tokens, rect: egui::Rect, on: bool, k: f32) {
+    let p = ui.painter();
+    if on {
         crate::kit::accent_fill(p, rect, CornerRadius::same(13), t);
     } else {
-        p.rect_filled(rect, CornerRadius::same(13), t.opaque(t.border));
+        p.rect_filled(rect, CornerRadius::same(13), crate::slim::CONTROL_EDGE);
     }
     let x = egui::lerp((rect.left() + 13.0)..=(rect.right() - 13.0), k);
     p.circle_filled(egui::pos2(x, rect.center().y + 1.0), 10.0, Color32::from_black_alpha(40));
     p.circle_filled(egui::pos2(x, rect.center().y), 10.0, Color32::WHITE);
-    r
 }
 
 /// The notification bell, drawn (the emoji bell in the bundled font is small and tilted), with
