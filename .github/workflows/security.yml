@@ -1,7 +1,9 @@
 name: Security
 
 # Security review as a quality gate (AGENTS.md §6, „Security review“). The job names `cargo-deny`,
-# `zizmor`, `gitleaks` and `codeql` are stable: branch protection lists them as required checks.
+# `zizmor` and `gitleaks` are stable, so branch protection can list them as required checks.
+# CodeQL is not here: GitHub's own setup runs it (Settings › Code security, since 2026-12-22). It
+# cannot run beside a CodeQL job of ours, and this whole workflow was off while it had one.
 # `ai-review` is optional and only runs when the ANTHROPIC_API_KEY secret exists.
 #
 # Rules for this file (zizmor checks them): every action pinned to a full commit SHA with the
@@ -98,27 +100,6 @@ jobs:
           fi
           # shellcheck disable=SC2086 # an empty $range means "everything"
           "$RUNNER_TEMP/gitleaks" git . --config .gitleaks.toml --redact --no-banner --verbose $range
-
-  codeql:
-    name: codeql
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      # Results go to the repository's code scanning; only this job may write them.
-      security-events: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        with:
-          languages: rust, actions
-          build-mode: none
-          queries: security-extended
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        with:
-          category: codeql
 
   # Optional: Claude reviews the pull request's diff for security problems and comments on it.
   # Runs only for pull requests from this repository (a fork never sees the secret) and only when
