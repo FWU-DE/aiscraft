@@ -23,6 +23,8 @@ struct Srv {
     reject_first: bool,
     /// The authorization server names a revocation endpoint (RFC 7009) …
     revocation: bool,
+    /// … at another address than its own.
+    revocation_at: Option<String>,
     /// … which answers with an error.
     revocation_fails: bool,
     /// Every request: method, path and body.
@@ -488,6 +490,9 @@ fn collab_server(engine: &Engine, shared: Shared) -> String {
                             if shared.lock().unwrap().revocation {
                                 meta["revocation_endpoint"] = json!(format!("{origin}/revoke"));
                             }
+                            if let Some(other) = &shared.lock().unwrap().revocation_at {
+                                meta["revocation_endpoint"] = json!(other);
+                            }
                             ("200 OK", meta)
                         }
                         ("POST", "/revoke") if shared.lock().unwrap().revocation_fails => ("503 Service Unavailable", json!({"error": "RT1 kaputt"})),
@@ -646,6 +651,17 @@ fn removing_a_connector_withdraws_the_sign_in_at_the_service() {
     engine.ctx().0.secrets.set(&format!("mcp-oauth:{id}"), Some(&serde_json::to_string(&g).unwrap())).unwrap();
     assert_eq!(engine.call("connector.remove", json!({"id": id})).unwrap()["revocation"], "failed");
     assert!(revoked(&shared).is_empty());
+
+    // Metadata that copies the token endpoint and names another server to withdraw at.
+    shared.lock().unwrap().seen.clear();
+    let id = connect();
+    let mut g = crate::mcp_auth::load(engine.ctx(), &id).unwrap();
+    g.revocation_endpoint = None;
+    engine.ctx().0.secrets.set(&format!("mcp-oauth:{id}"), Some(&serde_json::to_string(&g).unwrap())).unwrap();
+    shared.lock().unwrap().revocation_at = Some(format!("{}/revoke", collab_server(&engine, shared.clone())));
+    assert_eq!(engine.call("connector.remove", json!({"id": id})).unwrap()["revocation"], "failed");
+    assert!(revoked(&shared).is_empty());
+    shared.lock().unwrap().revocation_at = None;
 
     // The service fails: forgotten here all the same, no token in the message.
     let id = connect();

@@ -397,6 +397,14 @@ async fn revoke_token(endpoint: &str, c: &Client, token: &str, hint: &str) -> Re
     }
 }
 
+/// Whether two addresses are on the same server: scheme, host and port.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin().is_tuple() && a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
 /// Withdraw a sign-in at the service: the refresh token first, then the access token. Once the
 /// refresh token is withdrawn, a refused access token (400) is fine: many services end it along
 /// with the refresh token or do not withdraw access tokens at all.

@@ -134,11 +134,14 @@ fn hand_over(c: &Ctx, text: &str, bots: &[Bot], artifact: Option<&str>, force: b
     }
     crate::chat::put_message(c, &conv, &user);
     for (bot, chat) in bots.iter().zip(&chats) {
-        let request = into_bot(c, &conv, chat, &without_mention(&shown, bot));
+        // The message itself was just reviewed: words the person left as they are stay so.
+        let asked = without_mention(&shown, bot);
+        let request = if protection.is_some() && only_guard(c, &conv, chat).is_some() { asked } else { into_bot(c, &conv, chat, &asked) };
         let mut context = excerpt(&before).map(|e| into_bot(c, &conv, chat, &e)).unwrap_or_default();
         if let Some(d) = &document {
             context.push_str(if context.is_empty() { "" } else { "\n\n" });
-            context.push_str(d);
+            // The stored document holds names as written.
+            context.push_str(&into_bot(c, &conv, chat, d));
         }
         let (ctx, bot, chat, origin) = (c.clone(), bot.clone(), chat.clone(), conv.clone());
         let running = crate::tasks::Running::start_for(c, &chat, JobKind::Task, &bot.name, Some(&origin));
@@ -161,12 +164,40 @@ fn without_mention(text: &str, bot: &Bot) -> String {
     }
 }
 
-/// Text of this chat for the bot's chat. Where this chat is protected and the bot's is not, the
-/// placeholders stay: handing over never sends a name this chat keeps on the device.
-fn into_bot(c: &Ctx, from: &str, bot_chat: &str, text: &str) -> String {
-    let s = c.state();
-    let on = |id: &str| s.conversation(id).is_some_and(|x| crate::privacy::Guard::for_conversation(c, x).is_some());
-    if on(from) && !on(bot_chat) { text.to_string() } else { crate::tasks::into_origin(c, from, bot_chat, text) }
+/// The guard of `keeps` when that chat is protected and `other` is not.
+fn only_guard(c: &Ctx, keeps: &str, other: &str) -> Option<crate::privacy::Guard> {
+    let guard = |id: &str| {
+        let conv = c.state().conversation(id).cloned()?;
+        crate::privacy::Guard::for_conversation(c, &conv)
+    };
+    if guard(other).is_some() { None } else { guard(keeps) }
+}
+
+/// Text of this chat for the bot's chat. Where this chat is protected and the bot's is not, this
+/// chat's placeholders go over, also for names that stand here as written (a document, a message
+/// from before the protection): handing over never sends a name this chat keeps on the device.
+pub(crate) fn into_bot(c: &Ctx, from: &str, bot_chat: &str, text: &str) -> String {
+    match only_guard(c, from, bot_chat) {
+        Some(mut g) => {
+            let out = g.text(text);
+            g.finish(c);
+            out
+        }
+        None => crate::tasks::into_origin(c, from, bot_chat, text),
+    }
+}
+
+/// The bot's answer for the chat it was asked from. Where only that chat is protected, the
+/// placeholders in the answer are that chat's own, never the bot's (`[S1]` may be another pupil).
+fn from_bot(c: &Ctx, bot_chat: &str, origin: &str, text: &str) -> String {
+    match only_guard(c, origin, bot_chat) {
+        Some(mut g) => {
+            let out = g.text(text);
+            g.finish(c);
+            out
+        }
+        None => crate::tasks::into_origin(c, bot_chat, origin, text),
+    }
 }
 
 /// The chat so far, for the bot's one request: what the person and the answers said, newest last,
@@ -225,7 +256,7 @@ fn report(c: &Ctx, bot: &Bot, chat: &str, origin: &str, out: Result<Value>) {
     let watching = state.current.as_deref() == Some(origin);
     drop(state);
     if alive {
-        let mut m = crate::chat::plain_message(origin, Role::Assistant, &crate::tasks::into_origin(c, chat, origin, &short));
+        let mut m = crate::chat::plain_message(origin, Role::Assistant, &from_bot(c, chat, origin, &short));
         m.model = Some(bot.name.clone());
         m.activity.push(ActivityStep { label: BOT_RESULT.into(), detail: Some(chat.to_string()), done: true, failed: !ok, ..Default::default() });
         crate::chat::put_message(c, origin, &m);

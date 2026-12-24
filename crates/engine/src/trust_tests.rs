@@ -334,6 +334,9 @@ fn a_trusted_connector_runs_without_asking_but_not_deleting_forbidden_or_unatten
         if !is_trust_check(body) {
             return text("x");
         }
+        if action_args(body).contains("kaputt") {
+            return text("keine Antwort");
+        }
         let forbid = action_args(body).contains("eltern");
         text(&json!({"covered": false, "source": "", "terms": [], "forbidden": if forbid { vec!["rule:1"] } else { vec![] }, "reason": "-"}).to_string())
     }) else {
@@ -361,18 +364,18 @@ fn a_trusted_connector_runs_without_asking_but_not_deleting_forbidden_or_unatten
     engine.call("trust.rule_add", json!({"kind": "forbid", "text": "nie Mails an Eltern senden"})).unwrap();
     let (text_out, err, outcome) = engine.block_on(crate::tools::run(engine.ctx(), "conv", &call(&notify, json!({"an": "eltern@schule.de"})), &ev, true));
     assert!(err && outcome == "denied" && text_out.contains("nie Mails an Eltern senden"), "{text_out}");
-    // Deleting still asks.
-    let (tx, rx) = std::sync::mpsc::channel();
-    {
-        let (e2, c2) = (engine.clone(), call(&fail, json!({})));
+    // Deleting still asks, and so does an action the prohibitions could not be checked for.
+    for c2 in [call(&fail, json!({})), call(&notify, json!({"termin": "kaputt"}))] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e2 = engine.clone();
         std::thread::spawn(move || {
             let _ = tx.send(e2.block_on(crate::tools::run(e2.ctx(), "conv", &c2, &crate::trust::Evidence::default(), true)));
         });
+        assert!(engine.wait_for(std::time::Duration::from_secs(30), |s| !s.approvals.is_empty()), "it asks");
+        let a = engine.state().approvals[0].clone();
+        engine.call("tool.answer", json!({"id": a.id, "allow": false})).unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap().2, "denied");
     }
-    assert!(engine.wait_for(std::time::Duration::from_secs(30), |s| !s.approvals.is_empty()), "a deleting tool asks");
-    let a = engine.state().approvals[0].clone();
-    engine.call("tool.answer", json!({"id": a.id, "allow": false})).unwrap();
-    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap().2, "denied");
 
     // Off again, and gone with the connector.
     engine.call("connector.trust", json!({"id": conn.id, "allow": false})).unwrap();

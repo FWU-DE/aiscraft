@@ -1639,6 +1639,17 @@ fn usage_report_and_monthly_limit() {
     assert_eq!(err.kind, aiscraft_core::ErrorKind::Refused);
     assert!(engine.state().notices.iter().any(|n| n.action.as_ref().is_some_and(|a| a.params["force"] == true)), "offers to send anyway");
     engine.call("chat.send", json!({"text": "zwei", "force": true})).unwrap();
+    // A server that reports nonsense breaks neither the report nor the limit, in a chat or outside.
+    let conv = engine.state().current.clone().unwrap();
+    let huge = aiscraft_core::Usage { input_tokens: u64::MAX, output_tokens: i64::MAX as u64 };
+    let mut last = engine.ctx().store(|st| st.messages(&conv)).unwrap().pop().unwrap();
+    last.usage = Some(huge);
+    engine.ctx().store(|st| st.save_message(&last)).unwrap();
+    for _ in 0..3 {
+        engine.ctx().store(|st| st.add_usage_call(crate::now_ms(), "b", "m", huge, false)).unwrap();
+    }
+    assert!(crate::usage::month_total(engine.ctx()).unwrap() > 1000);
+    assert_eq!(engine.call("chat.send", json!({"text": "drei"})).unwrap_err().kind, aiscraft_core::ErrorKind::Refused);
 }
 
 /// #291 (as Nod v0.11.3): the usage says what the person asked for and what ran in the

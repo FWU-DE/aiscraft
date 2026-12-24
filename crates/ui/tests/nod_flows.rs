@@ -385,16 +385,22 @@ fn a_bot_is_asked_from_any_chat() {
 
     // „Antworten“ puts the name into the field.
     step_until(&mut h, "both results", |h| h.query_all_by_label("Antworten").count() == 2);
-    // The chat may still scroll to its end, so a click can miss.
-    for _ in 0..50 {
-        if h.query_by_label(goes).is_some() {
+    // While the chat still scrolls to its end the button lies below the visible part, and a click
+    // there would hit the composer's „Erstellen“: click only where the button can be seen.
+    let reply = |h: &egui_kittest::Harness<'static, AisCraftApp>| h.query_all_by_label("Antworten").last().map(|n| n.rect());
+    let mut last = None;
+    for _ in 0..500 {
+        let field = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).last().unwrap().rect();
+        let now = reply(&h).filter(|r| r.bottom() < field.top());
+        if now.is_some() && now == last {
             break;
         }
-        h.query_all_by_label("Antworten").last().unwrap().click();
-        h.run_steps(5);
-        // The scrolling takes time, not frames.
+        last = now;
+        h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    assert!(last.is_some(), "the answer scrolls into view: {}", common::screen(&h));
+    h.query_all_by_label("Antworten").last().unwrap().click();
     step_until(&mut h, "the bot is addressed", |h| h.query_by_label(goes).is_some());
     assert!(h.query_by_label("Neu erzeugen (Strg+R)").is_none(), "this chat's model does not answer for the bot");
 }

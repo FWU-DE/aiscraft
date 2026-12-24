@@ -135,12 +135,12 @@ fn a_sample_plugin_loads_and_its_tool_follows_the_approval_rules() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap().2, "ok");
 
     // Its skill is a hint for fitting requests, marked as coming from the plug-in.
-    let hits = crate::skills::relevant(&ctx, "Schreib einen Elternbrief zum Sportfest", 3, None);
+    let hits = crate::skills::relevant(&ctx, "Schreib einen Elternbrief zum Sportfest", 3, None, &Default::default());
     let hit = hits.iter().find(|s| s.title == "elternbrief").expect("plug-in skill in recall");
     assert!(hit.steps.contains("Termin im Kalender") && hit.steps.contains("Plug-in"), "{}", hit.steps);
     // Switched off, it is gone from recall and tools.
     engine.call("extension.toggle", json!({"name": "schulkalender", "enabled": false})).unwrap();
-    assert!(crate::skills::relevant(&ctx, "Elternbrief schreiben", 3, None).iter().all(|s| s.title != "elternbrief"));
+    assert!(crate::skills::relevant(&ctx, "Elternbrief schreiben", 3, None, &Default::default()).iter().all(|s| s.title != "elternbrief"));
     assert!(!crate::tools::specs(&ctx).iter().any(|t| t.name.starts_with(&conn.id)));
     let _ = std::fs::remove_dir_all(dir);
 }

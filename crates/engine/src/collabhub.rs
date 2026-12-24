@@ -81,10 +81,14 @@ pub fn shareable(kind: ArtifactKind) -> bool {
     matches!(kind, ArtifactKind::Document | ArtifactKind::Board)
 }
 
-/// The connected KI-CollabHub (the one named, or the first that is switched on).
+/// The connected KI-CollabHub: the one named, or the one [`hub_in`] picks, as everywhere else.
 pub(crate) fn hub(c: &Ctx, id: Option<&str>) -> Result<ConnectorView> {
     let s = c.state();
-    let found = s.connectors.iter().filter(|k| is_hub(k)).find(|k| id.is_none_or(|i| k.id == i)).cloned();
+    let found = match id {
+        Some(i) => s.connectors.iter().filter(|k| is_hub(k)).find(|k| k.id == i),
+        None => hub_in(&s),
+    }
+    .cloned();
     match found {
         Some(k) if k.enabled => Ok(k),
         Some(k) => Err(Error::invalid(format!("{} ist ausgeschaltet. Schalte den Konnektor unter Einstellungen › Konnektoren ein.", k.name))),
@@ -124,12 +128,16 @@ fn email_ok(e: &str) -> bool {
 
 /// Call a CollabHub tool; a failed call becomes an error with CollabHub's words (cut short).
 pub(crate) async fn call(c: &Ctx, hub: &ConnectorView, tool: &str, args: Value, detail: String) -> Result<aiscraft_mcp::ToolResult> {
-    let conv = c.state().current.clone().unwrap_or_default();
+    // Matching skills and projects only reads, on its own and for no chat: nobody approved it.
+    let (conv, why) = match tool {
+        "skill_list" | "skill_get" | "project_list" => (String::new(), crate::action_log::Why::ReadOnly),
+        _ => (c.state().current.clone().unwrap_or_default(), crate::action_log::Why::Approved),
+    };
     let label = format!("{} · {tool}", hub.name);
     let client = match crate::tools::client(c, &hub.id).await {
         Ok(cl) => cl,
         Err(e) => {
-            crate::action_log::tool(c, &conv, &label, detail, &crate::action_log::Why::Approved, "error");
+            crate::action_log::tool(c, &conv, &label, detail, &why, "error");
             return Err(Error::network(format!("{} nicht erreichbar: {}", hub.name, e.message)));
         }
     };
@@ -138,7 +146,7 @@ pub(crate) async fn call(c: &Ctx, hub: &ConnectorView, tool: &str, args: Value, 
         Ok(r) if !r.is_error => "ok",
         _ => "error",
     };
-    crate::action_log::tool(c, &conv, &label, detail, &crate::action_log::Why::Approved, outcome);
+    crate::action_log::tool(c, &conv, &label, detail, &why, outcome);
     let res = res?;
     if res.is_error {
         let why: String = res.text().chars().filter(|ch| !ch.is_control()).take(300).collect();
@@ -414,6 +422,7 @@ pub(crate) async fn share(c: Ctx, p: Value) -> Result<Value> {
     let who = match (link.team, link.people.len()) {
         (true, 0) => "für alle im Team".to_string(),
         (true, n) => format!("für alle im Team und {n} Person{}", if n == 1 { "" } else { "en" }),
+        (false, 0) if put_into.is_some() => "für alle im Projekt".to_string(),
         (false, 0) => "nur für dich".to_string(),
         (false, n) => format!("mit {n} Person{}", if n == 1 { "" } else { "en" }),
     };
