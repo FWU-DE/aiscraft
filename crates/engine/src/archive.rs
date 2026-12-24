@@ -282,6 +282,7 @@ fn purge_command(c: &Ctx, p: &Value) -> Result<Value> {
     for id in &ids {
         notes += purge(c, id, forget)?;
     }
+    empty_log(c);
     Ok(json!({"purged": ids.len(), "notes_forgotten": notes}))
 }
 
@@ -292,6 +293,7 @@ fn empty_trash(c: &Ctx, p: &Value) -> Result<Value> {
     for id in &ids {
         notes += purge(c, id, forget)?;
     }
+    empty_log(c);
     Ok(json!({"purged": ids.len(), "notes_forgotten": notes}))
 }
 
@@ -306,6 +308,31 @@ pub(crate) fn purge_expired(c: &Ctx) {
     }
 }
 
+/// Deleted text also leaves the database's log (#310). If that has to wait, the hourly tidying
+/// does it; the deletion itself is done either way.
+fn empty_log(c: &Ctx) {
+    if let Err(e) = c.store(|st| st.empty_log()) {
+        log::warn!("Protokoll der Datenbank leeren: {e}");
+    }
+}
+
+/// Once per database from before #310, in the background: rewrite the file without the text that
+/// earlier versions deleted but did not overwrite. Saving waits for it meanwhile, nothing fails;
+/// `delay` keeps it from holding up the start.
+pub(crate) fn sweep(c: &Ctx, delay: std::time::Duration) {
+    if !matches!(c.store(|st| st.needs_sweep()), Ok(true)) {
+        return;
+    }
+    let ctx = c.clone();
+    c.spawn(async move {
+        tokio::time::sleep(delay).await;
+        let done = tokio::task::spawn_blocking(move || ctx.store(|st| st.sweep())).await;
+        if let Ok(Err(e)) = done {
+            log::warn!("Reste gelöschter Inhalte entfernen (nächster Versuch beim nächsten Start): {e}");
+        }
+    });
+}
+
 /// What tools returned more than [`TOOL_RESULT_DAYS`] days ago goes for good (#287, at start and
 /// hourly), in every chat, also in the archive and the trash: the text, the connector's pictures
 /// and what a view showed. Messages, answers, documents and notes stay.
@@ -318,6 +345,8 @@ pub(crate) fn expire_tool_results(c: &Ctx) {
             return;
         }
     };
+    // Also for what was deleted elsewhere since the last time (documents, project files, notes).
+    empty_log(c);
     if expired.is_empty() {
         return;
     }

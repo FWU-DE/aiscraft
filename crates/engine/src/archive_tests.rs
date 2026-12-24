@@ -309,3 +309,41 @@ fn archiving_offers_an_undo() {
     engine.call(&undo.command, undo.params).unwrap();
     assert!(!engine.state().conversation(&a).unwrap().archived);
 }
+
+/// #310: a database from before deleted text was overwritten is tidied in the background after
+/// the start, chats stay readable; purging a chat leaves none of its text in the files.
+#[test]
+fn the_file_forgets_what_was_deleted() {
+    let dir = std::env::temp_dir().join(format!("aiscraft-forget-{}", crate::new_id()));
+    let open = || Engine::open(crate::Options { data_dir: Some(dir.clone()), secrets: Some(crate::Secrets::memory()) }).unwrap();
+    let on_disk = |text: &str| {
+        ["aiscraft.db", "aiscraft.db-wal"].iter().any(|f| std::fs::read(dir.join(f)).unwrap_or_default().windows(text.len()).any(|w| w == text.as_bytes()))
+    };
+    let first = open();
+    first.ctx().store(|st| st.set_setting("store_swept", &json!(false))).unwrap();
+    // Chats as an earlier version left them; the next start finds them.
+    for (id, text) in [("weg", "zwetschgenkuchen"), ("bleibt", "apfelstrudel")] {
+        let conv = json!({"id": id, "title": "Rezept", "backend_id": "b", "model_id": "m", "created_at": 1, "updated_at": 1});
+        let conv: aiscraft_core::Conversation = serde_json::from_value(conv).unwrap();
+        let m = crate::chat::plain_message(id, aiscraft_core::Role::User, text);
+        first.ctx().store(|st| st.save_conversation(&conv).and_then(|()| st.save_message(&m))).unwrap();
+    }
+    drop(first);
+
+    let e = open();
+    assert!(e.ctx().store(|st| st.needs_sweep()).unwrap(), "the start does not wait for it");
+    crate::archive::sweep(e.ctx(), std::time::Duration::ZERO);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while e.ctx().store(|st| st.needs_sweep()).unwrap() {
+        assert!(std::time::Instant::now() < until, "tidied in the background");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    assert!(on_disk("zwetschgenkuchen") && on_disk("apfelstrudel"), "tidying keeps every chat");
+    e.call("chat.delete", json!({"id": "weg"})).unwrap();
+    e.call("chat.purge", json!({"id": "weg"})).unwrap();
+    assert!(!on_disk("zwetschgen"));
+    assert_eq!(e.ctx().store(|st| st.search("apfelstrudel", 10)).unwrap().len(), 1);
+    drop(e);
+    let _ = std::fs::remove_dir_all(&dir);
+}

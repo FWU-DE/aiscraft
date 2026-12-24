@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS queued_messages (
 CREATE VIRTUAL TABLE IF NOT EXISTS project_chunks USING fts5(text, file_id UNINDEXED, project_id UNINDEXED, idx UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
 "#;
 
+/// The search indexes. They keep deleted words in their segments unless told otherwise (#310).
+const INDEXES: [&str; 2] = ["messages_fts", "project_chunks"];
+
+/// Setting: the file holds no leftovers from before deleted text was overwritten (#310).
+const SWEPT: &str = "store_swept";
+
 /// Earlier versions of learned skills (#148): one row per replaced version, the skill as JSON.
 /// Created in `Store::init` for databases from before; an added table older versions do not read,
 /// so the schema version stays.
@@ -236,12 +242,23 @@ impl Store {
     }
 
     fn init(db: Connection) -> Result<Self> {
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;").map_err(db_err)?;
+        // `secure_delete`: what is deleted is overwritten with zeros, not only marked as free (#310).
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;").map_err(db_err)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(db_err)?;
         if version > SCHEMA_VERSION {
             return Err(Error::storage("Die Datenbank stammt aus einer neueren AIS.ChatCraft-Version"));
         }
+        let fresh = !db.prepare("SELECT 1 FROM sqlite_master").and_then(|mut st| st.exists([])).map_err(db_err)?;
         db.execute_batch(SCHEMA).map_err(db_err)?;
+        // The same for the search indexes (#310), kept in the file. Every released version brings
+        // an SQLite that reads such an index (3.42 or newer), so the schema version stays.
+        for index in INDEXES {
+            let set: bool =
+                db.prepare(&format!("SELECT 1 FROM {index}_config WHERE k = 'secure-delete' AND v = 1")).and_then(|mut st| st.exists([])).map_err(db_err)?;
+            if !set {
+                db.execute_batch(&format!("INSERT INTO {index}({index}, rank) VALUES ('secure-delete', 1)")).map_err(db_err)?;
+            }
+        }
         // 1 → 2: per-chat sources.
         let has_sources: bool =
             db.prepare("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'sources'").and_then(|mut st| st.exists([])).map_err(db_err)?;
@@ -308,7 +325,37 @@ impl Store {
             db.execute_batch("ALTER TABLE projects ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'").map_err(db_err)?;
         }
         db.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}")).map_err(db_err)?;
-        Ok(Self { db, temp: None, temp_ids: Default::default() })
+        let store = Self { db, temp: None, temp_ids: Default::default() };
+        if fresh {
+            store.set_setting(SWEPT, &Value::Bool(true))?;
+        }
+        Ok(store)
+    }
+
+    // ---- leftovers of deleted text (#310) ---------------------------------------------------
+
+    /// Whether the file may still hold text deleted by a version that did not overwrite it.
+    pub fn needs_sweep(&self) -> Result<bool> {
+        Ok(self.setting(SWEPT)? != Some(Value::Bool(true)))
+    }
+
+    /// Rewrite the file once without the leftovers of earlier deletions: the search indexes drop
+    /// deleted words, then the whole file is built anew. Needs free space of about the size of the
+    /// file; when it fails, nothing is lost and the next start tries again.
+    pub fn sweep(&self) -> Result<()> {
+        for index in INDEXES {
+            self.db.execute_batch(&format!("INSERT INTO {index}({index}) VALUES ('optimize')")).map_err(db_err)?;
+        }
+        self.db.execute_batch("VACUUM").map_err(db_err)?;
+        self.empty_log()?;
+        self.set_setting(SWEPT, &Value::Bool(true))
+    }
+
+    /// Write the log next to the file (`-wal`) into the file and empty it: until then it still
+    /// holds the pages as they were before a deletion.
+    pub fn empty_log(&self) -> Result<()> {
+        let busy: i64 = self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).map_err(db_err)?;
+        if busy != 0 { Err(Error::storage("Datenbank: Das Protokoll ist gerade in Benutzung und wird später geleert.")) } else { Ok(()) }
     }
 
     // ---- backends -------------------------------------------------------------------------
@@ -2064,5 +2111,88 @@ mod tests {
         assert_eq!(s.all_messages("a").unwrap().len(), 1);
         s.delete_conversation("a").unwrap();
         assert!(s.search("Kastanienfest", 10).unwrap().iter().all(|h| h.conversation_id != "a"));
+    }
+
+    /// Whether any file of this database (also the log) contains the text.
+    fn on_disk(path: &Path, text: &str) -> bool {
+        ["", "-wal"].iter().any(|end| {
+            let bytes = std::fs::read(format!("{}{end}", path.display())).unwrap_or_default();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        })
+    }
+
+    /// #310: a deleted chat and an expired tool result are gone from the file, not only from the
+    /// app: from the tables, the search index and the log.
+    #[test]
+    fn deleted_text_is_gone_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("aiscraft-store-secure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("t.db");
+        let s = Store::open(&path).unwrap();
+        assert!(!s.needs_sweep().unwrap(), "a new file has no leftovers");
+        s.save_conversation(&conv("weg", 1)).unwrap();
+        s.save_conversation(&conv("bleibt", 2)).unwrap();
+        for i in 0..40 {
+            // Long enough for overflow pages, too.
+            let text = format!("zwetschgenkuchen{i} {}", "zwetschgenkuchen ".repeat(if i % 10 == 0 { 600 } else { 3 }));
+            s.save_message(&msg("weg", &format!("w{i}"), Role::User, &text)).unwrap();
+            s.save_message(&msg("bleibt", &format!("b{i}"), Role::User, "apfelstrudel")).unwrap();
+        }
+        s.save_message(&msg("bleibt", "tool", Role::Tool, "quittengelee aus der Mail")).unwrap();
+        s.empty_log().unwrap();
+        assert!(on_disk(&path, "zwetschgenkuchen") && on_disk(&path, "quittengelee"), "the check finds what is there");
+
+        s.delete_conversation("weg").unwrap();
+        assert_eq!(s.expire_tool_results(i64::MAX).unwrap().len(), 1);
+        s.empty_log().unwrap();
+        // The index stores words by common prefix: look for the part all of them share.
+        assert!(!on_disk(&path, "zwetschgen"), "the chat");
+        assert!(!on_disk(&path, "quittengelee"), "the tool result");
+        assert!(on_disk(&path, "apfelstrudel"));
+        assert_eq!(s.search("apfelstrudel", 100).unwrap().len(), 40, "the search still works");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #310: a file from a version that only marked pages as free is rewritten once.
+    #[test]
+    fn an_old_file_is_swept_once() {
+        let dir = std::env::temp_dir().join(format!("aiscraft-store-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("t.db");
+        {
+            let s = Store::open(&path).unwrap();
+            // As before: nothing overwritten, no mark.
+            s.db.execute_batch(
+                "PRAGMA secure_delete = OFF;
+                 INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 0);
+                 INSERT INTO project_chunks(project_chunks, rank) VALUES ('secure-delete', 0);",
+            )
+            .unwrap();
+            s.delete_setting(SWEPT).unwrap();
+            for id in ["weg", "bleibt"] {
+                s.save_conversation(&conv(id, 1)).unwrap();
+            }
+            for i in 0..40 {
+                s.save_message(&msg("weg", &format!("w{i}"), Role::User, &"zwetschgenkuchen ".repeat(50))).unwrap();
+            }
+            s.save_message(&msg("bleibt", "b", Role::User, "apfelstrudel")).unwrap();
+            s.delete_conversation("weg").unwrap();
+        }
+        assert!(on_disk(&path, "zwetschgenkuchen"), "the old way leaves it in the file");
+        let s = Store::open(&path).unwrap();
+        assert!(s.needs_sweep().unwrap());
+        s.sweep().unwrap();
+        assert!(!s.needs_sweep().unwrap());
+        assert!(!on_disk(&path, "zwetschgen"));
+        assert_eq!(s.search("apfelstrudel", 10).unwrap().len(), 1);
+        assert_eq!(s.messages("bleibt").unwrap().len(), 1);
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert!(!s.needs_sweep().unwrap(), "only once");
+        let secure: i64 = s.db.query_row("PRAGMA secure_delete", [], |r| r.get(0)).unwrap();
+        assert_eq!(secure, 1);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
