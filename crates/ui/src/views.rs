@@ -47,6 +47,8 @@ impl AisCraftApp {
         // else the connector's.
         let named = view_title(view.structured.as_ref());
         let title = named.as_ref().map(|x| format!("„{x}“")).unwrap_or_else(|| source.clone());
+        // Tool results go after 14 days (#287); without one the view has nothing to show.
+        let expired = m.tool_result.as_ref().is_some_and(|r| r.expired);
         let open_here = self.state.panel_views.iter().find(|d| d.message == m.id).map(|d| d.id);
         card(&t).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -55,6 +57,8 @@ impl AisCraftApp {
                         if ui.button("Schließen").on_hover_text("Die Ansicht neben dem Chat schließen").clicked() {
                             self.run("view.close", json!({"id": open}));
                         }
+                    } else if expired {
+                        // Nothing left to open.
                     } else if crate::widgets::accent_button(ui, &t, "Neben dem Chat öffnen")
                         .on_hover_text("Öffnet abgeschottet in der Seitenleiste, ohne Netz außer den Adressen, die der Konnektor nennt. Aktionen daraus fragen wie sonst auch.")
                         .clicked()
@@ -69,7 +73,13 @@ impl AisCraftApp {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.vertical(|ui| {
                             ui.add(egui::Label::new(RichText::new(&title).strong()).truncate());
-                            let state = if open_here.is_some() { "Neben dem Chat offen" } else { "Interaktive Ansicht" };
+                            let state = if open_here.is_some() {
+                                "Neben dem Chat offen"
+                            } else if expired {
+                                "Ergebnis nach 14 Tagen gelöscht"
+                            } else {
+                                "Interaktive Ansicht"
+                            };
                             let state = if named.is_some() { format!("{source} · {state}") } else { state.to_string() };
                             ui.add(egui::Label::new(small_muted(&t, state)).truncate());
                         });

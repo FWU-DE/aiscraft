@@ -269,6 +269,8 @@ impl Store {
             tx.commit().map_err(db_err)?;
         }
         db.execute_batch("CREATE INDEX IF NOT EXISTS messages_parent ON messages(conversation_id, parent_id)").map_err(db_err)?;
+        // Finds old tool results (#287) without reading every message.
+        db.execute_batch("CREATE INDEX IF NOT EXISTS messages_tool ON messages(created_at) WHERE role = 'tool'").map_err(db_err)?;
         // Notes replaced by a newer one (#21). An added column older versions simply do not read,
         // so the schema version stays.
         let has_replaced: bool =
@@ -470,6 +472,68 @@ impl Store {
             return t.all_messages(conversation_id);
         }
         Ok(self.rows(conversation_id)?.into_iter().map(|(_, m)| m).collect())
+    }
+
+    /// Delete what tools returned before `before`, in every chat and on every branch (#287): text,
+    /// pictures and the structured result of a view, also from the search. The message stays in
+    /// its place with [`aiscraft_core::TOOL_RESULT_GONE`], so calls and results still pair up. The
+    /// note a person's own sharing left in the chat (`from_view: "share"`) is no result and stays.
+    /// Returns the messages as they are now, each with the attachments it lost.
+    pub fn expire_tool_results(&self, before: i64) -> Result<Vec<(Message, Vec<aiscraft_core::Attachment>)>> {
+        let mut out = match &self.temp {
+            Some(t) => t.expire_tool_results(before)?,
+            None => Vec::new(),
+        };
+        let gone = aiscraft_core::TOOL_RESULT_GONE;
+        let due: Vec<(String, String, i64, String)> = {
+            let mut st = self
+                .db
+                .prepare("SELECT id, conversation_id, created_at, extra FROM messages WHERE role = 'tool' AND created_at < ?1 AND content <> ?2 ORDER BY seq")
+                .map_err(db_err)?;
+            let rows = st.query_map(params![before, gone], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        if due.is_empty() {
+            return Ok(out);
+        }
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        for (id, conversation_id, created_at, extra) in due {
+            let mut extra: Extra = serde_json::from_str(&extra).unwrap_or_default();
+            let mut info = extra.tool_result.take().unwrap_or_default();
+            if info.from_view.as_deref() == Some("share") {
+                continue;
+            }
+            info.expired = true;
+            if let Some(v) = &mut info.view {
+                v.structured = None;
+            }
+            let lost = std::mem::take(&mut extra.attachments);
+            // Everything else a tool message could carry goes too.
+            let extra = Extra { tool_result: Some(info.clone()), model: extra.model, ..Default::default() };
+            tx.execute("UPDATE messages SET content = ?2, extra = ?3 WHERE id = ?1", params![id, gone, serde_json::to_string(&extra)?]).map_err(db_err)?;
+            tx.execute("DELETE FROM messages_fts WHERE message_id = ?1", [&id]).map_err(db_err)?;
+            let message = Message {
+                id,
+                conversation_id,
+                role: Role::Tool,
+                content: gone.to_string(),
+                created_at,
+                model: extra.model,
+                attachments: Vec::new(),
+                activity: Vec::new(),
+                error: None,
+                usage: None,
+                tool_calls: Vec::new(),
+                tool_result: Some(info),
+                thinking: String::new(),
+                citations: Vec::new(),
+                retry: false,
+                error_info: None,
+            };
+            out.push((message, lost));
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(out)
     }
 
     // ---- messages -------------------------------------------------------------------------

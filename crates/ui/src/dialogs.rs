@@ -1407,6 +1407,13 @@ impl AisCraftApp {
                 }
                 ui.label(small_muted(&t, format!("Gelernte Vorgehen enthalten keine persönlichen Daten, sind nur Hinweise und nie eine Erlaubnis. Höchstens {} werden behalten; die am meisten genutzten bleiben.", 40)));
                 ui.label(small_muted(&t, "Bei AIS.chat stehen sie oben in deiner Nachricht, je Chat nur einmal; unter der Nachricht steht, was mitging."));
+                ui.label(small_muted(
+                    &t,
+                    format!(
+                        "Was Werkzeuge geliefert haben (Mails, Termine, Seiten, Bilder), löscht AIS.ChatCraft nach {} Tagen aus den Chats. Nachrichten, Antworten und Dokumente bleiben.",
+                        aiscraft_core::TOOL_RESULT_DAYS
+                    ),
+                ));
                 ui.add_space(6.0);
                 let mut links = st.check_links;
                 if ui.checkbox(&mut links, "Links in Antworten automatisch prüfen").changed() {

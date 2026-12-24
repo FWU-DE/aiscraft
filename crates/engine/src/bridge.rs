@@ -161,7 +161,7 @@ pub(crate) async fn handle(c: &Ctx, conv: &str, req: &Value) -> Option<Value> {
                 tool_msg.role = aiscraft_core::Role::Tool;
                 tool_msg.model = None;
                 tool_msg.tool_result =
-                    Some(aiscraft_core::ToolResultInfo { call_id: call.id.clone(), name: call.name.clone(), is_error, view: Some(view), from_view: None });
+                    Some(aiscraft_core::ToolResultInfo { call_id: call.id.clone(), name: call.name.clone(), is_error, view: Some(view), ..Default::default() });
                 crate::chat::put_message(c, conv, &tool_msg);
             }
             record(c, conv, ToolCall { outcome: Some(outcome.to_string()), ..call });

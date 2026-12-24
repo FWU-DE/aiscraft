@@ -485,6 +485,7 @@ Andere Backends bekommen Dateien wie bisher; was sie gar nicht lesen könnten (e
 - Zugangsdaten, Konnektoren und der Tresor liegen im Schlüsselbund des Systems.
 - Was du an einen Dienst schickst, verarbeitet dieser Dienst. Bei AIS.chat gelten dessen Regeln für Schulen.
 - Angehängte Dateien kopiert AIS.ChatCraft in seinen Datenordner, damit sie auch später noch mitgehen.
+- Ergebnisse von Werkzeugen (gelesene Mails, Termine, Webseiten, Ansichten von Konnektoren) löscht AIS.ChatCraft 14 Tage nach dem Aufruf, beim Start und stündlich. Deine Nachrichten, die Antworten und deine Dokumente bleiben; im Chat steht dann „Ergebnis nach 14 Tagen gelöscht“. Brauchst du die Angaben noch, frag im Chat einfach neu danach.
 - Die Update-Prüfung fragt höchstens einmal pro Stunde anonym bei GitHub nach der neuesten Version (abschaltbar, siehe „Updates“). Das Paket lädt AIS.ChatCraft nur nach **Jetzt aktualisieren** von GitHub.
 
 ## Für Agenten und Skripte

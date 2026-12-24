@@ -154,6 +154,9 @@ fn too_large() -> Error {
 fn view_of_message(c: &Ctx, message: &str) -> Result<(String, ToolView, ConnectorView, ConnectorTool)> {
     let s = c.state();
     let m = s.messages.iter().find(|m| m.id == message).ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?;
+    if m.tool_result.as_ref().is_some_and(|r| r.expired) {
+        return Err(Error::invalid("Das Ergebnis dieser Ansicht wurde nach 14 Tagen gelöscht. Frag im Chat noch einmal danach."));
+    }
     let view = m.tool_result.as_ref().and_then(|r| r.view.clone()).ok_or_else(|| Error::not_found("Diese Nachricht hat keine Ansicht"))?;
     let conn =
         s.connectors.iter().find(|k| k.id == view.connector).cloned().ok_or_else(|| Error::not_found("Der Konnektor dieser Ansicht ist nicht mehr da"))?;
