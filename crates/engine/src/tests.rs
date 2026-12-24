@@ -773,6 +773,57 @@ fn management_commands() {
     assert!(engine.state().conversation(&conv).is_none() && engine.state().current.is_none());
 }
 
+/// #315: no key goes unencrypted to another computer without a word. Services that always sign in
+/// refuse such an address; the others warn once a key is kept; entries from before keep working.
+#[test]
+fn an_unencrypted_address_is_refused_or_named() {
+    let (engine, _) = engine_with_recording("x");
+    // `.invalid` never resolves: nothing leaves this computer.
+    let open = "http://schule.invalid:8080/v1";
+    // Collected as they appear: a notice leaves the state after a few seconds.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let (ctx, log) = (engine.ctx().clone(), seen.clone());
+    engine.on_change(move || {
+        log.lock().unwrap().extend(ctx.state().notices.iter().filter(|n| n.text.contains("unverschlüsselt")).map(|n| n.id));
+    });
+    let warnings = || seen.lock().unwrap().len();
+    let count = engine.state().backends.len();
+    for kind in ["ais_chat", "anthropic", "vertex"] {
+        let e = engine.call("backend.add", json!({"kind": kind, "base_url": open})).unwrap_err();
+        assert!(e.message.contains("https://"), "{kind}: {}", e.message);
+        for other_spelling in ["HTTP://schule.invalid", "http:/schule.invalid", " http:\\\\schule.invalid"] {
+            assert!(engine.call("backend.add", json!({"kind": kind, "base_url": other_spelling})).is_err(), "{kind}: {other_spelling}");
+        }
+    }
+    assert_eq!(engine.state().backends.len(), count, "nothing was kept");
+    let add = |p: serde_json::Value| engine.call("backend.add", p).unwrap()["id"].as_str().unwrap().to_string();
+    let claude = add(json!({"kind": "anthropic", "base_url": "http://127.0.0.1:9", "secret": "sk-ant-test"}));
+    assert!(engine.call("backend.update", json!({"id": claude, "base_url": open})).is_err());
+    assert_eq!(engine.state().backend(&claude).unwrap().config.base_url, "http://127.0.0.1:9");
+    add(json!({"kind": "vertex", "base_url": "europe-west3"}));
+
+    // A server in the school network: fine without a key, a warning with one.
+    let ollama = add(json!({"kind": "openai", "base_url": open, "name": "Schulserver"}));
+    assert_eq!(warnings(), 0);
+    let _ = engine.call("backend.login", json!({"id": ollama, "secret": "sk-test"}));
+    assert_eq!(warnings(), 1);
+    engine.call("backend.update", json!({"id": ollama, "name": "Server"})).unwrap();
+    assert_eq!(warnings(), 1, "a new name is no reason to warn again");
+    engine.call("backend.update", json!({"id": ollama, "base_url": "http://127.0.0.1:9/v1"})).unwrap();
+    assert_eq!(warnings(), 1, "this computer needs no https");
+    engine.call("backend.update", json!({"id": ollama, "base_url": open})).unwrap();
+    assert_eq!(warnings(), 2);
+    add(json!({"kind": "ag_ui", "base_url": open, "secret": "x"}));
+    assert_eq!(warnings(), 3);
+
+    // An entry from before: still there, and can be changed.
+    let old = aiscraft_core::BackendConfig { base_url: open.into(), ..engine.state().backend(&claude).unwrap().config.clone() };
+    engine.ctx().install_backend(old).unwrap();
+    engine.call("backend.update", json!({"id": claude, "name": "Alt"})).unwrap();
+    let b = engine.state().backend(&claude).unwrap().config.clone();
+    assert_eq!((b.name.as_str(), b.base_url.as_str()), ("Alt", open));
+}
+
 /// Backend settings and sign-out.
 #[test]
 fn backend_update_and_logout() {

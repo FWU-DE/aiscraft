@@ -1901,8 +1901,10 @@ async fn backend_add(c: Ctx, p: Value) -> Result<Value> {
     };
     // Build first so a bad address is reported before anything is saved.
     aiscraft_backends::build(config.clone(), None, c.secret_sink())?;
+    refuse_open_address(&config)?;
     if let Some(secret) = secret_param(&p)? {
         c.0.secrets.set(&config.id, Some(&normalize_secret(kind, &secret)?))?;
+        warn_open_address(&c, &config);
     }
     c.store(|st| st.save_backend(&config))?;
     c.install_backend(config.clone())?;
@@ -1912,6 +1914,38 @@ async fn backend_add(c: Ctx, p: Value) -> Result<Value> {
         let _ = refresh_backend(&ctx, &id).await;
     });
     Ok(json!({"id": config.id}))
+}
+
+/// Whether requests to this address cross the network unencrypted (#315): plain http to another
+/// computer. A region of Vertex AI is no address; Google's hosts for it are https.
+fn open_address(url: &str) -> bool {
+    // Parsed as the request will parse it: `HTTP://` and `http:/host` are the same address.
+    reqwest::Url::parse(url.trim()).is_ok_and(|u| u.scheme() == "http") && !aiscraft_backends::oauth::secure(url)
+}
+
+/// Services that are never without a key or sign-in take no unencrypted address. The others
+/// (Ollama, LM Studio, agents in the school network) often run without one and stay possible.
+fn refuse_open_address(config: &BackendConfig) -> Result<()> {
+    let always_signed_in = matches!(config.kind, BackendKind::AisChat | BackendKind::Anthropic | BackendKind::Vertex);
+    if always_signed_in && open_address(&config.base_url) {
+        return Err(Error::invalid(
+            "Die Adresse muss mit https:// beginnen. Über http:// gingen Zugangsdaten und Chats unverschlüsselt durchs Netz; das geht nur zu diesem Rechner.",
+        ));
+    }
+    Ok(())
+}
+
+/// Says that a kept key goes out unencrypted, also for entries from before #315: those keep working.
+fn warn_open_address(c: &Ctx, config: &BackendConfig) {
+    if open_address(&config.base_url) {
+        c.notice(
+            NoticeLevel::Warning,
+            format!(
+                "{}: Die Adresse beginnt mit http://. Schlüssel und Chats gehen unverschlüsselt durchs Netz. Nimm https://, wenn der Server es anbietet.",
+                config.name
+            ),
+        );
+    }
 }
 
 fn kind_slug(k: BackendKind) -> &'static str {
@@ -1953,6 +1987,7 @@ fn normalize_secret(kind: BackendKind, secret: &str) -> Result<String> {
 async fn backend_update(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let mut config = c.backend(&id)?.config().clone();
+    let before = config.base_url.clone();
     if let Some(n) = opt_str(&p, "name").filter(|n| !n.trim().is_empty()) {
         config.name = n;
     }
@@ -1966,7 +2001,15 @@ async fn backend_update(c: Ctx, p: Value) -> Result<Value> {
         config.send_context = b;
     }
     aiscraft_backends::build(config.clone(), None, c.secret_sink())?;
+    // Only a new address is checked: an entry from before keeps working and can be renamed.
+    let moved = config.base_url != before;
+    if moved {
+        refuse_open_address(&config)?;
+    }
     c.store(|st| st.save_backend(&config))?;
+    if moved && matches!(c.0.secrets.get(&id), Ok(Some(_))) {
+        warn_open_address(&c, &config);
+    }
     c.install_backend(config)?;
     let _ = refresh_backend(&c, &id).await;
     Ok(json!({}))
@@ -2026,6 +2069,7 @@ async fn backend_login(c: Ctx, p: Value) -> Result<Value> {
     let raw = secret_param(&p)?.ok_or_else(|| Error::invalid("secret oder key_file fehlt"))?;
     let secret = normalize_secret(config.kind, &raw)?;
     c.0.secrets.set(&id, Some(&secret))?;
+    warn_open_address(&c, &config);
     c.install_backend(config.clone())?;
     // A new key may belong to another project: its models are tried afresh.
     c.backend(&id)?.seed_model_checks(Vec::new());
