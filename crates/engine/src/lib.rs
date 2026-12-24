@@ -729,7 +729,11 @@ impl Ctx {
     pub(crate) fn install_backend(&self, config: BackendConfig) -> Result<()> {
         let secret = self.0.secrets.get(&config.id)?;
         let has_secret = secret.is_some();
-        let backend = aiscraft_backends::build(config.clone(), secret, self.secret_sink())?;
+        // An entry from before #315 may have an unencrypted address: it stays and says why it is off.
+        let backend = match aiscraft_backends::refused(&config) {
+            Some(b) => b,
+            None => aiscraft_backends::build(config.clone(), secret, self.secret_sink())?,
+        };
         let cached = self.read_backend_cache(&config.id);
         if let Some(actions) = cached.actions {
             backend.seed_actions(actions);

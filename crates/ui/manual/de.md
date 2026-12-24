@@ -55,7 +55,7 @@ Ohne passenden Browser: den Sitzungs-Cookie `__Secure-ais-chat-app.authjs.sessio
 
 **Claude (Abo).** Nutzt dein claude.ai-Abo über die lokale Claude-CLI. Vorher im Terminal einmal `claude auth login` ausführen.
 
-**Claude (API), OpenAI und andere.** API-Schlüssel eintragen. Lokale Server wie Ollama oder LM Studio brauchen keinen Schlüssel. AIS.chat, Claude (API) und Vertex AI nehmen nur Adressen mit `https://` an, damit Schlüssel und Chats verschlüsselt durchs Netz gehen (Ausnahme: dieser Rechner). Bei anderen Diensten und AG-UI-Agenten ist auch `http://` möglich, etwa für einen Server im Schulnetz; ist ein Schlüssel hinterlegt, warnt AIS.ChatCraft dich.
+**Claude (API), OpenAI und andere.** API-Schlüssel eintragen. Lokale Server wie Ollama oder LM Studio brauchen keinen Schlüssel. AIS.ChatCraft verbindet sich mit Diensten nur über `https://`, damit Schlüssel und Chats verschlüsselt durchs Netz gehen. `http://` geht nur zu diesem Rechner, etwa zu einem lokalen Ollama. Ein Server im Schulnetz braucht also `https://`. Hast du früher einen Dienst mit `http://`-Adresse eingetragen, bleibt er in der Liste, verbindet sich aber nicht mehr: Trage ihn mit `https://` neu ein.
 
 **Google Vertex AI.** Claude und Gemini über das Google-Cloud-Projekt deiner Schule oder deines Trägers, mit einer Anmeldung für alle Modelle. Unter Einstellungen › Dienste › „+ Dienst hinzufügen“ › „Google Vertex AI“ die JSON-Schlüsseldatei eines Dienstkontos wählen (Google Cloud Console › IAM › Dienstkonten › Schlüssel › Schlüssel hinzufügen › JSON; das Dienstkonto braucht die Rolle „Vertex AI User“). Das Projekt steht in der Datei; als Region passt meist `global`, für Daten in der EU `eu` oder eine Region wie `europe-west3` (dort gibt es nicht jedes Modell).
 

@@ -38,7 +38,13 @@ impl Server {
         {
             return Err(bad());
         }
-        Ok(Server { http: format!("{scheme}://{rest}") })
+        let http = format!("{scheme}://{rest}");
+        // Shared chats never go unencrypted to another computer (#315).
+        let u = reqwest::Url::parse(&http).map_err(|_| bad())?;
+        if scheme == "http" && !u.host_str().is_some_and(aiscraft_core::is_loopback_host) {
+            return Err(CollabError::Invalid("Die Server-Adresse muss mit https:// beginnen (Ausnahme: dieser Rechner)".into()));
+        }
+        Ok(Server { http })
     }
 
     pub fn http(&self) -> &str {
@@ -188,7 +194,7 @@ mod tests {
         assert_eq!(Server::parse("collab.example.org").unwrap().http(), "https://collab.example.org");
         let local = Server::parse("http://127.0.0.1:47910/x").unwrap();
         assert_eq!(local.room_ws("r", "t"), "ws://127.0.0.1:47910/x/r/r?token=t");
-        for bad in ["", "ftp://x", "https://", "https://a b", "https://u@host", "https://h?x=1"] {
+        for bad in ["", "ftp://x", "https://", "https://a b", "https://u@host", "https://h?x=1", "http://collab.example.org", "ws://192.168.1.5:47910"] {
             assert!(Server::parse(bad).is_err(), "{bad}");
         }
         let link = s.join_link("ABCDEFGHJK");

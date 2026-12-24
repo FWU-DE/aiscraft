@@ -231,6 +231,7 @@ dependencies = [
 name = "aiscraft-collab"
 version = "0.12.0"
 dependencies = [
+ "aiscraft-core",
  "futures",
  "log",
  "reqwest",

@@ -11,9 +11,20 @@ pub fn client(follow_redirects: bool) -> Result<reqwest::Client> {
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
         // No total timeout: answers stream for minutes. Idle connections are cut by the server.
-        .redirect(if follow_redirects { reqwest::redirect::Policy::limited(5) } else { reqwest::redirect::Policy::none() })
+        .redirect(if follow_redirects { encrypted_redirects() } else { reqwest::redirect::Policy::none() })
         .build()
         .map_err(|e| Error::network(format!("HTTP-Client: {e}")))
+}
+
+/// Up to five redirects, none of them to plain http on another computer (#315).
+fn encrypted_redirects() -> reqwest::redirect::Policy {
+    let limited = reqwest::redirect::Policy::limited(5);
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if crate::oauth::is_open(attempt.url()) {
+            return attempt.error("Weiterleitung auf eine unverschlüsselte Adresse (http://)");
+        }
+        limited.redirect(attempt)
+    })
 }
 
 /// Adds the headers OpenRouter and the Vercel AI Gateway use to name AIS.ChatCraft, when `url`
@@ -192,6 +203,31 @@ pub async fn json(resp: Response, what: &str) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #315: a server cannot send a request on to plain http on another computer.
+    #[tokio::test]
+    async fn a_redirect_to_an_unencrypted_address_is_not_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let answer = match String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).unwrap_or("") {
+                    "/out" => "HTTP/1.1 307 X\r\nlocation: http://schule.invalid/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    "/here" => "HTTP/1.1 307 X\r\nlocation: /ok\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    _ => "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                };
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let http = client(true).unwrap();
+        assert!(http.get(format!("http://{addr}/here")).send().await.unwrap().status().is_success());
+        let e = http.get(format!("http://{addr}/out")).send().await.unwrap_err();
+        assert!(e.is_redirect(), "{e:?}");
+        assert!(net_err(e).message.contains("unverschlüsselte Adresse"));
+    }
 
     /// #168: 402 and OpenAI's `insufficient_quota` are a used-up quota; a plain 429 stays busy.
     #[test]
