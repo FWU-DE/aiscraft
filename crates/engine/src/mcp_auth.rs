@@ -10,11 +10,13 @@
 //! `Authorization` header of that one connection only.
 
 use std::sync::PoisonError;
+use std::time::Duration;
 
 use aiscraft_backends::oauth;
 use aiscraft_core::{Error, ErrorKind, Result};
 use aiscraft_mcp::{ServerConfig, Transport};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::{Ctx, NoticeLevel};
 
@@ -25,6 +27,9 @@ pub(crate) struct Grant {
     pub client_id: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
+    /// Where the sign-in is withdrawn (#286); sign-ins from before do not know it yet.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     pub tokens: oauth::Tokens,
@@ -42,8 +47,92 @@ fn save(c: &Ctx, id: &str, g: &Grant) -> Result<()> {
     c.0.secrets.set(&key(id), Some(&serde_json::to_string(g)?))
 }
 
-pub(crate) fn forget(c: &Ctx, id: &str) {
-    let _ = c.0.secrets.set(&key(id), None);
+/// The longest the app waits for a service to withdraw a sign-in, everything included.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What became of the sign-in at the service when a connector was removed (#286).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Revocation {
+    /// There was no sign-in to withdraw.
+    Nothing,
+    Revoked,
+    /// The service offers no way to withdraw it.
+    Unsupported,
+    Failed,
+    /// Another connected app still uses the same sign-in at the service.
+    Shared,
+}
+
+impl Revocation {
+    /// The command's result; tells the person when the sign-in lives on at the service.
+    pub(crate) fn report(self, c: &Ctx, name: &str) -> Value {
+        let (key, warning) = match self {
+            Self::Nothing => ("none", None),
+            Self::Revoked => ("revoked", None),
+            Self::Unsupported => (
+                "unsupported",
+                Some(format!(
+                    "{name} ist hier entfernt. Den Zugang beim Dienst kann AIS.ChatCraft nicht widerrufen. Entferne ihn dort in deinen Kontoeinstellungen."
+                )),
+            ),
+            Self::Failed => (
+                "failed",
+                Some(format!(
+                    "{name} ist hier entfernt. Der Dienst hat den Widerruf des Zugangs aber nicht bestätigt. Entferne ihn dort in deinen Kontoeinstellungen."
+                )),
+            ),
+            Self::Shared => {
+                ("shared", Some(format!("{name} ist hier entfernt. Der Zugang beim Dienst bleibt bestehen, weil eine andere verbundene App ihn noch nutzt.")))
+            }
+        };
+        if let Some(w) = &warning {
+            c.notice(NoticeLevel::Info, w.clone());
+        }
+        json!({"revocation": key, "warning": warning})
+    }
+}
+
+/// Withdraw `tokens` at `endpoint`, within [`REVOKE_TIMEOUT`].
+pub(crate) async fn revoke_at(endpoint: &str, client: &oauth::Client, tokens: &oauth::Tokens) -> Revocation {
+    match tokio::time::timeout(REVOKE_TIMEOUT, oauth::revoke(endpoint, client, tokens)).await {
+        Ok(Ok(())) => Revocation::Revoked,
+        _ => Revocation::Failed,
+    }
+}
+
+async fn withdraw(g: &Grant) -> Revocation {
+    if g.tokens.access_token.is_empty() && g.tokens.refresh_token.is_none() {
+        return Revocation::Nothing;
+    }
+    let endpoint = match &g.revocation_endpoint {
+        Some(e) => e.clone(),
+        // A sign-in from before #286, or a service that learned it since. The tokens go only to
+        // the authorization server that gave them.
+        None => match tokio::time::timeout(REVOKE_TIMEOUT, oauth::discover(&g.url)).await {
+            Ok(Ok(d)) if d.token_endpoint == g.token_endpoint => match d.revocation_endpoint {
+                Some(e) => e,
+                None => return Revocation::Unsupported,
+            },
+            _ => return Revocation::Failed,
+        },
+    };
+    revoke_at(&endpoint, &client_of(g), &g.tokens).await
+}
+
+/// Forget the sign-in of a connector here, then withdraw it at the service. The local copy goes
+/// first and in any case.
+pub(crate) async fn forget(c: &Ctx, id: &str) -> Revocation {
+    let grant = {
+        // A renewal in flight would otherwise save the grant again after it was forgotten.
+        let _one = c.0.accounts.refresh.lock().await;
+        let g = load(c, id);
+        let _ = c.0.secrets.set(&key(id), None);
+        g
+    };
+    match grant {
+        Some(g) => withdraw(&g).await,
+        None => Revocation::Nothing,
+    }
 }
 
 /// Whether the connector signs in in the browser.
@@ -86,6 +175,7 @@ pub(crate) async fn sign_in(c: &Ctx, id: &str, name: &str, url: &str) -> Result<
         client_id,
         authorization_endpoint: found.authorization_endpoint,
         token_endpoint: found.token_endpoint,
+        revocation_endpoint: found.revocation_endpoint,
         scopes: found.scopes,
         tokens: oauth::Tokens { access_token: String::new(), refresh_token: None, expires_at: 0, scope: None },
     };
@@ -140,7 +230,13 @@ pub(crate) async fn authorized(c: &Ctx, cfg: &ServerConfig, force: bool) -> Resu
 
 /// `connector.connect` with the id of such a connector: sign in again.
 pub(crate) async fn sign_in_again(c: &Ctx, id: &str, name: &str, url: &str) -> Result<()> {
+    let old = load(c, id);
     sign_in(c, id, name, url).await?;
+    // The sign-in before belongs to a client of its own (each one registers itself): it would
+    // stay valid at the service unseen.
+    if let Some(g) = old {
+        tokio::spawn(async move { withdraw(&g).await });
+    }
     c.notice(NoticeLevel::Success, format!("{name} neu angemeldet"));
     Ok(())
 }

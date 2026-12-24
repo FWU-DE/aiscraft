@@ -374,6 +374,49 @@ pub async fn refresh(c: &Client, refresh_token: &str) -> Result<Tokens> {
     token_request(c, pairs, Some(refresh_token)).await
 }
 
+/// Withdraw one token (RFC 7009). `Ok(false)`: the server refused exactly this token (400).
+async fn revoke_token(endpoint: &str, c: &Client, token: &str, hint: &str) -> Result<bool> {
+    let mut pairs = vec![("token", token), ("token_type_hint", hint), ("client_id", c.client_id.trim())];
+    if let Some(s) = c.client_secret.as_deref().filter(|s| !s.is_empty()) {
+        pairs.push(("client_secret", s));
+    }
+    let resp = client(false)?
+        .post(endpoint)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .timeout(Duration::from_secs(8))
+        .body(form(&pairs))
+        .send()
+        .await
+        .map_err(net_err)?;
+    match resp.status() {
+        s if s.is_success() => Ok(true),
+        s if s.as_u16() == 400 => Ok(false),
+        // The service's own words stay out: they could repeat the token.
+        s => Err(Error::protocol(format!("Der Dienst antwortete mit HTTP {}", s.as_u16()))),
+    }
+}
+
+/// Withdraw a sign-in at the service: the refresh token first, then the access token. Once the
+/// refresh token is withdrawn, a refused access token (400) is fine: many services end it along
+/// with the refresh token or do not withdraw access tokens at all.
+pub async fn revoke(endpoint: &str, c: &Client, tokens: &Tokens) -> Result<()> {
+    if !secure(endpoint) {
+        return Err(Error::invalid("Die Adresse zum Widerrufen muss mit https:// beginnen"));
+    }
+    let refused = || Error::protocol("Der Dienst hat den Widerruf abgelehnt");
+    let refresh = tokens.refresh_token.as_deref().filter(|t| !t.is_empty());
+    if let Some(t) = refresh
+        && !revoke_token(endpoint, c, t, "refresh_token").await?
+    {
+        return Err(refused());
+    }
+    if !tokens.access_token.is_empty() && !revoke_token(endpoint, c, &tokens.access_token, "access_token").await? && refresh.is_none() {
+        return Err(refused());
+    }
+    Ok(())
+}
+
 // ---- MCP authorization (OAuth 2.1 for remote MCP servers) ----------------------------------
 
 /// Where an MCP server signs people in, found through its metadata (RFC 9728, RFC 8414).
@@ -383,6 +426,8 @@ pub struct Discovered {
     pub token_endpoint: String,
     /// Dynamic client registration (RFC 7591); without it the person would need a client ID.
     pub registration_endpoint: Option<String>,
+    /// Where tokens are withdrawn (RFC 7009), if the server can.
+    pub revocation_endpoint: Option<String>,
     /// What the server offers; asked for as a whole.
     pub scopes: Vec<String>,
     /// The MCP address, sent as `resource` (RFC 8707).
@@ -476,6 +521,8 @@ pub async fn discover(mcp_url: &str) -> Result<Discovered> {
         authorization_endpoint,
         token_endpoint,
         registration_endpoint: endpoint_in(&meta, "registration_endpoint")?,
+        // An unsafe address here must not stop the sign-in; it is never used.
+        revocation_endpoint: endpoint_in(&meta, "revocation_endpoint").unwrap_or_default(),
         scopes,
         resource: url.to_string(),
     })
