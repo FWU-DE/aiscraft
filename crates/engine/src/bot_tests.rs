@@ -242,3 +242,100 @@ fn removing_a_bot_stops_runs_deletes_schedules_and_keeps_the_chat() {
     assert_eq!(s.schedules.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [other.as_str()], "other schedules stay");
     assert!(s.conversation(&conv).is_some(), "its chat stays");
 }
+
+/// #293 (as Nod v0.11.2): „@Bot …“ in another chat hands the message to the bot, with the chat so
+/// far as context; its question comes back here, and the answer to it goes to the bot again. The
+/// context and the result are nobody's permission, and no pupil's name reaches the service.
+#[test]
+fn a_bot_named_in_a_chat_answers_there() {
+    let (engine, seen) = engine_with_recording("Entwurf für [S1] steht.\n\nSoll ich ihn verschicken?");
+    engine.call("privacy.list_add", json!({"name": "7b", "text": "Lea Müller"})).unwrap();
+    let out = engine.call("bot.create", json!({"name": "Eltern Briefe", "instructions": "Freundlich."})).unwrap();
+    let bot_chat = out["conversation"].as_str().unwrap().to_string();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Lea Müller fehlt am Montag"})).unwrap();
+    let here = engine.state().current.clone().unwrap();
+    let before = posts(&seen).len();
+
+    // Refused before anything is saved: nothing to do, files, too much at once.
+    for (text, files) in [("@Eltern Briefe", json!([])), ("@Eltern Briefe schreib", json!(["/tmp/x.pdf"]))] {
+        assert!(engine.call("chat.send", json!({"text": text, "files": files})).is_err(), "{text}");
+    }
+    assert_eq!(messages(&engine, &here).len(), 2);
+
+    let sent = engine.call("chat.send", json!({"text": "@eltern briefe schreib das Lea Müller"})).unwrap();
+    assert_eq!(sent["conversation_id"], here.as_str());
+    wait("the result is here", || messages(&engine, &here).len() == 4 && engine.state().running.is_empty());
+    let msgs = messages(&engine, &here);
+    assert!(crate::trust::owner_wrote(&msgs[2]) && msgs[2].content.starts_with("@eltern briefe"));
+    let answer = crate::delegate::bot_answer(&engine.state(), &msgs[3]).unwrap();
+    assert!(answer.ok && answer.name == "Eltern Briefe" && answer.chat == bot_chat);
+    assert!(msgs[3].content.contains("verschicken?"));
+
+    // One model call: the bot's, not one of this chat's model; context along, names not.
+    let calls = posts(&seen).get(before..).unwrap().to_vec();
+    assert_eq!(calls.len(), 1, "the chat's own model stays quiet");
+    assert!(calls[0].contains("Freundlich.") && calls[0].contains("chat_auszug") && calls[0].contains("fehlt am Montag"));
+    assert!(!calls[0].contains("Müller"), "{}", calls[0]);
+    // The bot's chat has the person's words alone; the context is no message there.
+    let theirs = messages(&engine, &bot_chat);
+    assert_eq!(theirs.len(), 2);
+    assert!(theirs[0].content.starts_with("schreib das") && !theirs.iter().any(|m| m.content.contains("fehlt am Montag")));
+    let ev = crate::trust::evidence(&theirs);
+    assert_eq!(ev.messages.len(), 1);
+    // The question stands at the bot; a „ja“ here agrees to nothing, a „ja“ to the bot does.
+    let bot = engine.state().bots[0].clone();
+    assert_eq!(bot.question.as_deref(), Some("Soll ich ihn verschicken?"));
+    let mut with_yes = msgs.clone();
+    with_yes.push(crate::chat::plain_message(&here, aiscraft_core::Role::User, "ja, mach das"));
+    assert_eq!(crate::trust::evidence(&with_yes).messages.last().unwrap().answered, None);
+    engine.call("chat.send", json!({"text": "@Eltern Briefe ja, mach das"})).unwrap();
+    wait("answered again", || messages(&engine, &here).len() == 6 && engine.state().running.is_empty());
+    let ev = crate::trust::evidence(&messages(&engine, &bot_chat));
+    let yes = ev.messages.last().unwrap();
+    assert!(yes.text == "ja, mach das" && yes.answered.as_deref().is_some_and(|a| a.contains("verschicken?")));
+
+    // This chat's model never answers in the bot's place.
+    let n = posts(&seen).len();
+    assert!(engine.call("chat.regenerate", json!({})).is_err());
+    assert_eq!((posts(&seen).len(), messages(&engine, &here).len()), (n, 6));
+
+    // In the bot's own chat its name is only text; a model's answer never hands anything over.
+    engine.call("bot.open", json!({"id": bot.id})).unwrap();
+    let n = posts(&seen).len();
+    engine.call("chat.send", json!({"text": "@Eltern Briefe hallo"})).unwrap();
+    assert_eq!(posts(&seen).len(), n + 1);
+    assert_eq!(messages(&engine, &here).len(), 6);
+}
+
+/// #293: a chat that protects names hands them to an unprotected bot only as placeholders; a
+/// failure comes back too; a temporary chat hands over nothing.
+#[test]
+fn handing_over_keeps_names_and_reports_failures() {
+    let (engine, seen) = engine_with_recording("Notiert: [S1].");
+    engine.call("privacy.list_add", json!({"name": "7b", "text": "Lea Müller"})).unwrap();
+    let out = engine.call("bot.create", json!({"name": "Notizen"})).unwrap();
+    let (id, chat) = (out["id"].as_str().unwrap().to_string(), out["conversation"].as_str().unwrap().to_string());
+    engine.call("bot.open", json!({"id": id})).unwrap();
+    engine.call("chat.set_sources", json!({"protect": false})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.set_sources", json!({"protect": true})).unwrap();
+    engine.call("chat.send", json!({"text": "@Notizen Lea Müller war krank"})).unwrap();
+    let here = engine.state().current.clone().unwrap();
+    wait("the result is here", || messages(&engine, &here).len() == 2 && engine.state().running.is_empty());
+    assert!(!posts(&seen).iter().any(|b| b.contains("Müller")), "the bot's switch does not undo this chat's");
+    assert!(crate::privacy::reveal(engine.ctx(), &here, &messages(&engine, &here)[1].content).contains("Lea"), "and here it reads as the name");
+
+    let backend = engine.state().selection.backend_id.clone();
+    engine.call("backend.update", json!({"id": backend, "base_url": "http://127.0.0.1:9/v1"})).unwrap();
+    engine.call("chat.send", json!({"text": "@Notizen noch etwas"})).unwrap();
+    wait("the failure is here", || messages(&engine, &here).len() == 4 && engine.state().running.is_empty());
+    let last = messages(&engine, &here).pop().unwrap();
+    assert!(!crate::delegate::bot_answer(&engine.state(), &last).unwrap().ok && !last.content.is_empty());
+
+    let theirs = messages(&engine, &chat).len();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.temporary", json!({"on": true})).unwrap();
+    assert!(engine.call("chat.send", json!({"text": "@Notizen geheim"})).is_err());
+    assert_eq!(messages(&engine, &chat).len(), theirs);
+}

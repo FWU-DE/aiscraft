@@ -214,7 +214,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Senden",
         "Chat",
         Some("Enter"),
-        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand). While an answer runs in the open chat, the message waits (`queued: true`) and is answered in the same turn (#142)",
+        "text: string, files?: [path | {path, range}], artifact?: string (as context), force?: bool (past the monthly limit), aspect_ratio?: quadratic|landscape|portrait (image chats), links?: [url] (web pages, at most 5), privacy?: {off?: [{text, n}], on?: [{text, n}], add?: [string]} (Namen schützen: hits switched in the preview, terms added by hand). While an answer runs in the open chat, the message waits (`queued: true`) and is answered in the same turn (#142). „@Name“ of a bot hands the message to that bot; its answer comes back into this chat (`bots`, #293)",
         false,
         |c, p| Box::pin(async move {
             let text = opt_str(&p, "text").unwrap_or_default();
@@ -227,9 +227,13 @@ static COMMANDS: &[CommandSpec] = &[
             let links: Vec<String> =
                 p.get("links").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let decisions = crate::privacy::Decisions::from_value(p.get("privacy"));
-            let out =
-                chat::send_full(c.clone(), text, files, links, opt_str(&p, "artifact"), p.get("force").and_then(Value::as_bool).unwrap_or(false), decisions)
-                    .await?;
+            let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
+            // „@Bot …“ goes to that bot instead of the chat's model (#293).
+            let extras = !files.is_empty() || !links.is_empty();
+            if let Some(out) = crate::delegate::from_send(&c, &text, extras, opt_str(&p, "artifact").as_deref(), force, &decisions) {
+                return out;
+            }
+            let out = chat::send_full(c.clone(), text, files, links, opt_str(&p, "artifact"), force, decisions).await?;
             // „Nur Sprache“ (#232): the answer is read aloud on its own.
             if let (Some(conv), Some(answer)) = (out.get("conversation_id").and_then(Value::as_str), out.get("text").and_then(Value::as_str)) {
                 crate::voice::read_on_its_own(&c, Some(conv), answer);

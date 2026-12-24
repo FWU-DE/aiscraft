@@ -242,7 +242,13 @@ pub(crate) struct Running {
 
 impl Running {
     pub(crate) fn start(c: &Ctx, id: &str, kind: JobKind, title: &str) -> Running {
-        let job = RunningJob { id: id.to_string(), kind, title: title.chars().take(100).collect(), started_at: now_ms(), step: None };
+        Self::start_for(c, id, kind, title, None)
+    }
+
+    /// `origin`: the chat a bot was asked from (#293).
+    pub(crate) fn start_for(c: &Ctx, id: &str, kind: JobKind, title: &str, origin: Option<&str>) -> Running {
+        let origin = origin.map(str::to_string);
+        let job = RunningJob { id: id.to_string(), kind, title: title.chars().take(100).collect(), started_at: now_ms(), step: None, origin };
         c.update(|s| s.running.push(job));
         Running { c: c.clone(), id: id.to_string() }
     }

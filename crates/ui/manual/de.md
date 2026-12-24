@@ -137,6 +137,20 @@ Projekte bündeln Chats mit gemeinsamen Anweisungen, etwa „Antworte für Siebt
 
 **Dateien im Projekt:** Im Projekt-Dialog fügst du Dateien hinzu (PDF, Word, Text, Tabellen). AIS.ChatCraft liest sie auf diesem Rechner und schickt mit jeder Nachricht im Projekt die passenden Teile mit, die ganze Datei, wenn sie in ein Viertel des Kontexts passt. Unter der Nachricht steht, welche Dateien mitgingen; unter **Quellen** schaltest du das pro Chat ab. Claude (API) bekommt sie als Dokumente und nennt Belege. Bei AIS.chat gehen sie wie Gedächtnis und Projektanweisungen erst mit, wenn du das unter **Quellen** erlaubst, denn sie bleiben dann im AIS.chat-Verlauf; jeder Teil geht einmal pro Chat mit, mit „Namen schützen“. Eingescannte PDFs ohne Text lehnt AIS.ChatCraft mit einem Hinweis ab.
 
+## Bots
+
+Ein Bot übernimmt eine Aufgabe, die immer wiederkommt, etwa Elternbriefe. Er hat einen eigenen Chat, ein eigenes Modell und eigene Anweisungen. Mit „+“ neben **Bots** in der Seitenleiste legst du ihn an.
+
+**Aus jedem Chat beauftragen:** Schreib „@“ und den Namen, zum Beispiel „@Elternbriefe schreib die Einladung zum Sommerfest“. Über dem Textfeld steht, an welchen Bot und welchen Dienst die Nachricht geht. Der Bot bekommt deine Nachricht und als Zusammenhang die letzten Nachrichten dieses Chats, ohne Ergebnisse von Werkzeugen. Er arbeitet in seinem eigenen Chat; sein Ergebnis oder seine Rückfrage erscheint hier unter seinem Namen. Du kannst inzwischen weiterschreiben.
+
+- **Antworten** unter dem Ergebnis schreibt dem Bot noch einmal, **Chat öffnen** zeigt, was er getan hat.
+- Will der Bot etwas ausführen, das eine Freigabe braucht, fragt er auch in diesem Chat. Ein „ja“ auf seine Rückfrage zählt nur, wenn du es an ihn schreibst.
+- Eine Nachricht kann bis zu drei Bots beauftragen. Dateien und Links gibst du ihm in seinem eigenen Chat. Aus temporären Chats und Bilder-Chats geht nichts an einen Bot.
+- Schützt dieser Chat Namen und der Chat des Bots nicht, bekommt der Bot nur die Platzhalter.
+- Bei AIS.chat kennt der Dienst die Ergebnisse der Bots nicht, weil er den Verlauf selbst führt.
+
+**Senden an** unter einer Antwort schickt diese Antwort an einen Bot. Lies sie vorher: Sie zählt als deine eigenen Worte.
+
 ## Dokumente und Whiteboards
 
 **Aus einer Antwort:** „Als Dokument“ unter einer Antwort oder „Als Whiteboard“ im Menü „⋯“ daneben öffnet sie rechts neben dem Chat. Aus einer Gliederung wird auf dem Whiteboard eine Mindmap.

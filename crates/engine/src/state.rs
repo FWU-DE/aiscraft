@@ -205,6 +205,9 @@ pub struct RunningJob {
     /// What it does right now: the open step of its answer („Webseite lesen“, #224).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// The chat a bot was asked from (#293): its questions show there too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

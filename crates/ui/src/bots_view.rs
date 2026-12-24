@@ -2,7 +2,7 @@
 //! in the empty chat and „Senden an“ under answers. The engine does the work (`bot.*`); this
 //! file only draws and dispatches commands.
 
-use aiscraft_engine::{BOT_COLORS, BackendStatus, Bot};
+use aiscraft_engine::{BOT_COLORS, BackendStatus, Bot, BotAnswer};
 use egui::{Color32, CornerRadius, RichText, Ui};
 use serde_json::json;
 
@@ -132,6 +132,108 @@ impl AisCraftApp {
                 self.run("chat.send", json!({"text": idea}));
             }
         }
+    }
+
+    /// Above the composer's text (#293): the bots whose names fit an „@…“ being typed, and where
+    /// the message goes, or why it cannot go there. `false` keeps the text from being sent.
+    pub(crate) fn bot_mentions(&mut self, ui: &mut Ui) -> bool {
+        if self.state.bots.is_empty() || !self.composer.contains('@') {
+            return true;
+        }
+        let t = self.tokens.clone();
+        let own = self.state.current.clone();
+        let fitting: Vec<Bot> = match open_mention(&self.composer) {
+            Some((_, typed)) => {
+                let typed = typed.to_lowercase();
+                self.state
+                    .bots
+                    .iter()
+                    .filter(|b| own.as_deref() != Some(b.conversation_id.as_str()))
+                    .filter(|b| b.name.to_lowercase().starts_with(&typed) && b.name.to_lowercase() != typed)
+                    .take(6)
+                    .cloned()
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        if !fitting.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for bot in &fitting {
+                    if colored_pill(ui, &t, &format!("@{}", bot.name), color(&bot.color)).on_hover_text("Diesen Bot beauftragen").clicked() {
+                        if let Some((at, _)) = open_mention(&self.composer) {
+                            self.composer.truncate(at);
+                        }
+                        self.composer.push_str(&format!("@{} ", bot.name));
+                        self.composer_at_end(ui.ctx());
+                    }
+                }
+            });
+        }
+        let bots = aiscraft_engine::mentioned_bots(&self.state.bots, &self.composer, own.as_deref());
+        if bots.is_empty() {
+            return true;
+        }
+        if let Some(why) = aiscraft_engine::bot_blocked(&self.state, &bots, !self.pending_files.is_empty() || !self.pending_links.is_empty()) {
+            ui.add(egui::Label::new(RichText::new(why).color(t.warning).small()).wrap());
+            return false;
+        }
+        let to: Vec<String> = bots
+            .iter()
+            .map(|b| {
+                let account = self.state.backend(&b.backend_id).map(|x| x.config.name.clone()).unwrap_or_default();
+                format!("{} ({account} · {})", b.name, self.state.model_name(&b.backend_id, &b.model_id))
+            })
+            .collect();
+        let along = if self.state.messages.is_empty() { "." } else { ", mit den letzten Nachrichten dieses Chats." };
+        ui.add(egui::Label::new(small_muted(&t, format!("Geht an {}{along}", to.join(" und ")))).wrap());
+        true
+    }
+
+    /// Focus the composer with the caret behind its text, so typing goes on after a name put there.
+    fn composer_at_end(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::unique("composer");
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        let end = egui::text::CCursor::new(self.composer.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, id);
+        self.focus_composer = true;
+    }
+
+    /// A bot's result in the chat it was asked from (#293): who answers, the answer, and the way
+    /// back to the bot.
+    pub(crate) fn bot_answer(&mut self, ui: &mut Ui, m: &aiscraft_core::Message, a: &BotAnswer) {
+        let t = self.tokens.clone();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 9.0;
+            let (tile, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+            match &a.bot {
+                Some(bot) => avatar(ui.painter(), tile.center(), 26.0, bot),
+                None => {
+                    ui.painter().circle_filled(tile.center(), 13.0, t.surface_hi);
+                }
+            }
+            ui.label(crate::theme::bold(&a.name).size(14.0).color(t.text));
+            ui.label(if a.ok { small_muted(&t, "Bot") } else { RichText::new("hat nicht geklappt").small().color(t.danger) });
+        });
+        // The step only marks the message; „Neu erzeugen“ would ask this chat's model.
+        let mut shown = m.clone();
+        shown.activity.retain(|s| s.label != aiscraft_engine::BOT_RESULT);
+        self.assistant_body(ui, &t, &shown, false, false);
+        ui.horizontal_wrapped(|ui| {
+            use crate::kit::{Pill, pill};
+            if let Some(bot) = &a.bot
+                && pill(ui, &t, Pill::Soft, None, "Antworten", 13.0, None).on_hover_text(format!("{} noch einmal schreiben", bot.name)).clicked()
+            {
+                let name = format!("@{} ", bot.name);
+                if !self.composer.starts_with(&name) {
+                    self.composer.insert_str(0, &name);
+                }
+                self.composer_at_end(ui.ctx());
+            }
+            if self.state.conversation(&a.chat).is_some() && pill(ui, &t, Pill::Ghost, None, "Chat öffnen", 13.0, None).clicked() {
+                self.run("chat.open", json!({"id": a.chat}));
+            }
+        });
     }
 
     /// „Senden an“ under an answer: the bots other than this chat's own, each in its colour;
@@ -315,6 +417,17 @@ fn colored_pill(ui: &mut Ui, _t: &crate::theme::Tokens, label: &str, fill: Color
     r
 }
 
+/// The „@…“ the text ends with while a name is typed: where the „@“ stands and what follows it.
+fn open_mention(text: &str) -> Option<(usize, &str)> {
+    let at = text.rfind('@')?;
+    // An address („mail@schule“) is no mention.
+    if text.get(..at)?.chars().next_back().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let typed = text.get(at + 1..)?;
+    (!typed.starts_with(' ') && !typed.contains('\n')).then_some((at, typed))
+}
+
 /// At most `n` characters, with „…“ when cut.
 fn short(text: &str, n: usize) -> String {
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -328,6 +441,15 @@ fn remove_dialog(state: &aiscraft_engine::State, bot: &Bot) -> Dialog {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mention_is_open_while_its_name_is_typed() {
+        assert_eq!(super::open_mention("Bitte @El"), Some((6, "El")));
+        assert_eq!(super::open_mention("@"), Some((0, "")));
+        for none in ["", "mail@schule", "@ El", "@Eltern\nneu"] {
+            assert_eq!(super::open_mention(none), None, "{none}");
+        }
+    }
+
     #[test]
     fn colours_and_short_texts() {
         assert_eq!(super::color("#2b8a3e"), egui::Color32::from_rgb(0x2b, 0x8a, 0x3e));

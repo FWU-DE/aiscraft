@@ -114,7 +114,7 @@ fn patch_message(c: &Ctx, conv: &str, id: &str, f: impl FnOnce(&mut Message)) {
 }
 
 /// Create the conversation for a new chat on its first message.
-fn ensure_conversation(c: &Ctx, first_text: &str) -> Result<String> {
+pub(crate) fn ensure_conversation(c: &Ctx, first_text: &str) -> Result<String> {
     let state = c.state();
     if let Some(id) = &state.current {
         return Ok(id.clone());
@@ -492,7 +492,7 @@ pub(crate) async fn send_full(
 }
 
 /// The step that marks a message as sent through the „Namen schützen“ preview.
-fn protected_step(replaced: usize) -> aiscraft_core::ActivityStep {
+pub(crate) fn protected_step(replaced: usize) -> aiscraft_core::ActivityStep {
     let detail = match replaced {
         0 => "nichts gefunden".to_string(),
         1 => "1 Angabe ersetzt".to_string(),
@@ -553,6 +553,11 @@ pub(crate) async fn regenerate(c: Ctx) -> Result<Value> {
     if state.is_generating(&conv) {
         return Err(Error::invalid("Die Antwort läuft noch"));
     }
+    // What a bot answers here is not this chat's model's to say (#293).
+    let since = state.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
+    if state.messages.iter().skip(since).any(crate::delegate::is_result) || state.running.iter().any(|j| j.origin.as_deref() == Some(conv.as_str())) {
+        return Err(Error::invalid("Die Antwort kommt hier von einem Bot. Schreib ihm mit „@Name“ noch einmal."));
+    }
     let image_chat = state.conversation(&conv).is_some_and(|x| x.kind == ConversationKind::Image);
     let Some(prompt) = state.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.content.clone()) else {
         return Err(Error::invalid("Nichts zum neu Erzeugen"));
@@ -608,7 +613,11 @@ pub(crate) async fn edit(c: Ctx, message_id: String, text: String) -> Result<Val
     // The edited text becomes another version of the message; the old one stays.
     c.store(|st| st.fork_at(&conv, &message_id))?;
     c.update(|s| s.messages.truncate(pos));
-    let out = send(c.clone(), text, vec![]).await;
+    // „@Bot“ in the edited text hands it over, as when it is typed anew (#293).
+    let out = match crate::delegate::from_send(&c, &text, false, None, false, &Default::default()) {
+        Some(out) => out,
+        None => send(c.clone(), text, vec![]).await,
+    };
     if out.is_err() {
         restore_fork(&c, &conv, &message_id);
     }
@@ -1043,6 +1052,19 @@ pub(crate) fn send_as_owner(c: &Ctx, conv: &str, text: &str) -> Result<String> {
         let _ = generate_with(ctx, conv, None, true).await;
     });
     Ok(id)
+}
+
+/// Like [`send_as_owner`], with context for this one request (not stored), and waits for the
+/// answer (#293). Nothing is queued: a running answer in `conv` is an error.
+pub(crate) fn send_as_owner_with(c: &Ctx, conv: &str, text: &str, context: Option<String>) -> futures::future::BoxFuture<'static, Result<Value>> {
+    let (c, conv, user) = (c.clone(), conv.to_string(), plain_message(conv, Role::User, text));
+    Box::pin(async move {
+        if c.state().is_generating(&conv) {
+            return Err(Error::invalid("In diesem Chat läuft gerade eine Antwort"));
+        }
+        put_message(&c, &conv, &user);
+        generate_with(c, conv, context, true).await
+    })
 }
 
 /// At most this many messages wait for one running answer (#142).
