@@ -30,7 +30,7 @@ pub(crate) fn this_month() -> String {
 
 pub(crate) async fn report(c: Ctx, p: Value) -> Result<Value> {
     let months = p.get("months").and_then(Value::as_u64).unwrap_or(6).clamp(1, 36) as u32;
-    let rows = c.store(|st| st.usage_by_month(months))?;
+    let rows = c.store(|st| st.usage_by_month(months, crate::chat::AUTOMATIC))?;
     let state = c.state();
     let out: Vec<Value> = rows
         .iter()
@@ -48,17 +48,36 @@ pub(crate) async fn report(c: Ctx, p: Value) -> Result<Value> {
                 "model": r.model,
                 "input_tokens": r.input_tokens,
                 "output_tokens": r.output_tokens,
+                "background_tokens": r.background_input.saturating_add(r.background_output),
                 "answers": r.answers,
                 "usd": usd,
             })
         })
         .collect();
-    Ok(json!({"rows": out, "this_month": this_month(), "limit": state.settings.monthly_token_limit}))
+    // This month in two parts (#291, as Nod): what the person asked for and what ran in the
+    // background. Together they are the total the monthly limit counts.
+    let month = this_month();
+    let (mut total, mut background) = (0i64, 0i64);
+    for r in rows.iter().filter(|r| r.month == month) {
+        total = total.saturating_add(r.input_tokens).saturating_add(r.output_tokens);
+        background = background.saturating_add(r.background_input).saturating_add(r.background_output);
+    }
+    Ok(json!({
+        "rows": out,
+        "this_month": month,
+        "limit": state.settings.monthly_token_limit,
+        "own_tokens": total.saturating_sub(background).max(0),
+        "background_tokens": background.max(0),
+    }))
 }
 
 pub(crate) fn month_total(c: &Ctx) -> Result<u64> {
     let m = this_month();
-    Ok(c.store(|st| st.usage_by_month(1))?.iter().filter(|r| r.month == m).map(|r| (r.input_tokens + r.output_tokens).max(0) as u64).sum())
+    Ok(c.store(|st| st.usage_by_month(1, crate::chat::AUTOMATIC))?
+        .iter()
+        .filter(|r| r.month == m)
+        .map(|r| (r.input_tokens + r.output_tokens).max(0) as u64)
+        .sum())
 }
 
 /// Past the limit: refuse with an offer to send anyway.

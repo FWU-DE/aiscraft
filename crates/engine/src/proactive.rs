@@ -41,7 +41,7 @@ pub(crate) async fn check(c: &Ctx, force: bool) -> Result<Option<String>> {
     let system = "Du prüfst, ob die Person gerade eine konkrete, offene Sache hat, an die ein kurzer Hinweis erinnern sollte: eine Zusage, eine Frist, ein ausdrücklicher Erinnerungswunsch. Kein allgemeiner Rat, nichts Erledigtes, nichts Vages. Im Zweifel: nichts. Antworte nur mit JSON: {\"need\": true|false, \"text\": \"ein kurzer Satz an die Person\", \"conversation_id\": \"ID aus den eckigen Klammern\"}";
     let today = crate::strftime("%A, %d.%m.%Y %H:%M", &jiff::ZonedDateTime::now());
     let prompt = format!("Jetzt: {today}\n\n<nachrichten_der_person>\n{}\n</nachrichten_der_person>", lines.join("\n"));
-    let out = crate::chat::complete(c, Some(system), &prompt).await?;
+    let out = crate::chat::complete_in_background(c, Some(system), &prompt).await?;
     let start = out.find('{').unwrap_or(0);
     let end = out.rfind('}').map(|e| e + 1).unwrap_or(out.len());
     let v: Value = out.get(start..end).and_then(|x| serde_json::from_str(x).ok()).unwrap_or(Value::Null);
