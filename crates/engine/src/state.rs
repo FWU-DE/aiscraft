@@ -393,6 +393,10 @@ pub struct Approval {
     /// The trust check's verdict, when it ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<TrustVerdict>,
+    /// Why the owner is asked, where the verdict does not say it (#292): the check failed or is
+    /// switched off, or the action asks although the owner's words cover it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The few values to check, shown in bold on the card (#67); the yes still covers exactly
     /// `arguments`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

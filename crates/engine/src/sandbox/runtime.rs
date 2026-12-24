@@ -344,7 +344,8 @@ fn fake_browser(frame: &serde_json::Value, extra: &serde_json::Value) -> String 
             };
             answer(json!({"text": text, "url": url}))
         }
-        "currentPage" => answer(json!({"origin": "https://lernen.example.org", "url": page, "submits": {"method": "post", "to": FAKE_FORM}})),
+        "currentPage" => answer(json!({"origin": "https://lernen.example.org", "url": page, "submits": {"method": "post", "to": FAKE_FORM},
+            "controls": [{"role": "link", "name": "Anmeldung absenden"}, {"role": "form", "name": "Anmeldung"}]})),
         "screenshot" => answer(json!(b64(FAKE_PNG))),
         "download" => {
             let chunk = json!({"id": id, "chunk": b64(b"%PDF-1.7 Stundenplan")}).to_string();

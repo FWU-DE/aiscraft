@@ -17,7 +17,7 @@
 //! The owner's own rules (#22) are a second source: an allowing rule can cover an action it
 //! names (`rule:N`), and a prohibition that applies stops the action, whatever else covers it.
 
-use aiscraft_core::{Message, Role};
+use aiscraft_core::{ErrorKind, Message, Role};
 use serde_json::Value;
 
 use crate::{ConnectorTool, Ctx, RuleKind, TrustTerm, TrustVerdict};
@@ -354,7 +354,43 @@ pub(crate) fn parse_verdict(model_out: &str, ev: &Evidence, rules: &[RuleRef], a
     TrustVerdict { covered: true, quote, reason, source, terms, forbidden: None, rule: None }
 }
 
-/// Ask the checker. `None` when it could not answer (then the person is asked).
+/// Why there is no verdict (#292, as Nod v0.11.3): then the person is asked, and told why.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Unchecked {
+    /// The checker could not be asked; the kind of the error.
+    Failed(ErrorKind),
+    /// It answered something that is no verdict.
+    Unusable,
+}
+
+impl Unchecked {
+    /// One sentence for the card. Only the kind of an error, never a server's own words.
+    pub(crate) fn text(self) -> String {
+        let kind = match self {
+            Self::Unusable => return "Die Vertrauensprüfung hat keine brauchbare Antwort gegeben. Deshalb entscheidest du.".into(),
+            Self::Failed(kind) => match kind {
+                ErrorKind::Auth => "Anmeldung beim Dienst ungültig",
+                ErrorKind::Network => "keine Verbindung zum Dienst",
+                ErrorKind::Busy => "Dienst überlastet oder zu langsam",
+                ErrorKind::Quota => "Kontingent beim Dienst aufgebraucht",
+                ErrorKind::Refused => "Dienst hat abgelehnt",
+                ErrorKind::Protocol => "unerwartete Antwort des Dienstes",
+                ErrorKind::NotFound | ErrorKind::Unsupported | ErrorKind::Invalid => "Dienst oder Modell passt nicht",
+                ErrorKind::Storage | ErrorKind::Cancelled => "Fehler in AIS.ChatCraft",
+            },
+        };
+        format!("Die Vertrauensprüfung ist ausgefallen: {kind}. Deshalb entscheidest du.")
+    }
+}
+
+/// Whether the checker's answer is a verdict at all: JSON with „covered“, or with a prohibition.
+fn is_verdict(model_out: &str) -> bool {
+    let json = model_out.find('{').zip(model_out.rfind('}')).and_then(|(a, b)| model_out.get(a..=b));
+    let v: Value = json.and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+    v.get("covered").is_some_and(Value::is_boolean) || v.get("forbidden").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+/// Ask the checker. An error when there is no verdict (then the person is asked).
 pub(crate) async fn check(
     c: &Ctx,
     connector: &str,
@@ -363,9 +399,9 @@ pub(crate) async fn check(
     ev: &Evidence,
     rules: &[RuleRef],
     window: Option<&str>,
-) -> Option<TrustVerdict> {
-    let out = crate::chat::complete(c, Some(&system(rules)), &prompt(connector, tool, args, ev, rules, window)).await.ok()?;
-    Some(parse_verdict(&out, ev, rules, args))
+) -> Result<TrustVerdict, Unchecked> {
+    let out = crate::chat::complete(c, Some(&system(rules)), &prompt(connector, tool, args, ev, rules, window)).await.map_err(|e| Unchecked::Failed(e.kind))?;
+    if is_verdict(&out) { Ok(parse_verdict(&out, ev, rules, args)) } else { Err(Unchecked::Unusable) }
 }
 
 #[cfg(test)]

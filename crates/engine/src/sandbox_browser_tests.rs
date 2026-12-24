@@ -218,6 +218,9 @@ fn changing_browser_steps_go_through_the_trust_check() {
     let rx = run_async(&engine, call(CLICK, json!({"element": "@e4"})));
     let a = answer(&engine, true);
     assert_eq!(a.arguments["formularziel"], format!("POST {FAKE_FORM}"));
+    // Which element it is (#292), as the page's words: context, not one of the values.
+    assert!(a.window.as_deref().unwrap().contains("link „Anmeldung absenden“"), "{:?}", a.window);
+    assert!(!a.arguments.to_string().contains("absenden"));
     assert!(!rx.recv_timeout(Duration::from_secs(30)).unwrap().1);
     assert!(actions(&fake).contains(&"click".to_string()));
 
