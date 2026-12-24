@@ -4,7 +4,7 @@
 //! must stay awake comes once. The clock's timing is tested with injected times in
 //! `schedules::tests`; nothing here waits for the wall clock.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::schedules::{Clock, load};
 use crate::tests::engine_with_recording;
@@ -207,4 +207,90 @@ fn a_schedules_cost_is_measured_from_its_runs() {
     let after = crate::schedule_text::estimate(&engine.state(), &s, now_ms());
     assert!(after.measured && after.tokens_per_run == 7 && after.text().starts_with("≈ 7 Tokens pro Lauf"), "{after:?}");
     assert!(!after.text().contains("geschätzt"));
+}
+
+/// #288 (as Nod v0.11.2/v0.11.3): a run whose reads all failed is a failed run and says what
+/// was down; one read that worked is enough for a result.
+#[test]
+fn a_run_that_could_read_nothing_failed_and_names_what_was_down() {
+    use crate::trust_tests::{calls, last_role, setup, text};
+    use std::sync::{Arc, Mutex};
+    // What the model does in the first round, and its answer after the tools.
+    type Plan = (Vec<(String, Value)>, String);
+    let plan: Arc<Mutex<Plan>> = Arc::default();
+    let p2 = plan.clone();
+    let Some((engine, _, _, echo)) = setup(move |body| {
+        let (steps, answer) = p2.lock().unwrap().clone();
+        if last_role(body) == "tool" { text(&answer) } else { calls(&steps.iter().map(|(n, a)| (n.as_str(), a.clone())).collect::<Vec<_>>()) }
+    }) else {
+        return;
+    };
+    let down = ("web_fetch".to_string(), json!({"url": "https://gibt-es-nicht.invalid/plan"}));
+    let up = (echo, json!({"text": "8:00 Mathe"}));
+    let create = |title: &str, watch: bool| {
+        engine.call("schedule.create", json!({"title": title, "prompt": "Was steht an?", "cron": "0 7 * * *", "watch": watch})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let get = |id: &str| load(engine.ctx()).into_iter().find(|s| s.id == id).unwrap();
+
+    // Everything it asked was down: failed, with the reason, the notice and „Jetzt ausführen“.
+    *plan.lock().unwrap() = (vec![down.clone()], "Heute steht nichts an.".into());
+    let brief = create("Morgenbrief", false);
+    engine.call("schedule.run", json!({"id": brief})).unwrap();
+    let s = get(&brief);
+    let issue = s.issue.clone().expect("a failed run");
+    assert!(issue.text.starts_with("Der Lauf ist fehlgeschlagen: Nicht lesbar war Webseite"), "{}", issue.text);
+    assert!(s.last_result.is_none(), "an answer that rests on nothing is no result");
+    let notice = engine.state().inbox.iter().find(|i| i.title == "Morgenbrief").cloned().unwrap();
+    assert_eq!((notice.text, notice.action.map(|a| a.command)), (issue.text, Some("schedule.run".to_string())));
+
+    // One app worked: the run delivers what it found and clears the problem.
+    *plan.lock().unwrap() = (vec![down.clone(), up.clone()], "Um 8 Uhr Mathe.".into());
+    engine.call("schedule.run", json!({"id": brief})).unwrap();
+    let s = get(&brief);
+    assert!(s.issue.is_none(), "{:?}", s.issue);
+    assert_eq!(s.last_result.as_deref(), Some("Um 8 Uhr Mathe."));
+
+    // A watch that would stay quiet while something was down says so, also when the rest worked.
+    *plan.lock().unwrap() = (vec![down, up.clone()], crate::schedules::NO_CHANGE.into());
+    let watch = create("Vertretungsplan", true);
+    engine.call("schedule.run", json!({"id": watch})).unwrap();
+    assert!(get(&watch).issue.is_some_and(|i| i.text.contains("Webseite")), "an outage is not „keine Änderung“");
+    *plan.lock().unwrap() = (vec![up], crate::schedules::NO_CHANGE.into());
+    engine.call("schedule.run", json!({"id": watch})).unwrap();
+    assert!(get(&watch).issue.is_none());
+}
+
+/// Which reads count (#288): the last one per app, by the connector's name; a refusal says
+/// nothing about the app.
+#[test]
+fn a_later_read_of_the_same_app_counts() {
+    use aiscraft_core::{Role, ToolCall, ToolResultInfo};
+    let (engine, _) = engine_with_recording("ok");
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let conv = engine.state().current.clone().unwrap();
+    // Some services number their calls anew in every round: each result belongs to the call before it.
+    let step = |name: &str, outcome: &str, said: &str| {
+        let mut a = crate::chat::plain_message(&conv, Role::Assistant, "");
+        a.tool_calls = vec![ToolCall { id: "c0".into(), name: name.into(), arguments: json!({}), outcome: Some(outcome.into()) }];
+        let mut t = crate::chat::plain_message(&conv, Role::Tool, said);
+        t.tool_result = Some(ToolResultInfo { call_id: "c0".into(), name: name.into(), is_error: outcome != "ok", ..Default::default() });
+        for m in [a, t] {
+            engine.ctx().store(|st| st.save_message(&m)).unwrap();
+        }
+    };
+    let now = || crate::schedules::reads(engine.ctx(), &conv, 0);
+    assert!(now().failed.is_empty() && !now().worked, "no reads at all");
+    step("kalender__termine", "error", "Fehler: 503 nicht erreichbar");
+    step("mail__senden", "denied", "Abgelehnt");
+    step("history_search", "ok", "nichts");
+    assert_eq!(now().failed, vec![("kalender".to_string(), "503 nicht erreichbar".to_string())]);
+    assert!(!now().worked);
+    step("mail__liste", "error", "Fehler: Zeitüberschreitung");
+    assert_eq!(now().failed.last().map(|f| f.1.clone()).as_deref(), Some("Zeitüberschreitung"));
+    step("kalender__termine", "ok", "8:00 Mathe");
+    assert_eq!(now().failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["mail"]);
+    assert!(now().worked);
 }

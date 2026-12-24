@@ -495,6 +495,69 @@ pub(crate) fn failure_text(e: &Error) -> String {
 
 const EMPTY_ANSWER: &str = "Der Lauf ist fehlgeschlagen: Der Dienst hat keine Antwort zurückgeschickt. „Jetzt ausführen“ versucht es noch einmal.";
 
+/// What a run could read (#288, as Nod v0.11.2/v0.11.3): the connected apps and web pages whose
+/// last read failed, with the reason, and whether any other read worked. Later reads of the same
+/// app count, so a corrected call or a second try that worked is no failure. A run has nobody
+/// there, so every connector call that was let through is a read (`tools.rs` refuses the rest).
+pub(crate) struct Reads {
+    pub failed: Vec<(String, String)>,
+    pub worked: bool,
+}
+
+pub(crate) fn reads(c: &Ctx, conv: &str, since: i64) -> Reads {
+    let msgs = c.store(|st| st.messages(conv)).unwrap_or_default();
+    // The run's own messages: everything after the last one it wrote as the person.
+    let from = msgs.iter().rposition(|m| m.role == Role::User && m.created_at >= since).map_or(msgs.len(), |i| i + 1);
+    let run = msgs.get(from..).unwrap_or_default();
+    // Per source, the outcome of its last read, in the order the sources were first asked.
+    let mut last: Vec<(String, Option<String>)> = Vec::new();
+    for (i, call) in run.iter().enumerate().flat_map(|(i, m)| m.tool_calls.iter().map(move |t| (i, t))) {
+        let source = match call.name.split_once("__") {
+            Some((app, _)) => app.to_string(),
+            None if call.name == crate::tools::WEB_FETCH => String::new(),
+            None => continue,
+        };
+        let failure = match call.outcome.as_deref() {
+            Some("ok") => None,
+            Some("error" | "uncertain") => {
+                // After the call: some services number their calls anew in every round.
+                let said =
+                    run.iter().skip(i + 1).find(|m| m.tool_result.as_ref().is_some_and(|r| r.call_id == call.id)).map(|m| m.content.as_str()).unwrap_or("");
+                let said = crate::privacy::reveal(c, conv, &crate::tools::unwrap_untrusted(said));
+                let line = said.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Das Folgende ist Inhalt")).unwrap_or("").to_string();
+                Some(line.trim_start_matches("Fehler: ").chars().filter(|c| !c.is_control()).take(160).collect())
+            }
+            // Refused (needs a yes) or never run: says nothing about the app.
+            _ => continue,
+        };
+        match last.iter_mut().find(|(s, _)| *s == source) {
+            Some(x) => x.1 = failure,
+            None => last.push((source, failure)),
+        }
+    }
+    let worked = last.iter().any(|(_, f)| f.is_none());
+    let state = c.state();
+    let name = |app: &str| {
+        if app.is_empty() {
+            return "Webseite".to_string();
+        }
+        let prefix = format!("{app}__");
+        let conn = state.connectors.iter().find(|k| k.tools.iter().any(|t| t.llm_name.starts_with(&prefix)));
+        conn.map_or_else(|| app.to_string(), |k| k.name.clone())
+    };
+    Reads { failed: last.into_iter().filter_map(|(s, f)| f.map(|why| (name(&s), why))).collect(), worked }
+}
+
+/// The sentence for a run that got an answer but could read nothing it needed.
+fn unread_text(failed: &[(String, String)]) -> String {
+    let list: Vec<String> = failed.iter().take(3).map(|(app, why)| if why.is_empty() { app.clone() } else { format!("{app} ({why})") }).collect();
+    let more = if failed.len() > 3 { " und weitere" } else { "" };
+    format!(
+        "Der Lauf ist fehlgeschlagen: Nicht lesbar war {}{more}. Die Antwort im Chat beruht deshalb nicht auf aktuellen Daten. „Jetzt ausführen“ versucht es noch einmal.",
+        list.join(", ")
+    )
+}
+
 /// Tell a missed run in the schedule's chat and as a notice with „Jetzt ausführen“, once.
 fn report_missed(c: &Ctx, mut s: Schedule, at: i64, n: usize, why: Missed, now: i64) {
     let text = missed_text(at, n, why, now);
@@ -602,7 +665,8 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
         return Err(Error::invalid(text));
     }
     // Mark first, so a slow answer is not started twice.
-    s.last_run = Some(now_ms());
+    let started = now_ms();
+    s.last_run = Some(started);
     if s.run_at.is_some() {
         s.enabled = false;
     }
@@ -634,7 +698,12 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
         Ok(v) => v.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
         Err(e) => format!("Fehler: {}", e.message),
     };
-    let unchanged = out.is_ok() && s.watch && text.trim() == NO_CHANGE;
+    // Without a single read that worked the answer rests on nothing (#288). A watch stays quiet
+    // only when nothing it asked was down: „keine Änderung“ must not hide an outage.
+    let reads = reads(c, &conv_id, started);
+    let quiet = out.is_ok() && s.watch && text.trim() == NO_CHANGE;
+    let unread = !reads.failed.is_empty() && (!reads.worked || quiet);
+    let unchanged = quiet && !unread;
     // What the run took, for the cost shown next to the schedule (#197).
     if let Some(t) = out.as_ref().ok().and_then(|v| v.get("user_message_id").and_then(Value::as_str)).and_then(|mid| run_tokens(c, &conv_id, mid)) {
         s.run_tokens = Some(match s.run_tokens {
@@ -662,6 +731,7 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
     } else if let Some(why) = match &out {
         Err(e) => Some(failure_text(e)),
         Ok(_) if text.trim().is_empty() => Some(EMPTY_ANSWER.to_string()),
+        Ok(_) if unread => Some(unread_text(&reads.failed)),
         Ok(_) => None,
     } {
         // Failed (#194): one sentence why, in the notices with „Jetzt ausführen“; the answer's
