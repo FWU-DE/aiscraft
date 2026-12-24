@@ -191,6 +191,58 @@ fn foreign_words_replace_nothing() {
     assert!(engine.wait_for(Duration::from_secs(20), |s| s.notices.iter().any(|n| n.action.as_ref().is_some_and(|a| a.command == "memory.replace"))));
     assert!(!seen.lock().unwrap().iter().any(|r| r.contains("Ältere Notizen")), "the notes did not leave the device");
     assert!(engine.state().memory.iter().all(|n| !n.archived));
+
+    // The question stays at the new note until it is decided (#290).
+    let (anna, bob) = (note_id(&engine, "Anna"), note_id(&engine, "Bob"));
+    let open = |e: &Engine| {
+        let s = e.state();
+        s.memory.iter().find(|n| n.id == bob).and_then(|n| aiscraft_core::open_question(n, &s.memory)).map(|n| n.id.clone())
+    };
+    assert_eq!(open(&engine), Some(anna.clone()));
+    engine.call("memory.update", json!({"id": bob, "area": "people"})).unwrap();
+    assert!(open(&engine).is_some(), "another area decides nothing");
+    engine.call("memory.confirm", json!({"id": bob})).unwrap();
+    assert!(open(&engine).is_none() && engine.state().memory.iter().all(|n| !n.archived), "confirmed: both stay");
+    assert!(engine.call("memory.confirm", json!({"id": "nix"})).is_err());
+    engine.ctx().store(|st| st.memory()).unwrap().iter().for_each(|n| assert!(n.maybe_replaces.is_none(), "saved"));
+    engine.call("memory.replace", json!({"id": anna, "by": bob})).unwrap();
+    let found = engine.call("memory.search", json!({"query": "rechnungen"})).unwrap();
+    let ids: Vec<&str> = found["notes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [bob.as_str(), anna.as_str()], "forgotten ones last");
+}
+
+/// #290: a check that fails leaves the question with the owner instead of dropping it.
+#[test]
+fn a_failed_check_asks_whether_a_note_is_replaced() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    engine.call("backend.add", json!({"kind": "openai", "name": "Aus", "base_url": "http://127.0.0.1:9/v1", "secret": "x"})).unwrap();
+    let id = engine.state().backends.iter().find(|b| b.config.name == "Aus").unwrap().config.id.clone();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("memory.add", json!({"text": "Eva hat die 7b"})).unwrap();
+    engine.call("memory.add", json!({"text": "Bob hat jetzt die 7b"})).unwrap();
+    let (eva, bob) = (note_id(&engine, "Eva"), note_id(&engine, "Bob"));
+    assert!(
+        engine.wait_for(Duration::from_secs(20), |s| s.memory.iter().any(|n| n.id == bob && n.maybe_replaces.as_deref() == Some(eva.as_str()))),
+        "a class of two characters is a subject, and the failure is no answer"
+    );
+    // Changing the text decides it.
+    engine.call("memory.update", json!({"id": bob, "text": "Bob hat die 7b in Mathe"})).unwrap();
+    assert!(engine.state().memory.iter().all(|n| n.maybe_replaces.is_none() && !n.archived));
+}
+
+/// #290 (as Nod v0.11.3): recall finds an earlier chat by a short word, and by the question at
+/// the end of a long message.
+#[test]
+fn recall_finds_short_words_and_the_question_of_a_long_message() {
+    let (engine, seen) = engine_with_recording("Gut.");
+    engine.call("chat.send", json!({"text": "Die 7b fährt im Mai nach Husum"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Was war mit der 7b?"})).unwrap();
+    assert!(seen.lock().unwrap().last().unwrap().contains("Husum"), "found by „7b“");
+    engine.call("chat.new", json!({})).unwrap();
+    let filler: String = (0..60).map(|i| format!("Absatz{i} handelt von Aufsicht{i}. ")).collect();
+    engine.call("chat.send", json!({"text": format!("{filler} Was plant die 7b?")})).unwrap();
+    assert!(seen.lock().unwrap().iter().any(|r| r.contains("Absatz59") && r.contains("Husum")), "the question counts, not the first words of the alphabet");
 }
 
 /// #20: the writing style comes only from the owner's own messages (no answers, no prompts the app

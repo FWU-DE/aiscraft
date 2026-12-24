@@ -7,7 +7,7 @@
 //! (`replace_candidates`); a model picks one only where the notes go to that model anyway (the
 //! service gets the notes with every chat). Otherwise the owner gets the question as a notice.
 
-use aiscraft_core::{Error, MemoryArea, MemoryNote, Result, replace_candidates};
+use aiscraft_core::{Error, MemoryArea, MemoryNote, Result, replace_candidates, search_notes};
 use serde_json::{Value, json};
 
 use crate::{Ctx, NoticeAction, NoticeLevel, new_id, now_ms};
@@ -16,7 +16,17 @@ use crate::{Ctx, NoticeAction, NoticeLevel, new_id, now_ms};
 /// Only the owner's own message or the memory panel ever calls this; answers, tool results,
 /// pages and files never do.
 pub(crate) fn add_from_owner(c: &Ctx, area: MemoryArea, text: String, source_message_id: Option<String>, quote: String) -> Result<MemoryNote> {
-    let note = MemoryNote { id: new_id(), area, text, source_message_id, source_quote: quote, created_at: now_ms(), archived: false, replaced_by: None };
+    let note = MemoryNote {
+        id: new_id(),
+        area,
+        text,
+        source_message_id,
+        source_quote: quote,
+        created_at: now_ms(),
+        archived: false,
+        replaced_by: None,
+        maybe_replaces: None,
+    };
     c.store(|st| st.save_memory(&note))?;
     c.update(|s| s.memory.push(note.clone()));
     let ctx = c.clone();
@@ -53,17 +63,21 @@ pub(crate) async fn check_replaces(c: &Ctx, note_id: &str) -> Result<Option<Stri
     let Some(first) = candidates.first() else { return Ok(None) };
     if !notes_go_to_model(c) {
         // No model may see the notes: the owner decides.
-        c.notice_with(
-            NoticeLevel::Info,
-            format!("Ersetzt die neue Notiz „{}“ die ältere „{}“?", new.text, first.text),
-            Some(NoticeAction { label: "Ersetzen".into(), command: "memory.replace".into(), params: json!({"id": first.id, "by": new.id}) }),
-        );
+        ask_owner(c, &new, first)?;
         return Ok(None);
     }
     let list: Vec<String> = candidates.iter().enumerate().map(|(i, n)| format!("{}. {}", i + 1, n.text)).collect();
     let system = "Du prüfst Notizen einer Person über sich selbst. Ersetzt die neue Notiz eine der älteren, weil sie dasselbe anders sagt oder ihr widerspricht (zum Beispiel ist jetzt jemand anderes zuständig, ein Termin oder eine Vorliebe hat sich geändert)? Nur wenn das eindeutig ist; eine Ergänzung ersetzt nichts. Die Notizen können in jeder Sprache sein. Antworte nur mit JSON: {\"ersetzt\": Nummer der älteren Notiz oder null}";
     let prompt = format!("Neue Notiz: {}\n\nÄltere Notizen:\n{}", new.text, list.join("\n"));
-    let out = crate::chat::complete_in_background(c, Some(system), &prompt).await?;
+    let out = crate::chat::complete_in_background(c, Some(system), &prompt).await;
+    let out = match out {
+        Ok(out) => out,
+        // The check failed: the question stays with the owner instead of getting lost (#290).
+        Err(_) => {
+            ask_owner(c, &new, first)?;
+            return Ok(None);
+        }
+    };
     // Only one of the numbered candidates; any other answer replaces nothing.
     let Some(old) = picked(&out).and_then(|n| n.checked_sub(1)).and_then(|i| candidates.get(i)) else { return Ok(None) };
     replace(c, &old.id, &new.id)?;
@@ -73,6 +87,39 @@ pub(crate) async fn check_replaces(c: &Ctx, note_id: &str) -> Result<Option<Stri
         Some(NoticeAction { label: "Rückgängig".into(), command: "memory.restore".into(), params: json!({"id": old.id}) }),
     );
     Ok(Some(old.id.clone()))
+}
+
+/// The app is not sure whether `new` replaces `old`: say so, and keep the question at the note
+/// until the owner decided it (#290).
+fn ask_owner(c: &Ctx, new: &MemoryNote, old: &MemoryNote) -> Result<()> {
+    change(c, &new.id, |n| n.maybe_replaces = Some(old.id.clone()))?;
+    c.notice_with(
+        NoticeLevel::Info,
+        format!("Ersetzt die neue Notiz „{}“ die ältere „{}“?", new.text, old.text),
+        Some(NoticeAction { label: "Ersetzen".into(), command: "memory.replace".into(), params: json!({"id": old.id, "by": new.id}) }),
+    );
+    Ok(())
+}
+
+/// Change a note, in the store and in the state.
+pub(crate) fn change(c: &Ctx, id: &str, f: impl FnOnce(&mut MemoryNote)) -> Result<Value> {
+    let mut note = c.state().memory.iter().find(|n| n.id == id).cloned().ok_or_else(|| Error::not_found("Notiz nicht gefunden"))?;
+    f(&mut note);
+    c.store(|st| st.save_memory(&note))?;
+    c.update(|s| {
+        if let Some(n) = s.memory.iter_mut().find(|n| n.id == id) {
+            *n = note;
+        }
+    });
+    Ok(json!({}))
+}
+
+/// The notes that fit a search, forgotten ones last.
+pub(crate) fn search(c: &Ctx, query: &str) -> Value {
+    let s = c.state();
+    let mut found: Vec<&MemoryNote> = search_notes(&s.memory, query).into_iter().filter(|n| n.area != MemoryArea::Style).collect();
+    found.sort_by_key(|n| n.archived);
+    json!({"notes": found})
 }
 
 /// Archive note `id` as replaced by note `by`.
@@ -92,7 +139,8 @@ pub(crate) fn replace(c: &Ctx, id: &str, by: &str) -> Result<Value> {
             *n = old;
         }
     });
-    Ok(json!({}))
+    // The question is answered (#290).
+    change(c, by, |n| n.maybe_replaces = None)
 }
 
 #[cfg(test)]

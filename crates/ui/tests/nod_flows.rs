@@ -396,3 +396,36 @@ fn a_bot_is_asked_from_any_chat() {
     step_until(&mut h, "the bot is addressed", |h| h.query_by_label(goes).is_some());
     assert!(h.query_by_label("Neu erzeugen (Strg+R)").is_none(), "this chat's model does not answer for the bot");
 }
+
+/// #290 (as Nod v0.11.3): a note the app is not sure of waits in Einstellungen › Gedächtnis until
+/// the owner decides, and the search narrows the list.
+#[test]
+fn an_unsure_note_is_decided_in_the_settings() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    engine.call("settings.set", json!({"key": "look_chosen", "value": true})).unwrap();
+    // No service is chosen, so no model may compare the notes: the owner is asked.
+    for text in ["Eva macht die Rechnungen", "Bob macht jetzt die Rechnungen", "Die 7b hat dienstags Sport"] {
+        engine.call("memory.add", json!({"text": text})).unwrap();
+    }
+    assert!(engine.wait_for(std::time::Duration::from_secs(5), |s| s.memory.iter().any(|n| n.maybe_replaces.is_some())));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (e, mut rx) = (engine.clone(), Some(rx));
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| common::app(cc, &e, rx.take(), OmarchyTheme::none()));
+    h.run_steps(4);
+    let (reply, _r) = std::sync::mpsc::channel();
+    tx.send(aiscraft_ui::UiRequest::Show { what: "memory".into(), reply }).unwrap();
+    step_until(&mut h, "the question", |h| h.query_by_label("Nein, beide behalten").is_some());
+    click_until(&mut h, "Nein, beide behalten", "the question is gone", |h| h.query_by_label("Nein, beide behalten").is_none());
+    assert!(engine.state().memory.iter().all(|n| n.maybe_replaces.is_none() && !n.archived));
+    assert!(h.query_by_label("•  Eva macht die Rechnungen").is_some());
+
+    h.get_all_by_role(egui::accesskit::Role::TextInput).last().unwrap().focus();
+    h.run_steps(2);
+    h.get_all_by_role(egui::accesskit::Role::TextInput).last().unwrap().type_text("7b");
+    step_until(&mut h, "only the fitting note", |h| {
+        h.query_by_label("•  Die 7b hat dienstags Sport").is_some() && h.query_by_label("•  Eva macht die Rechnungen").is_none()
+    });
+}

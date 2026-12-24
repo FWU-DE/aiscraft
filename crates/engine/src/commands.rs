@@ -2,7 +2,7 @@
 //! (the menu it sits in), an optional shortcut and a params description. The egui shell, the
 //! CLI and the control channel dispatch commands by id; `app.commands` lists them for agents.
 
-use aiscraft_core::{BackendConfig, BackendKind, Conversation, ConversationKind, Error, ErrorKind, MemoryArea, MemoryNote, Message, Result, Role};
+use aiscraft_core::{BackendConfig, BackendKind, Conversation, ConversationKind, Error, ErrorKind, MemoryArea, Message, Result, Role};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -400,9 +400,11 @@ static COMMANDS: &[CommandSpec] = &[
     )),
     cmd!("memory.update", "Notiz ändern", "Gedächtnis", None, "id: string, text?: string, area?: string", false, |c, p| Box::pin(async move {
         let id = req_str(&p, "id")?;
-        edit_memory(&c, &id, |n| {
+        crate::memory::change(&c, &id, |n| {
             if let Some(t) = opt_str(&p, "text").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
                 n.text = t;
+                // The owner looked at it: no open question any more (#290).
+                n.maybe_replaces = None;
             }
             if let Some(a) = opt_str(&p, "area").and_then(|a| MemoryArea::parse(&a)) {
                 n.area = a;
@@ -410,14 +412,20 @@ static COMMANDS: &[CommandSpec] = &[
         })
     })),
     cmd!("memory.archive", "Notiz vergessen", "Gedächtnis", None, "id: string", false, |c, p| Box::pin(async move {
-        edit_memory(&c, &req_str(&p, "id")?, |n| n.archived = true)
+        crate::memory::change(&c, &req_str(&p, "id")?, |n| n.archived = true)
     })),
     cmd!("memory.restore", "Notiz wiederherstellen", "Gedächtnis", None, "id: string", false, |c, p| Box::pin(async move {
-        edit_memory(&c, &req_str(&p, "id")?, |n| {
+        crate::memory::change(&c, &req_str(&p, "id")?, |n| {
             n.archived = false;
             n.replaced_by = None;
         })
     })),
+    cmd!("memory.search", "Notizen durchsuchen", "Gedächtnis", None, "query: string. Antwort: notes (vergessene zuletzt)", false, |c, p| Box::pin(
+        async move { Ok(crate::memory::search(&c, &req_str(&p, "query")?)) }
+    )),
+    cmd!("memory.confirm", "Notiz bestätigen", "Gedächtnis", None, "id: string. Die Notiz ersetzt keine ältere: beide bleiben", false, |c, p| Box::pin(
+        async move { crate::memory::change(&c, &req_str(&p, "id")?, |n| n.maybe_replaces = None) }
+    )),
     cmd!(
         "style.learn",
         "Schreibstil aus eigenen Texten lernen",
@@ -1183,18 +1191,6 @@ pub(crate) fn edit_conversation(c: &Ctx, id: &str, f: impl FnOnce(&mut Conversat
         s.conversations.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
     });
     Ok(())
-}
-
-fn edit_memory(c: &Ctx, id: &str, f: impl FnOnce(&mut MemoryNote)) -> Result<Value> {
-    let mut note = c.state().memory.iter().find(|n| n.id == id).cloned().ok_or_else(|| Error::not_found("Notiz nicht gefunden"))?;
-    f(&mut note);
-    c.store(|st| st.save_memory(&note))?;
-    c.update(|s| {
-        if let Some(n) = s.memory.iter_mut().find(|n| n.id == id) {
-            *n = note;
-        }
-    });
-    Ok(json!({}))
 }
 
 fn persist_selection(c: &Ctx) {

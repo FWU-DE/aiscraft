@@ -9,7 +9,7 @@
 //! put aside („Zurückgelegt“), never deleted, and can be brought back. Skills the person wrote,
 //! edited or restored are never put aside and the model never changes them.
 
-use aiscraft_core::{Conversation, Error, MemoryNote, Message, Result, Role};
+use aiscraft_core::{Conversation, Error, MemoryNote, Message, Result, Role, keywords, same_subject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -171,22 +171,9 @@ pub(crate) fn save(c: &Ctx, mut all: Vec<Skill>) -> Result<()> {
     Ok(())
 }
 
-fn words(s: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "aber", "alle", "auch", "dass", "dein", "deine", "dich", "dies", "diese", "einen", "einer", "eine", "haben", "hier", "ich", "ist", "kann", "mein",
-        "meine", "mich", "mit", "nach", "nicht", "oder", "schon", "sein", "sich", "sind", "und", "unser", "von", "was", "wenn", "wie", "wir", "wird", "zum",
-        "zur", "bitte", "einmal", "mache", "machen", "please", "the", "and", "with",
-    ];
-    let mut out: Vec<String> =
-        s.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).filter(|w| w.chars().count() >= 4 && !STOP.contains(&w.as_str())).collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
 /// Skills that fit a request: overlap of its words with the skill's title and "when".
 pub(crate) fn relevant(c: &Ctx, request: &str, max: usize, project: Option<&str>) -> Vec<Skill> {
-    let req = words(request);
+    let req = keywords(request);
     if req.is_empty() {
         return Vec::new();
     }
@@ -218,8 +205,8 @@ pub(crate) fn relevant(c: &Ctx, request: &str, max: usize, project: Option<&str>
     let mut scored: Vec<(usize, Skill)> = all
         .iter()
         .filter_map(|s| {
-            let sw = words(&format!("{} {}", s.title, s.when));
-            let hits = req.iter().filter(|w| sw.iter().any(|x| x.starts_with(w.as_str()) || w.starts_with(x.as_str()))).count();
+            let sw = keywords(&format!("{} {}", s.title, s.when));
+            let hits = req.iter().filter(|w| sw.iter().any(|x| same_subject(x, w))).count();
             (hits > 0).then(|| (hits, s.clone()))
         })
         .collect();
@@ -268,7 +255,7 @@ pub(crate) fn recall(c: &Ctx, conv: &Conversation, request: &str) -> Recall {
         .collect();
     let mut withheld = Vec::new();
     if conv.sources.history {
-        let req = words(request);
+        let req = keywords(request);
         // Ask for more than fit, so chats with other services left out do not crowd out fitting ones.
         // Archived chats only with the switch (#77); the trash never.
         let with_archived = c.state().settings.recall_archived;

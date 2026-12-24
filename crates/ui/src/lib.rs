@@ -40,6 +40,7 @@ mod looks;
 pub mod manual;
 pub mod markup;
 pub mod math;
+mod memory_view;
 pub mod mermaid;
 mod nod_settings;
 mod onboarding;
