@@ -123,7 +123,11 @@ pub(crate) fn evidence(messages: &[Message]) -> Evidence {
         previous_answer = if stopped {
             None
         } else {
-            rest.iter().rev().find(|m| m.role == Role::Assistant && !m.content.trim().is_empty()).map(|m| cap(m.content.trim(), MAX_ANSWER_CHARS))
+            // A bot's result is no proposal here: its question is answered in its own chat (#293).
+            rest.iter()
+                .rev()
+                .find(|m| m.role == Role::Assistant && !m.content.trim().is_empty() && !crate::delegate::is_result(m))
+                .map(|m| cap(m.content.trim(), MAX_ANSWER_CHARS))
         };
     }
     let skip = out.len().saturating_sub(MAX_MESSAGES);

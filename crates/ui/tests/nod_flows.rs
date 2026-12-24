@@ -331,3 +331,68 @@ fn a_bot_takes_an_answer_from_another_chat() {
     assert!(engine.state().schedules.is_empty(), "its schedule is deleted");
     assert!(engine.state().conversation(&conv).is_some(), "its chat stays");
 }
+
+/// #293 (as Nod v0.11.2): „@“ offers the bots, the composer says where the message goes, the
+/// bot's result stands in this chat under its name, and „Antworten“ writes to it again.
+#[test]
+fn a_bot_is_asked_from_any_chat() {
+    let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let url = gated_backend(&engine, release.clone());
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url, "name": "Test"})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "m"})).unwrap();
+    engine.call("bot.create", json!({"name": "Eltern Briefe"})).unwrap();
+    engine.call("chat.new", json!({})).unwrap();
+    engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
+    let here = engine.state().current.clone().unwrap();
+    let mut h = harness(&engine);
+
+    let composer = |h: &egui_kittest::Harness<'static, AisCraftApp>| {
+        let r = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).last().unwrap().rect();
+        h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).find(|n| n.rect() == r).unwrap().focus();
+    };
+    composer(&h);
+    h.run_steps(2);
+    h.event(egui::Event::Text("@el".into()));
+    step_until(&mut h, "the bot is offered", |h| h.query_by_label("@Eltern Briefe").is_some());
+    let goes = "Geht an Eltern Briefe (Test · m), mit den letzten Nachrichten dieses Chats.";
+    click_until(&mut h, "@Eltern Briefe", "where the message goes", |h| h.query_by_label(goes).is_some());
+    h.run_steps(3);
+    h.event(egui::Event::Text("Prüfe den Elternbrief".into()));
+    h.run_steps(2);
+    let enter = |h: &mut egui_kittest::Harness<'static, AisCraftApp>| {
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    enter(&mut h);
+    step_until(&mut h, "handed over", |h| engine.state().messages.len() == 3 && h.query_by_label(goes).is_none());
+
+    // While the bot works nothing more goes to it: the text stays, with the reason.
+    h.event(egui::Event::Text("@Eltern Briefe und noch etwas".into()));
+    step_until(&mut h, "why not now", |h| h.query_by_label_contains("arbeitet noch").is_some());
+    enter(&mut h);
+    assert_eq!(engine.state().messages.len(), 3, "not sent");
+    assert!(h.query_by_label_contains("arbeitet noch").is_some(), "the text is still there");
+    release.store(true, Ordering::SeqCst);
+    step_until(&mut h, "the result under the bot's name", |h| {
+        engine.state().messages.len() == 4 && h.query_by_label("Antworten").is_some() && h.query_by_label_contains("zwei Tippfehler").is_some()
+    });
+    step_until(&mut h, "free again", |h| h.query_by_label(goes).is_some());
+    enter(&mut h);
+    step_until(&mut h, "the second result", |_| engine.state().messages.len() == 6 && engine.state().running.is_empty());
+    assert_eq!(engine.state().current.as_deref(), Some(here.as_str()));
+
+    // „Antworten“ puts the name into the field.
+    step_until(&mut h, "both results", |h| h.query_all_by_label("Antworten").count() == 2);
+    // The chat may still scroll to its end, so a click can miss.
+    for _ in 0..50 {
+        if h.query_by_label(goes).is_some() {
+            break;
+        }
+        h.query_all_by_label("Antworten").last().unwrap().click();
+        h.run_steps(5);
+    }
+    step_until(&mut h, "the bot is addressed", |h| h.query_by_label(goes).is_some());
+    assert!(h.query_by_label("Neu erzeugen (Strg+R)").is_none(), "this chat's model does not answer for the bot");
+}

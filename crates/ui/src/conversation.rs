@@ -590,6 +590,11 @@ impl AisCraftApp {
             self.task_card(ui, &card);
             return;
         }
+        // A bot's result, asked for with „@Name“ in this chat (#293).
+        if let Some(answer) = aiscraft_engine::bot_answer(&self.state, m) {
+            self.bot_answer(ui, m, &answer);
+            return;
+        }
         let t = self.tokens.clone();
         let generating = is_last && self.state.current.as_ref().is_some_and(|c| self.state.is_generating(c));
         // Token counts are for the curious: on the model name, not in the row of actions.
@@ -633,7 +638,7 @@ impl AisCraftApp {
         });
     }
 
-    fn assistant_body(&mut self, ui: &mut Ui, t: &crate::theme::Tokens, m: &Message, is_last: bool, generating: bool) {
+    pub(crate) fn assistant_body(&mut self, ui: &mut Ui, t: &crate::theme::Tokens, m: &Message, is_last: bool, generating: bool) {
         let t = t.clone();
         // What the model thought (#30): Claude's summarised thinking, the reasoning of
         // OpenAI-compatible servers, or AIS.chat's analysis steps. Folded; open while it thinks.
@@ -1367,7 +1372,14 @@ impl AisCraftApp {
     fn approval_cards(&mut self, ui: &mut Ui) {
         let t = self.tokens.clone();
         let Some(conv) = self.state.current.clone() else { return };
-        for a in self.state.approvals.iter().filter(|a| a.conversation_id == conv).cloned().collect::<Vec<_>>() {
+        // Also what a bot asks that works for this chat (#293), with its name.
+        let asking = aiscraft_engine::chats_asking(&self.state, &conv);
+        for a in self.state.approvals.iter().filter(|a| asking.contains(&a.conversation_id)).cloned().collect::<Vec<_>>() {
+            if a.conversation_id != conv
+                && let Some(bot) = aiscraft_engine::bot_for_conversation(&self.state.bots, &a.conversation_id)
+            {
+                ui.label(crate::theme::bold(format!("{} fragt:", bot.name)).color(t.text));
+            }
             if let Some(answer) = crate::approval::card(ui, &t, &a) {
                 self.run(answer.command(), answer.params(&a.id));
             }
@@ -1457,6 +1469,7 @@ impl AisCraftApp {
         let image_mode = self.state.current.as_ref().and_then(|c| self.state.conversation(c)).map(|c| c.kind).unwrap_or(self.state.selection.kind)
             == aiscraft_core::ConversationKind::Image;
         let mut send = false;
+        let mut deliverable = true;
         let big = std::mem::take(&mut self.composer_big);
         // The text starts on the start page's keyline (`home::KEYLINE`), in the chat too: the field
         // itself has no margin of its own on the left.
@@ -1537,6 +1550,10 @@ impl AisCraftApp {
             if !image_mode {
                 self.privacy_preview(ui);
             }
+            // „@Bot“ (#293); the topic of a pending „Erstellen“ goes to no bot.
+            if self.create_pending.is_none() {
+                deliverable = self.bot_mentions(ui);
+            }
             let has_focus = ui.memory(|m| m.focused()) == Some(egui::Id::unique("composer"));
             if enter_sends && has_focus && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
                 send = true;
@@ -1601,7 +1618,8 @@ impl AisCraftApp {
             self.focus_composer = true;
             send = false;
         }
-        if send && !(generating && image_mode) {
+        // What cannot go to the bot stays in the field, with the reason above it.
+        if send && deliverable && !(generating && image_mode) {
             let text = std::mem::take(&mut self.composer);
             let files: Vec<String> = self.pending_files.drain(..).map(|p| p.display().to_string()).collect();
             let links = std::mem::take(&mut self.pending_links);

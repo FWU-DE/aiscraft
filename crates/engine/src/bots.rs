@@ -278,7 +278,7 @@ fn new_chat(c: &Ctx, name: &str, backend_id: &str, model_id: &str) -> Result<Str
 
 /// The bot's chat; a new one when the old one was deleted for good. One in the trash stays
 /// there: restoring it is the person's choice.
-fn chat_of(c: &Ctx, bot: &Bot) -> Result<String> {
+pub(crate) fn chat_of(c: &Ctx, bot: &Bot) -> Result<String> {
     let s = c.state();
     if s.conversation(&bot.conversation_id).is_some() {
         return Ok(bot.conversation_id.clone());

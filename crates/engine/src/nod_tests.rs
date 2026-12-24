@@ -377,7 +377,7 @@ fn recurring_requests_become_schedule_ideas() {
 #[test]
 fn running_tasks_show_in_the_status_line_and_end_as_a_card() {
     use crate::{JobKind, RunningJob, running_summary};
-    let job = |kind, title: &str| RunningJob { id: title.into(), kind, title: title.into(), started_at: 0, step: None };
+    let job = |kind, title: &str| RunningJob { id: title.into(), kind, title: title.into(), started_at: 0, step: None, origin: None };
     assert_eq!(running_summary(&[]), None);
     assert_eq!(running_summary(&[job(JobKind::Task, "Elternbrief prüfen"), job(JobKind::Task, "Noten")]).unwrap(), "2 Aufgaben laufen · Elternbrief prüfen …");
     assert_eq!(running_summary(&[job(JobKind::Task, "A"), job(JobKind::Watch, "Plan")]).unwrap(), "1 Aufgabe läuft · 1 Beobachtung läuft · A …");
@@ -695,7 +695,7 @@ fn open_jobs_with_their_step_waiting_ones_first() {
     use crate::{JobKind, RunningJob};
     let engine = Engine::open(Options { data_dir: None, secrets: None }).unwrap();
     assert_eq!(engine.call("task.open_jobs", json!({})).unwrap()["jobs"], json!([]));
-    let job = |id: &str, kind, started_at| RunningJob { id: id.into(), kind, title: format!("Titel {id}"), started_at, step: None };
+    let job = |id: &str, kind, started_at| RunningJob { id: id.into(), kind, title: format!("Titel {id}"), started_at, step: None, origin: None };
     engine.ctx().update(|s| {
         s.running = vec![job("alt", JobKind::Task, 1), job("neu", JobKind::Schedule, 3), job("frage", JobKind::Task, 2)];
     });
