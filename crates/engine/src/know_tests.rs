@@ -363,6 +363,8 @@ fn research_searches_reads_and_writes_a_report_with_sources() {
     assert!(engine.call("research.set_search", json!({"url": "ftp://x"})).is_err());
     engine.call("research.set_search", json!({"url": url})).unwrap();
     assert_eq!(engine.state().research.search_url, url);
+    assert!(engine.call("research.search", json!({"url": "http://suche.invalid"})).is_err(), "no unencrypted search service (#315)");
+    assert_eq!(engine.state().research.search_url, url);
 
     engine.call("chat.send", json!({"text": "Hallo"})).unwrap();
     let origin = engine.state().current.clone().unwrap();

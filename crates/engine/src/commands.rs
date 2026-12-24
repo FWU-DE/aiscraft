@@ -1953,6 +1953,7 @@ fn normalize_secret(kind: BackendKind, secret: &str) -> Result<String> {
 async fn backend_update(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let mut config = c.backend(&id)?.config().clone();
+    let before = config.base_url.clone();
     if let Some(n) = opt_str(&p, "name").filter(|n| !n.trim().is_empty()) {
         config.name = n;
     }
@@ -1965,7 +1966,10 @@ async fn backend_update(c: Ctx, p: Value) -> Result<Value> {
     if let Some(b) = p.get("send_context").and_then(Value::as_bool) {
         config.send_context = b;
     }
-    aiscraft_backends::build(config.clone(), None, c.secret_sink())?;
+    // An entry whose stored address is refused (#315) can still be renamed.
+    if config.base_url != before || aiscraft_backends::refused(&config).is_none() {
+        aiscraft_backends::build(config.clone(), None, c.secret_sink())?;
+    }
     c.store(|st| st.save_backend(&config))?;
     c.install_backend(config)?;
     let _ = refresh_backend(&c, &id).await;
@@ -1996,6 +2000,7 @@ pub(crate) async fn browser_login(c: Ctx, p: Value) -> Result<Value> {
     if config.kind != BackendKind::AisChat {
         return Err(Error::unsupported("Anmelden im Browser gibt es nur für AIS.chat"));
     }
+    aiscraft_backends::oauth::require_encrypted(&config.base_url)?;
     if !c.0.browser_allowed {
         return Err(Error::unsupported("In dieser Umgebung startet AIS.ChatCraft keinen Browser (Tests, Skripte, AISCRAFT_NO_BROWSER)"));
     }
@@ -2023,6 +2028,7 @@ pub(crate) async fn browser_login(c: Ctx, p: Value) -> Result<Value> {
 async fn backend_login(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let config = c.backend(&id)?.config().clone();
+    aiscraft_backends::oauth::require_encrypted(&config.base_url)?;
     let raw = secret_param(&p)?.ok_or_else(|| Error::invalid("secret oder key_file fehlt"))?;
     let secret = normalize_secret(config.kind, &raw)?;
     c.0.secrets.set(&id, Some(&secret))?;

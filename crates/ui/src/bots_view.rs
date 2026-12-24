@@ -222,7 +222,7 @@ impl AisCraftApp {
         });
         // The step only marks the message; „Neu erzeugen“ would ask this chat's model.
         let mut shown = m.clone();
-        shown.activity.retain(|s| s.label != aiscraft_engine::BOT_RESULT);
+        shown.activity.retain(|s| s.label != aiscraft_engine::BOT_RESULT && s.label != aiscraft_engine::BOT_ANSWER);
         self.assistant_body(ui, &t, &shown, false, false);
         ui.horizontal_wrapped(|ui| {
             use crate::kit::{Pill, pill};

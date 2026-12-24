@@ -159,6 +159,25 @@ pub fn secure(url: &str) -> bool {
     }
 }
 
+/// Whether this is plain http to another computer (#315). AIS.ChatCraft connects to no service
+/// that way, with or without a key. Text that is no address (a Vertex region, a program) is not one.
+pub fn open_address(url: &str) -> bool {
+    // Parsed as the request will parse it: `HTTP://` and `http:/host` are the same address.
+    reqwest::Url::parse(url.trim()).is_ok_and(|u| is_open(&u))
+}
+
+pub(crate) fn is_open(u: &reqwest::Url) -> bool {
+    u.scheme() == "http" && !u.host_str().is_some_and(aiscraft_core::is_loopback_host)
+}
+
+/// [`open_address`] as an error for the person.
+pub fn require_encrypted(url: &str) -> Result<()> {
+    if open_address(url) { Err(Error::invalid(OPEN_ADDRESS)) } else { Ok(()) }
+}
+
+const OPEN_ADDRESS: &str =
+    "Die Adresse muss mit https:// beginnen. Über http:// gingen Zugangsdaten und Chats unverschlüsselt durchs Netz; das geht nur zu diesem Rechner.";
+
 /// The browser's answer, read from its request line.
 #[derive(Debug, PartialEq)]
 enum Callback {

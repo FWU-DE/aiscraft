@@ -139,13 +139,14 @@ pub struct SearchHit {
 }
 
 /// Search with a SearXNG server the person set up (`<base>/search?q=…&format=json`), for the
-/// research (#37). The address is the person's own choice, like a local model server, so it may
-/// be in the local network. Results are capped and only http(s) links kept.
+/// research (#37). The address is the person's own choice, so it may be in the local network, with
+/// https like every service (#315). Results are capped and only http(s) links kept.
 pub async fn search_searx(base: &str, query: &str, max: usize) -> Result<Vec<SearchHit>> {
     let base = base.trim().trim_end_matches('/');
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(Error::invalid(format!("Suchadresse muss mit https:// beginnen: {base}")));
     }
+    crate::oauth::require_encrypted(base)?;
     let mut url = reqwest::Url::parse(&format!("{base}/search")).map_err(|_| Error::invalid(format!("Keine gültige Suchadresse: {base}")))?;
     url.query_pairs_mut().append_pair("q", query).append_pair("format", "json").append_pair("language", "de");
     let client = crate::http::client(true)?;

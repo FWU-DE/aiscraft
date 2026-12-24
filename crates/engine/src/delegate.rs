@@ -10,6 +10,10 @@
 //!   the trust check never reads it as a request (`trust::evidence` sees the chat's messages).
 //! - The result here is no proposal a later „ja“ agrees to (`trust::evidence` skips it): the yes
 //!   belongs into the bot's chat, where the bot asked.
+//! - The request is the bot's: here it is marked [`BOT_ASKED`] and covers nothing this chat's
+//!   model does later (#309).
+//! - A short „@Bot ja, mach das“ agrees only to the answer that stands here: [`BOT_FROM`] names
+//!   it, and when the bot's chat has moved on (a schedule ran there), it agrees to nothing (#309).
 //!
 //! „Namen schützen“: names stay placeholders where the bot's chat is not protected but this one
 //! is; otherwise the bot's chat protects them again with its own placeholders.
@@ -22,6 +26,13 @@ use crate::{Ctx, JobKind, NoticeAction, NoticeLevel, State};
 
 /// The step that marks a bot's result in the chat it was asked from; its detail is the bot's chat.
 pub const BOT_RESULT: &str = "Bot";
+/// The step beside it that names the bot's message this result is, by its id in the bot's chat.
+pub const BOT_ANSWER: &str = "Bot-Antwort";
+/// The step on the person's message that went to a bot: no request to this chat's model.
+pub(crate) const BOT_ASKED: &str = "Bot-Auftrag";
+/// The step on that message in the bot's chat; its detail is the id of the bot's answer the
+/// person had before them where they wrote it, empty when there was none.
+pub(crate) const BOT_FROM: &str = "Aus anderem Chat";
 /// Bots one message can hand over to.
 const MAX_BOTS: usize = 3;
 /// The excerpt of the chat: messages, characters per message.
@@ -132,6 +143,7 @@ fn hand_over(c: &Ctx, text: &str, bots: &[Bot], artifact: Option<&str>, force: b
         crate::privacy::save_mapping(c, &conv, &p.mapping)?;
         user.activity.push(crate::chat::protected_step(p.replaced()));
     }
+    user.activity.push(ActivityStep { label: BOT_ASKED.into(), done: true, ..Default::default() });
     crate::chat::put_message(c, &conv, &user);
     for (bot, chat) in bots.iter().zip(&chats) {
         // The message itself was just reviewed: words the person left as they are stay so.
@@ -143,15 +155,38 @@ fn hand_over(c: &Ctx, text: &str, bots: &[Bot], artifact: Option<&str>, force: b
             // The stored document holds names as written.
             context.push_str(&into_bot(c, &conv, chat, d));
         }
+        let from = ActivityStep { label: BOT_FROM.into(), detail: Some(last_answer(&before, chat).unwrap_or_default()), done: true, ..Default::default() };
         let (ctx, bot, chat, origin) = (c.clone(), bot.clone(), chat.clone(), conv.clone());
         let running = crate::tasks::Running::start_for(c, &chat, JobKind::Task, &bot.name, Some(&origin));
         c.spawn(async move {
             let _running = running;
-            let out = crate::chat::send_as_owner_with(&ctx, &chat, &request, (!context.is_empty()).then_some(context)).await;
+            let out = crate::chat::send_as_owner_with(&ctx, &chat, &request, (!context.is_empty()).then_some(context), from).await;
             report(&ctx, &bot, &chat, &origin, out);
         });
     }
     Ok(json!({"conversation_id": conv, "message_id": user.id, "bots": bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>()}))
+}
+
+/// The id of the latest answer from `bot_chat` that stands in these messages. A failed one, or
+/// one from before its id was kept, is none: nothing a „ja“ could mean.
+fn last_answer(messages: &[Message], bot_chat: &str) -> Option<String> {
+    let of_bot = |m: &&Message| is_result(m) && m.activity.iter().any(|s| s.label == BOT_RESULT && s.detail.as_deref() == Some(bot_chat));
+    step_detail(messages.iter().rev().find(of_bot)?, BOT_ANSWER).map(str::to_string)
+}
+
+fn step_detail<'a>(m: &'a Message, label: &str) -> Option<&'a str> {
+    m.activity.iter().find(|s| s.label == label).map(|s| s.detail.as_deref().unwrap_or(""))
+}
+
+/// Whether the person's message went to a bot instead of this chat's model.
+pub(crate) fn is_handed_over(m: &Message) -> bool {
+    step_detail(m, BOT_ASKED).is_some()
+}
+
+/// For a message handed to a bot, in the bot's chat: the id of the answer it replies to (empty:
+/// none). `None` for a message written in that chat itself.
+pub(crate) fn replies_to(m: &Message) -> Option<&str> {
+    step_detail(m, BOT_FROM)
 }
 
 /// The person's words for `bot`: the message without the „@Name“ it starts with.
@@ -231,6 +266,7 @@ fn excerpt(messages: &[Message]) -> Option<String> {
 /// The bot is done (or failed, or was stopped): its answer becomes a message of the bot in the
 /// chat it was asked from.
 fn report(c: &Ctx, bot: &Bot, chat: &str, origin: &str, out: Result<Value>) {
+    let mut answer_id = None;
     let (ok, text) = match out {
         Err(e) => (false, e.message),
         Ok(v) => {
@@ -241,7 +277,10 @@ fn report(c: &Ctx, bot: &Bot, chat: &str, origin: &str, out: Result<Value>) {
                 Some(m) if m.error.is_some() => (false, m.error.unwrap_or_default()),
                 Some(m) if m.activity.iter().any(|s| s.label == crate::trust::STOPPED) => (false, "Du hast den Bot angehalten.".into()),
                 _ if text.is_empty() => (false, "Die Antwort war leer.".into()),
-                _ => (true, text),
+                _ => {
+                    answer_id = Some(id.to_string());
+                    (true, text)
+                }
             }
         }
     };
@@ -259,6 +298,9 @@ fn report(c: &Ctx, bot: &Bot, chat: &str, origin: &str, out: Result<Value>) {
         let mut m = crate::chat::plain_message(origin, Role::Assistant, &from_bot(c, chat, origin, &short));
         m.model = Some(bot.name.clone());
         m.activity.push(ActivityStep { label: BOT_RESULT.into(), detail: Some(chat.to_string()), done: true, failed: !ok, ..Default::default() });
+        if let Some(id) = answer_id {
+            m.activity.push(ActivityStep { label: BOT_ANSWER.into(), detail: Some(id), done: true, ..Default::default() });
+        }
         crate::chat::put_message(c, origin, &m);
     }
     if !watching {

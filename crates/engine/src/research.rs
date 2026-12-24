@@ -115,6 +115,7 @@ fn set_search(c: &Ctx, p: &Value) -> Result<Value> {
     if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().count() > 500 || url.contains(char::is_whitespace) {
         return Err(Error::invalid("Die Suchadresse muss mit https:// beginnen"));
     }
+    aiscraft_backends::oauth::require_encrypted(&url)?;
     c.store(|st| if url.is_empty() { st.delete_setting(SEARCH_KEY) } else { st.set_setting(SEARCH_KEY, &json!(url)) })?;
     c.update(|s| s.research.search_url = url.clone());
     Ok(json!({"url": url}))
