@@ -411,6 +411,8 @@ impl Engine {
         archive::purge_expired(&ctx);
         // And what tools returned more than 14 days ago (#287).
         archive::expire_tool_results(&ctx);
+        // What earlier versions deleted without overwriting it leaves the file, once (#310).
+        archive::sweep(&ctx, std::time::Duration::from_secs(30));
         // Messages that waited for an answer when the app ended are normal messages now (#142).
         chat::restore_queued(&ctx);
         // Leftovers of a run that ended without closing (engines in memory share a folder, skip).
