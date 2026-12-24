@@ -161,6 +161,9 @@ pub(crate) fn card(ui: &mut Ui, t: &Tokens, a: &Approval) -> Option<Answer> {
                     ui.label(RichText::new(format!("Nicht von deinen Worten gedeckt: {}", tr.reason)).color(t.warning).small());
                 }
             }
+            if let Some(r) = &a.reason {
+                ui.add(egui::Label::new(small_muted(t, r.as_str())).wrap());
+            }
             if let Some(w) = &a.window {
                 // Computer use (#97): what the program shows around the control, as checked.
                 egui::CollapsingHeader::new(small_muted(t, "Fensterinhalt")).id_salt(("approval-window", &a.id)).default_open(true).show(ui, |ui| {
@@ -243,6 +246,7 @@ mod tests {
             arguments: args,
             destructive: false,
             trust: None,
+            reason: None,
             info: None,
             note: None,
             window: None,

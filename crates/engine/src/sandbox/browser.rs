@@ -698,12 +698,16 @@ pub(crate) fn normalize(name: &str, args: &Value) -> Value {
 /// For a step that may change something: the page it runs on and where the form it belongs to
 /// sends (Nod's `currentPage` with the step), so the trust check and the question name both.
 /// Starts nothing; without a running browser the arguments stay as they are.
-pub(crate) async fn enrich(c: &Ctx, conv: &str, name: &str, mut args: Value) -> Value {
+///
+/// Also what the element is called on the page (#292): „@e12“ alone tells neither the check nor
+/// the person which link or option it is. The page's own words, so only as context
+/// (`Ready::window`), never among the arguments.
+pub(crate) async fn enrich(c: &Ctx, conv: &str, name: &str, mut args: Value) -> (Value, Option<String>) {
     if !matches!(name, CLICK | TYPE | DOWNLOAD) || !c.0.sandbox.browser.running() || c.state().sandbox.takeover.is_some() {
-        return args;
+        return (args, None);
     }
-    let Ok((m, _)) = super::usable(c) else { return args };
-    let Ok(thread) = k::chat_folder(conv) else { return args };
+    let Ok((m, _)) = super::usable(c) else { return (args, None) };
+    let Ok(thread) = k::chat_folder(conv) else { return (args, None) };
     let step = match name {
         CLICK => Some(json!({"action": "click", "selector": arg(&args, "element")})),
         TYPE => Some(json!({"action": "fill", "selector": arg(&args, "element")})),
@@ -718,6 +722,7 @@ pub(crate) async fn enrich(c: &Ctx, conv: &str, name: &str, mut args: Value) -> 
         Ok(lines) => result(&lines, &id).ok(),
         Err(_) => None,
     };
+    let element = page.as_ref().and_then(controls);
     if let Some(o) = args.as_object_mut() {
         match page {
             Some(p) => {
@@ -740,7 +745,17 @@ pub(crate) async fn enrich(c: &Ctx, conv: &str, name: &str, mut args: Value) -> 
             }
         }
     }
-    args
+    (args, element)
+}
+
+/// The element a step works on and what lies around it, one per line: „link „Abmelden““.
+fn controls(page: &Value) -> Option<String> {
+    let short = |v: &Value, key: &str| {
+        let s = v.get(key).and_then(Value::as_str).unwrap_or("");
+        s.chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_string()
+    };
+    let lines: Vec<String> = page.get("controls")?.as_array()?.iter().take(8).map(|c| format!("{} „{}“", short(c, "role"), short(c, "name"))).collect();
+    (!lines.is_empty()).then(|| format!("Element auf der Seite:\n{}", lines.join("\n")))
 }
 
 /// What the model reads of a page: its address and the text, cut at [`MAX_SNAPSHOT`].
