@@ -177,7 +177,8 @@ fn the_official_cases_pass() {
     for area in std::fs::read_dir(&root).unwrap().flatten().filter(|d| d.path().is_dir()) {
         for case in std::fs::read_dir(area.path()).unwrap().flatten().filter(|d| d.path().is_dir()) {
             let name = case.file_name().to_string_lossy().to_string();
-            let read = |f: &str| std::fs::read_to_string(case.path().join(f)).ok();
+            // A Windows checkout may turn the line ends of a program into CRLF.
+            let read = |f: &str| std::fs::read_to_string(case.path().join(f)).ok().map(|t| t.replace("\r\n", "\n"));
             let json = |f: &str| read(f).map(|t| serde_json::from_str::<Json>(&t).unwrap());
             if let Some(v) = json("validation.json") {
                 for c in v["cases"].as_array().unwrap() {
