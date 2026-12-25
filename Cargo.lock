@@ -295,6 +295,7 @@ dependencies = [
  "aiscraft-core",
  "aiscraft-desktop",
  "aiscraft-mcp",
+ "aiscraft-openui",
  "aiscraft-store",
  "aiscraft-voice",
  "base64 0.22.1",
@@ -364,6 +365,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiscraft-openui"
+version = "0.13.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "aiscraft-preview"
 version = "0.13.0"
 dependencies = [
@@ -399,6 +408,7 @@ dependencies = [
  "aiscraft-board",
  "aiscraft-core",
  "aiscraft-engine",
+ "aiscraft-openui",
  "base64 0.22.1",
  "craft-math",
  "eframe",

@@ -64,6 +64,10 @@ impl Attachment {
     }
 }
 
+/// The step on a user message a click in an interactive answer wrote (#321): the words are the
+/// model's, so they are never read as the owner's.
+pub const FROM_INTERFACE: &str = "Aus einer Oberfläche";
+
 /// One step of server-side agent work (AIS.chat shows "Websuche", "Datei lesen"…).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ActivityStep {

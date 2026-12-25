@@ -1438,6 +1438,12 @@ impl AisCraftApp {
                 }
                 ui.label(small_muted(&t, "Fragt jede Adresse in einer Antwort einmal bei der fremden Seite an und streicht tote Links durch. Aus: nur mit „Links prüfen“ unter der Antwort."));
                 ui.add_space(6.0);
+                let mut openui = st.openui;
+                if ui.checkbox(&mut openui, "Interaktive Antworten (Beta)").changed() {
+                    self.run("settings.set", json!({"key": "openui", "value": openui}));
+                }
+                ui.label(small_muted(&t, "Das Modell darf mit Diagrammen, Rechnern und Formularen antworten, die du im Chat bedienst. Ein Klick sendet eine sichtbare Nachricht und gilt nie als Erlaubnis für Aktionen. Die Anleitung dafür geht mit jeder Nachricht mit (rund 2.000 Token). Nicht bei AIS.chat und bei Modellen mit wenig Kontext, etwa vielen lokalen."));
+                ui.add_space(6.0);
                 let mut ws_points = st.worksheet_points;
                 if ui.checkbox(&mut ws_points, "Arbeitsblätter mit Punkten").changed() {
                     self.run("settings.set", json!({"key": "worksheet_points", "value": ws_points}));

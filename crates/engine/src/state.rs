@@ -630,6 +630,8 @@ pub struct Settings {
     pub monthly_token_limit: u64,
     /// After answers with several tool steps, keep the procedure as a skill.
     pub learn_skills: bool,
+    /// Interactive answers in OpenUI Lang (#321, beta; off by default).
+    pub openui: bool,
     /// Put fitting skills and excerpts from earlier chats into the context.
     pub recall: bool,
     /// Recall also takes excerpts from archived chats (#77; off by default).
@@ -737,6 +739,7 @@ impl Default for Settings {
             auto_allow_covered: true,
             monthly_token_limit: 0,
             learn_skills: true,
+            openui: false,
             recall: true,
             recall_archived: false,
             collabhub_unverified_skills: false,

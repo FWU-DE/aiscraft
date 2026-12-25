@@ -67,6 +67,8 @@ pub struct AisCraftApp {
     /// change, not every frame.
     pub(crate) omarchy_available: bool,
     pub(crate) md: egui_commonmark::CommonMarkCache,
+    /// Interactive answers on screen (#321), by message and place in it, with what was entered.
+    pub(crate) interfaces: std::collections::HashMap<(String, usize), crate::openui_view::Shown>,
     pub(crate) composer: String,
     /// The next composer drawn is the start page's large one (Modern, Glas).
     pub(crate) composer_big: bool,
@@ -326,6 +328,7 @@ impl AisCraftApp {
             omarchy_available: omarchy.available(),
             omarchy,
             md: Default::default(),
+            interfaces: Default::default(),
             composer: String::new(),
             composer_big: false,
             computer_never_draft: String::new(),

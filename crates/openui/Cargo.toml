@@ -1,0 +1,17 @@
+[package]
+name = "aiscraft-openui"
+description = "OpenUI Lang (openui.com): parser, evaluator and component library for interactive answers. No I/O, no UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+regex.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

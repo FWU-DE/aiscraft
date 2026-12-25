@@ -135,7 +135,7 @@ pub(crate) async fn speak(c: Ctx, p: Value) -> Result<Value> {
             s.messages
                 .iter()
                 .find(|m| m.id == mid)
-                .map(|m| (m.content.clone(), Some(m.conversation_id.clone())))
+                .map(|m| (crate::openui::readable(&m.content), Some(m.conversation_id.clone())))
                 .ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?
         }
         (None, None) => return Err(Error::invalid("message_id oder text fehlt")),
