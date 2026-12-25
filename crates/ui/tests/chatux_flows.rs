@@ -327,6 +327,51 @@ fn several_options_are_ticked_and_sent() {
     assert!(h.get_by_label("Deutsch").accesskit_node().is_disabled(), "answered, read-only");
 }
 
+/// #321: an interactive answer. The slider's number follows, a form says what is missing, and a
+/// click sends button text and fields as a visible message; a web address asks first.
+#[test]
+fn an_interactive_answer_is_used_in_the_chat() {
+    fn program(req: &str) -> Vec<Value> {
+        let text = if req.matches("\"role\":\"user\"").count() <= 1 {
+            "Bitte:\n\n```openui\nroot = Card([k, w, f, b])\n$n = 24\nk = CardHeader(\"Klassenfahrt\")\nw = Metric(\"Gesamt\", @Number(100 * $n) + \" Euro\")\nf = Form(\"fahrt\", Buttons([Button(\"Planen\")]), [FormControl(\"Ziel\", Input(\"ziel\", null, \"text\", {required: true})), FormControl(\"Haus\", RadioGroup(\"haus\", [RadioItem(\"Herberge\", \"\", \"h1\")]))])\nb = Buttons([Button(\"Mehr Kinder\", @Set($n, $n + 1)), Button(\"Karte\", @OpenUrl(\"https://schule.example/karte\")), Button(\"Falle\", @OpenUrl(\"javascript:alert(1)\"))])\n```"
+        } else {
+            "Geplant."
+        };
+        vec![json!({"choices":[{"delta":{"content": text}}]})]
+    }
+    let engine = engine_with(program);
+    engine.call("chat.send", json!({"text": "Fahrt"})).unwrap();
+    let mut h = harness(&engine);
+    // Off by default: text to read, no fields.
+    step_until(&mut h, "the answer as text", |h| shows(h, "2400 Euro"));
+    assert!(h.query_by_label("Planen").is_none(), "no buttons while the beta is off");
+    engine.call("settings.set", json!({"key": "openui", "value": true})).unwrap();
+    step_until(&mut h, "the program is drawn", |h| h.query_by_label("Planen").is_some());
+
+    click_until(&mut h, "Mehr Kinder", "the number follows", |h| shows(h, "2500 Euro"));
+    let users = |e: &Engine| e.state().messages.iter().filter(|m| m.role == aiscraft_core::Role::User).count();
+    click_until(&mut h, "Planen", "the form says what is missing", |h| shows(h, "Bitte ausfüllen"));
+    assert_eq!(users(&engine), 1, "nothing was sent");
+
+    click_until(&mut h, "Karte", "the address is shown before it opens", |h| shows(h, "https://schule.example/karte") && h.query_by_label("Öffnen").is_some());
+    click_until(&mut h, "Abbrechen", "not opened", |h| h.query_by_label("Öffnen").is_none());
+    h.get_by_label("Falle").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Öffnen").is_none(), "only web and mail addresses");
+
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Ziel").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Ziel").type_text("Harz");
+    h.run_steps(2);
+    h.get_by_label("Herberge").click();
+    h.run_steps(2);
+    let e = engine.clone();
+    click_until(&mut h, "Planen", "the form is sent", move |_| users(&e) == 2);
+    let sent = engine.state().messages.iter().rev().find(|m| m.role == aiscraft_core::Role::User).unwrap().content.clone();
+    assert_eq!(sent, "Planen\n\nZiel: Harz\nHaus: Herberge");
+    step_until(&mut h, "the message says where it came from", |h| shows(h, "Per Klick in einer interaktiven Antwort gesendet") && shows(h, "Geplant."));
+}
+
 /// Whether some node shows `text` as its name or its text.
 fn shows(h: &egui_kittest::Harness<'static, AisCraftApp>, text: &str) -> bool {
     h.query_all(egui_kittest::kittest::By::new()).any(|n| {

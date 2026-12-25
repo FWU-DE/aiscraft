@@ -570,6 +570,11 @@ impl AisCraftApp {
                     ui.add(egui::Label::new(&m.content).wrap().selectable(true));
                 }
             });
+            // A click in an interactive answer wrote it (#321): it permits nothing.
+            if aiscraft_engine::openui::is_from_interface(m) {
+                ui.add(egui::Label::new(small_muted(&t, "Per Klick in einer interaktiven Antwort gesendet")).wrap())
+                    .on_hover_text("Den Text hat das Modell vorgegeben. Er gilt nicht als deine Erlaubnis für Aktionen und kommt nicht ins Gedächtnis.");
+            }
             // What AIS.ChatCraft put in front of the message for a backend without a system prompt.
             if let Some(along) = m.activity.iter().find(|s| s.label == aiscraft_engine::SENT_ALONG).and_then(|s| s.detail.as_deref()) {
                 ui.add(egui::Label::new(small_muted(&t, format!("Mitgeschickt: {along}"))).wrap())
@@ -817,6 +822,7 @@ impl AisCraftApp {
                 match seg {
                     // Answer cards (#150); a choice is picked with chat.pick.
                     crate::markup::Segment::Card(card) => self.card_block(ui, m, &card, &mut choice_k),
+                    crate::markup::Segment::OpenUi { src, closed } => self.openui_block(ui, m, k, src, closed),
                     crate::markup::Segment::Plot(src) => self.plot_block(ui, &m.id, k, src),
                     crate::markup::Segment::App(src) => self.learn_card(ui, aiscraft_core::ArtifactKind::App, src),
                     crate::markup::Segment::Worksheet(src) => self.learn_card(ui, aiscraft_core::ArtifactKind::Worksheet, src),
@@ -897,7 +903,7 @@ impl AisCraftApp {
                     .on_hover_text("Antwort in die Zwischenablage; Rechtsklick: mit Kennzeichnung");
                 self.copy_menu(&copy, m);
                 if copy.clicked() {
-                    ui.ctx().copy_text(m.content.clone());
+                    ui.ctx().copy_text(aiscraft_engine::openui::readable(&m.content));
                 }
                 // Right after „Kopieren“: never alone on a line of its own when the row wraps.
                 if is_last && crate::kit::icon_button(ui, &t, Icon::Refresh, "Neu erzeugen (Strg+R)", t.muted, 17.0, 32.0).clicked() {
@@ -927,7 +933,7 @@ impl AisCraftApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if message_action(ui, &t, "🗐", "Kopieren").on_hover_text("Antwort in die Zwischenablage").clicked() {
-                    ui.ctx().copy_text(m.content.clone());
+                    ui.ctx().copy_text(aiscraft_engine::openui::readable(&m.content));
                 }
                 if can_speak && message_action(ui, &t, "🔊", "Vorlesen").on_hover_text("Antwort vorlesen (AIS.chat oder OpenAI-kompatibler Dienst)").clicked()
                 {

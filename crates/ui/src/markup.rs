@@ -36,6 +36,11 @@ pub enum Segment<'a> {
     Board(&'a str),
     /// A valid ```` ```aiscraft-card ```` block (#150); an invalid one stays a code block.
     Card(Box<aiscraft_core::cards::Card>),
+    /// An ```` ```openui ```` program (#321); `closed` is false while its end is still to come.
+    OpenUi {
+        src: &'a str,
+        closed: bool,
+    },
 }
 
 /// Split an answer for drawing.
@@ -143,6 +148,7 @@ fn split_blocks<'a>(md: &'a str, out: &mut Vec<Segment<'a>>) {
                     let body = md.get(le..cs).unwrap_or("");
                     let seg = match lang {
                         "mermaid" => Some(Segment::Mermaid(body)),
+                        l if aiscraft_openui::chat::LANGUAGES.contains(&l) => Some(Segment::OpenUi { src: body, closed: true }),
                         "aiscraft-worksheet" | "aiscraft-arbeitsblatt" => Some(Segment::Worksheet(body)),
                         "aiscraft-h5p" => Some(Segment::H5p(body)),
                         aiscraft_core::cards::CARD_LANGUAGE => aiscraft_core::cards::parse(body).ok().map(|c| Segment::Card(Box::new(c))),
@@ -158,6 +164,12 @@ fn split_blocks<'a>(md: &'a str, out: &mut Vec<Segment<'a>>) {
                     }
                     pos = ce;
                     continue;
+                }
+                // An interactive answer is drawn while it is written.
+                None if aiscraft_openui::chat::LANGUAGES.contains(&lang) => {
+                    text_blocks(md.get(pending..pos).unwrap_or(""), out);
+                    out.push(Segment::OpenUi { src: md.get(le..).unwrap_or(""), closed: false });
+                    return;
                 }
                 // Still streaming: the rest is code.
                 None => break,
@@ -411,6 +423,12 @@ pub fn show(ui: &mut Ui, md: &mut egui_commonmark::CommonMarkCache, t: &Tokens, 
         // In documents every card is read-only; the chat lets the owner pick (crate::cards).
         Segment::Card(card) => {
             crate::cards::show(ui, t, card, crate::cards::ChoiceView::default());
+            None
+        }
+        // In documents an interactive answer is text; the chat draws it (crate::openui_view).
+        Segment::OpenUi { src, .. } => {
+            let text = crate::openui_view::as_text(ui, src);
+            ui.scope(|ui| crate::rich::show(ui, md, t, &text, |ui, md, s| markdown_viewer(ui, md, t, s)));
             None
         }
         // In documents: the source, folded (the chat shows these as cards).
@@ -708,6 +726,16 @@ mod tests {
         }
         assert_eq!(without_attachment_images("![](attachment://a)![b](attachment://c)Ende"), "Ende");
         assert_eq!(without_attachment_images("![x](attachment://"), "![x](attachment://");
+    }
+
+    /// #321: a program is its own piece, also before its end has arrived; the text around it stays.
+    #[test]
+    fn interactive_answers_are_drawn_while_they_are_written() {
+        let whole = "Bitte:\n\n```openui\nroot = Card([])\n```\nFertig";
+        assert_eq!(segments(whole), [md("Bitte:\n\n"), Segment::OpenUi { src: "root = Card([])\n", closed: true }, md("Fertig")]);
+        assert_eq!(segments("Bitte:\n\n```openui-lang\nroot = Ca"), [md("Bitte:\n\n"), Segment::OpenUi { src: "root = Ca", closed: false }]);
+        assert_eq!(segments("```openui"), [Segment::OpenUi { src: "", closed: false }]);
+        assert_eq!(segments("```python\nroot = Ca").len(), 1, "other code stays code");
     }
 
     fn md(s: &str) -> Segment<'_> {

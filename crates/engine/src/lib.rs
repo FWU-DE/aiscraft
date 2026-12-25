@@ -44,6 +44,7 @@ mod mcp_auth;
 mod memory;
 pub mod office;
 mod onboarding;
+pub mod openui;
 pub mod panel;
 mod pictures;
 pub mod privacy;
@@ -956,6 +957,8 @@ mod know_tests;
 mod limits_tests;
 #[cfg(test)]
 mod local_files_tests;
+#[cfg(test)]
+mod openui_tests;
 #[cfg(test)]
 mod panel_tests;
 #[cfg(test)]

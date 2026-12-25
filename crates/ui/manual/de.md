@@ -344,6 +344,16 @@ Manche Konnektoren liefern zu einem Ergebnis eine kleine Oberfläche, etwa einen
 
 **Hinweise** (standardmäßig aus): Stündlich, außerhalb der Ruhezeit, achtet AIS.ChatCraft auf offene Zusagen, Fristen und Erinnerungswünsche in deinen Nachrichten und meldet sich höchstens einmal pro Punkt.
 
+### Interaktive Antworten (Beta)
+
+Mit **Einstellungen › Fähigkeiten › Interaktive Antworten (Beta)** darf das Modell mit einer kleinen Oberfläche antworten: Diagramme, Tabellen, Rechner mit Reglern, Reiter und Formulare. Zuerst ist das aus. Frag zum Beispiel „Mach mir einen Kostenrechner für die Klassenfahrt“. Das Modell schreibt sie in OpenUI Lang (openui.com), gezeichnet wird sie von AIS.ChatCraft selbst, schon während die Antwort entsteht.
+
+- Regler und Felder rechnen sofort auf deinem Rechner, ohne neue Anfrage. Unter jedem Diagramm zeigt „Als Tabelle“ die Zahlen.
+- Ein Knopf wie „Planen“ sendet eine Nachricht mit den ausgefüllten Feldern; du siehst sie vollständig im Chat, mit dem Hinweis „Per Klick in einer interaktiven Antwort gesendet“. Weil das Modell den Knopf beschriftet hat, gilt so eine Nachricht nie als deine Erlaubnis für Aktionen, und sie kommt nicht ins Gedächtnis.
+- Will ein Knopf eine Webadresse öffnen, zeigt AIS.ChatCraft sie zuerst ganz und fragt nach. Gib keine Passwörter in solche Formulare ein.
+- Was du eingegeben hast, bleibt, bis du AIS.ChatCraft schließt; gespeichert wird nur, was du sendest. Kopieren, Vorlesen, Dokument und Export nehmen die Antwort als Text mit den Anfangswerten.
+- Die Anleitung für das Modell braucht rund 2.000 Token je Anfrage. AIS.chat und Modelle mit weniger als 16.000 Token Kontext (viele lokale) bekommen sie nicht.
+
 ### Eigener Rechner (Sandbox)
 
 Mit dem eigenen Rechner kann ein Modell Befehle ausführen, ohne deinen Computer zu berühren: Dateien umwandeln („Mach aus dem Elternbrief eine PDF“), Tabellen neu berechnen, PDFs reparieren oder zusammenfügen, Text in Scans erkennen, Noten mit Python auswerten. Darin gibt es LibreOffice, Python 3, Tesseract (Texterkennung), qpdf, Ghostscript und die Noto-Schriften. Es ist derselbe Arbeitsbereich wie in n8n Nod.

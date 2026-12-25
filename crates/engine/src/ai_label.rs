@@ -211,7 +211,7 @@ async fn copy_labeled(c: Ctx, p: Value) -> Result<Value> {
         return Err(Error::invalid("Nur Antworten lassen sich mit Kennzeichnung kopieren"));
     }
     let note = note_for_message_always(&c, &mid).ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?;
-    Ok(json!({"text": format!("{}{}", m.content.trim_end(), note.markdown()), "note": note}))
+    Ok(json!({"text": format!("{}{}", crate::openui::readable(&m.content).trim_end(), note.markdown()), "note": note}))
 }
 
 #[cfg(test)]

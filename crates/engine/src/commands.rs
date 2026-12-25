@@ -67,6 +67,7 @@ pub fn commands() -> &'static [CommandSpec] {
         all.extend(crate::archive::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::explore::COMMANDS.iter().map(CommandSpec::copy));
         all.extend(crate::cards::COMMANDS.iter().map(CommandSpec::copy));
+        all.extend(crate::openui::COMMANDS.iter().map(CommandSpec::copy));
         all
     })
 }
@@ -547,7 +548,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Einstellung ändern",
         "Einstellungen",
         None,
-        "key: theme|transparency|wait_animation|look_chosen|view_chosen|create_hint_done|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|collabhub_unverified_skills|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only, value: any",
+        "key: theme|transparency|wait_animation|look_chosen|view_chosen|create_hint_done|memory|zoom|enter_sends|tools|trust_check|auto_allow_covered|monthly_token_limit|learn_skills|recall|recall_archived|collabhub_unverified_skills|check_links|proactive|quiet_start|quiet_end|update_check|worksheet_points|ai_label|ai_label_prompt|tray|keep_awake|voice|speech_only|openui, value: any",
         false,
         |c, p| Box::pin(async move {
             let key = req_str(&p, "key")?;
@@ -1461,8 +1462,11 @@ pub(crate) fn markdown_export(title: &str, messages: &[Message]) -> String {
         // A format request: the teacher's words and one line instead of the whole spec.
         match crate::learn::formats::split_request(&m.content).filter(|_| m.role == Role::User) {
             Some(r) => out.push_str(&format!("## {who}\n\n{}\n\n_Mit Formatvorgabe: {}_\n\n", r.topic, r.format.label)),
-            // Answer cards (#150) as readable Markdown.
-            None if m.role == Role::Assistant => out.push_str(&format!("## {who}\n\n{}\n\n", aiscraft_core::cards::with_cards_as_markdown(m.content.trim()))),
+            // Answer cards (#150) and interactive answers (#321) as readable Markdown.
+            None if m.role == Role::Assistant => {
+                let text = crate::openui::readable(m.content.trim());
+                out.push_str(&format!("## {who}\n\n{}\n\n", aiscraft_core::cards::with_cards_as_markdown(text.trim())));
+            }
             None => out.push_str(&format!("## {who}\n\n{}\n\n", m.content.trim())),
         }
         for a in &m.attachments {

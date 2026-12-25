@@ -44,6 +44,8 @@ mod memory_view;
 pub mod mermaid;
 mod nod_settings;
 mod onboarding;
+mod openui_chart;
+mod openui_view;
 mod palette;
 mod panel_tabs;
 pub mod plot;

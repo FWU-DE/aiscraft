@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 aiscraft-core.workspace = true
+aiscraft-openui.workspace = true
 aiscraft-engine.workspace = true
 egui.workspace = true
 eframe.workspace = true

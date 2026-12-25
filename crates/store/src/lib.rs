@@ -119,6 +119,12 @@ struct Extra {
     error_info: Option<aiscraft_core::ErrorInfo>,
 }
 
+impl Extra {
+    fn is_from_interface(&self) -> bool {
+        self.activity.iter().any(|s| s.label == aiscraft_core::FROM_INTERFACE)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {
     pub month: String,
@@ -1494,12 +1500,15 @@ impl Store {
         let mut st = self
             .db
             .prepare(
-                "SELECT m.conversation_id, COALESCE(c.title, ''), m.content, m.created_at FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id
+                "SELECT m.conversation_id, COALESCE(c.title, ''), m.content, m.created_at, m.extra FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id
                  WHERE m.role = 'user' AND m.active = 1 AND m.created_at >= ?1 AND c.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT ?2",
             )
             .map_err(db_err)?;
-        let rows = st.query_map(params![since, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let rows =
+            st.query_map(params![since, limit as i64], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), r.get::<_, String>(4)?))).map_err(db_err)?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+        let own = |extra: &str| !serde_json::from_str::<Extra>(extra).unwrap_or_default().is_from_interface();
+        Ok(rows.into_iter().filter(|(_, extra)| own(extra)).map(|(m, _)| m).collect())
     }
 
     /// The owner's own messages since `since`, newest first, with the chat's service and model
@@ -1532,8 +1541,9 @@ impl Store {
             let (conversation_id, backend_id, model_id, title, content, created_at, extra) = row.map_err(db_err)?;
             let extra: Extra = serde_json::from_str(&extra).unwrap_or_default();
             // Schedules and tasks write their prompts as a user message with a marker; older ones
-            // are known by the chat the app named.
-            let automatic = extra.model.is_some() || title.starts_with('⏰') || title.starts_with('▶');
+            // are known by the chat the app named. What a click in an interactive answer sent is
+            // the model's wording (#321).
+            let automatic = extra.model.is_some() || extra.is_from_interface() || title.starts_with('⏰') || title.starts_with('▶');
             out.push(OwnMessage { conversation_id, backend_id, model_id, content, created_at, automatic });
         }
         Ok(out)

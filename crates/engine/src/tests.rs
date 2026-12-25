@@ -1527,6 +1527,7 @@ fn every_command_has_a_functional_test() {
         include_str!("background_tests.rs"),
         include_str!("update_tests.rs"),
         include_str!("cards_tests.rs"),
+        include_str!("openui_tests.rs"),
         include_str!("error_report_tests.rs"),
         include_str!("abilities_tests.rs"),
         include_str!("bot_tests.rs"),

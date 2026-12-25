@@ -89,9 +89,10 @@ fn stopped_or_failed(m: &Message) -> bool {
 
 /// Whether the owner typed this message. A user message the app wrote (the prompt of a schedule
 /// or a task, `model == AUTOMATIC`) is never the owner's words: a schedule a model planted must
-/// not later count as a permission.
+/// not later count as a permission. Nor is one a click in an interactive answer wrote (#321): the
+/// model chose the words on the button.
 pub(crate) fn owner_wrote(m: &Message) -> bool {
-    m.role == Role::User && m.model.as_deref() != Some(crate::chat::AUTOMATIC)
+    m.role == Role::User && m.model.as_deref() != Some(crate::chat::AUTOMATIC) && !crate::openui::is_from_interface(m)
 }
 
 /// The owner's messages of a chat (the shown branch, as the store returns it), each with the

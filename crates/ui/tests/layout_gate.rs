@@ -36,6 +36,23 @@ const LONG_ANSWER: &str = "## Photosynthese im Überblick\n\nPflanzen bauen aus 
 /// a long link and a choice.
 const CARD_ANSWER: &str = "Vorschlag:\n\n```aiscraft-card\n{\"type\":\"schedule\",\"title\":\"Photosynthese in der Klasse 7b, Doppelstunde mit Versuch und Sicherung\",\"items\":[{\"time\":\"08:00–08:10 Uhr (Einstieg)\",\"title\":\"Einstieg mit einem Foto einer Pflanze im Dunkeln und im Licht\",\"detail\":\"Die Klasse stellt Vermutungen an; die Vermutungen kommen an die Tafel und werden am Ende der Stunde mit dem Ergebnis verglichen.\"},{\"time\":\"08:10\",\"title\":\"Versuch\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"comparison\",\"title\":\"Vier Varianten\",\"columns\":[\"Grundlegend mit Wortspeicher\",\"Erweitert\",\"Donaudampfschifffahrtsgesellschaft\",\"Förderung\"],\"rows\":[{\"label\":\"Aufgabenarten und Umfang\",\"values\":[\"5 Lückentexte mit Wortspeicher und Bildern\",\"3 Lückentexte, 2 Transferfragen\",\"Kapitänsmützenabzeichenherstellungsbetrieb\",\"\"]}]}\n```\n\n```aiscraft-card\n{\"type\":\"list\",\"items\":[{\"title\":\"Lehrplan\",\"detail\":\"Der Lehrplan für Biologie in der Sekundarstufe I, Abschnitt Stoffwechsel der Pflanzen\",\"link\":\"https://example.org/unterricht/biologie/klasse-7/photosynthese/arbeitsmaterialien/versuche/blattfarbstoffe-chromatographie.html\"}]}\n```\n\n```aiscraft-card\n{\"type\":\"choice\",\"title\":\"Welche Variante soll ich als Arbeitsblatt ausarbeiten, mit Lösungen und Hinweisen?\",\"options\":[{\"label\":\"Grundlegend mit Wortspeicher und Bildern zu jeder Aufgabe\",\"detail\":\"Für Kinder, die noch Hilfe beim Lesen brauchen, mit kurzen Sätzen und einem Wortspeicher am Rand\"},{\"label\":\"Erweitert\"}]}\n```";
 
+/// An interactive answer (#321) with long words, wide tables and every kind of part.
+const OPENUI_ANSWER: &str = r##"Vorschlag:
+
+```openui
+root = Card([kopf, werte, a, b, c, tabelle, schritte, tags, liste, form])
+kopf = CardHeader("Donaudampfschifffahrtsgesellschaftskapitänsmütze", "Ein langer Untertitel, der in jedem Fenster umbrechen muss, auch neben einem offenen Dokument")
+werte = Stack([Metric("Durchschnittliche Kosten je Kind", "1.234.567,89 €", "gerundet"), Metric("B", "2"), Metric("C", "3"), Metric("D", "4"), Metric("E", "5")], "row")
+a = BarChart(["Verkehrsinfrastruktur", "Unterbringung", "Verpflegung", "Eintritt", "Reserve"], [Series("Jahrgang 2025 der Gesamtschule", [1200000, -300000, 90, 4, 5]), Series("2026", [900000, 100000, 80, 5, null])], "Posten der Rechnung", "Euro")
+b = LineChart(["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August"], [Series("Anmeldungen", [1, 2, 3, 5, 8, 13, 21, 34])])
+c = PieChart(["Bundesausbildungsförderungsgesetz", "B", "C", "D", "E", "F", "G"], [5, 4, 3, 2, 1, 1, 1])
+tabelle = Table([Col("Rechtsschutzversicherungsgesellschaft", ["Kapitänsmützenabzeichenherstellungsbetrieb", "b"]), Col("B", [1, 2]), Col("C", ["c", "d"]), Col("D", ["e", "f"]), Col("E", ["g", "h"]), Col("F", ["i", "j"])])
+schritte = Steps([StepsItem("Termin mit der Schulleitung und der Jugendherberge abstimmen", "vier Wochen vorher, schriftlich, mit allen Unterlagen für die Eltern")])
+tags = TagBlock(["Klasse 7", "Rindfleischetikettierungsüberwachungsaufgabe", "Harz", "Bus"])
+liste = ListBlock([ListItem("Lehrplan ansehen und die passenden Abschnitte für die Fahrt heraussuchen", "Biologie", @OpenUrl("https://example.org/plan"))])
+form = Form("f", Buttons([Button("Elternbrief mit allen Angaben entwerfen und Termin nennen"), Button("Zurück", @Reset($x), "secondary")]), [FormControl("Abfahrt und Treffpunkt der Klasse am ersten Tag", Input("abfahrt", "z. B. 7:30 Uhr am Haupteingang der Schule")), FormControl("Kinder", Slider("n", 1, 100000, 1)), FormControl("Haus", Select("h", [SelectItem("a", "Jugendherberge Goslar am Rammelsberg mit Vollpension und Bettwäsche")], "Bitte ein Haus aus der Liste wählen")), FormControl("Wahl", RadioGroup("r", [RadioItem("Mit dem Bus ab Schulhof", "Kostet pauschal und fährt nur bei genug Anmeldungen wirklich los", "bus")]))])
+```"##;
+
 /// A local OpenAI-compatible server that always streams `answer`; a request that says „langsam“
 /// never gets one (a task that keeps running, #69).
 fn answer_backend(engine: &Engine, answer: &'static str) -> String {
@@ -86,7 +103,13 @@ fn answer_backend(engine: &Engine, answer: &'static str) -> String {
                         let _ = sock.write_all(format!("data: {c}\n\ndata: {done}\n\ndata: [DONE]\n\n").as_bytes()).await;
                         return;
                     }
-                    let answer = if text.contains("Stundenablauf") { CARD_ANSWER } else { answer };
+                    let answer = if text.contains("Fahrtenrechner") {
+                        OPENUI_ANSWER
+                    } else if text.contains("Stundenablauf") {
+                        CARD_ANSWER
+                    } else {
+                        answer
+                    };
                     let c = json!({"choices":[{"delta":{"content": answer}}]});
                     let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
                     let _ = sock.write_all(format!("data: {c}\n\ndata: [DONE]\n\n").as_bytes()).await;
@@ -363,6 +386,14 @@ fn gate(theme: &str, screen: (f32, f32, f32), omarchy: &OmarchyTheme) {
     call(&engine, "chat.send", json!({"text": "Stundenablauf Photosynthese"}));
     settle(&mut h, &at("Chat mit Antwortkarten"), |h| h.query_all_by_label("Erweitert").count() >= 2 && label(h, "Kopieren"));
     check(&mut h, &at("Chat mit Antwortkarten"));
+
+    // An interactive answer (#321, beta).
+    call(&engine, "settings.set", json!({"key": "openui", "value": true}));
+    call(&engine, "chat.new", json!({}));
+    call(&engine, "chat.send", json!({"text": "Fahrtenrechner bauen"}));
+    settle(&mut h, &at("Chat mit Oberfläche"), |h| label(h, "Zurück") && label(h, "Kopieren"));
+    check(&mut h, &at("Chat mit Oberfläche"));
+    call(&engine, "settings.set", json!({"key": "openui", "value": false}));
     call(&engine, "chat.open", json!({"id": chat}));
 
     // A connector tool's result with a view (#74): the card under it.

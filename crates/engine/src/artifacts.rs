@@ -187,7 +187,14 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
     }
     let state = c.state();
     let source = match opt_str(&p, "from_message") {
-        Some(mid) => Some(state.messages.iter().find(|m| m.id == mid).map(|m| m.content.clone()).ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?),
+        Some(mid) => Some(
+            state
+                .messages
+                .iter()
+                .find(|m| m.id == mid)
+                .map(|m| crate::openui::readable(&m.content))
+                .ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?,
+        ),
         None => None,
     };
     let content: String = opt_str(&p, "content").or(source).unwrap_or_default().chars().take(MAX_TEXT_CHARS).collect();

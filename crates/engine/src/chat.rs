@@ -311,6 +311,26 @@ pub(crate) async fn send_full(
     force: bool,
     decisions: crate::privacy::Decisions,
 ) -> Result<Value> {
+    send_as(c, text, paths, links, artifact, force, decisions, false).await
+}
+
+/// Send what a click in an interactive answer says (#321): marked as such, no shortcut and no
+/// memory note comes from it.
+pub(crate) async fn send_from_interface(c: Ctx, text: String) -> Result<Value> {
+    send_as(c, text, Vec::new(), Vec::new(), None, false, crate::privacy::Decisions::default(), true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_as(
+    c: Ctx,
+    text: String,
+    paths: Vec<String>,
+    links: Vec<String>,
+    artifact: Option<String>,
+    force: bool,
+    decisions: crate::privacy::Decisions,
+    from_interface: bool,
+) -> Result<Value> {
     let text = text.trim().to_string();
     if text.is_empty() && paths.is_empty() && links.is_empty() {
         return Err(Error::invalid("Nachricht ist leer"));
@@ -333,7 +353,15 @@ pub(crate) async fn send_full(
     // „Was kannst du?“ (#198): answered here from what is set up, without a model call. Not in
     // a chat with an AIS.chat assistant, character or scenario: that one answers for itself.
     let persona = state.current.as_ref().and_then(|id| state.conversation(id)).map(|x| x.persona.is_some()).unwrap_or(state.selection.persona.is_some());
-    if !running && kind == ConversationKind::Chat && !persona && paths.is_empty() && links.is_empty() && artifact.is_none() && crate::abilities::asks(&text) {
+    if !running
+        && !from_interface
+        && kind == ConversationKind::Chat
+        && !persona
+        && paths.is_empty()
+        && links.is_empty()
+        && artifact.is_none()
+        && crate::abilities::asks(&text)
+    {
         let conv = ensure_conversation(&c, &text)?;
         let user = plain_message(&conv, Role::User, &text);
         put_message(&c, &conv, &user);
@@ -442,6 +470,9 @@ pub(crate) async fn send_full(
         crate::privacy::save_mapping(&c, &conv, &p.mapping)?;
         user.activity.push(protected_step(p.replaced()));
     }
+    if from_interface {
+        user.activity.push(crate::openui::from_interface_step());
+    }
     let queued = running && queue(&c, &conv, &user)?;
     if !queued {
         c.store(|st| st.save_message(&user))?;
@@ -461,6 +492,7 @@ pub(crate) async fn send_full(
     let temporary = c.state().conversation(&conv).is_some_and(|x| x.temporary);
     if c.state().settings.memory
         && !temporary
+        && !from_interface
         && let Some((area, note_text)) = extract_explicit_memory(&raw)
     {
         // A note that replaces an older one archives it (#21), checked in the background.
@@ -610,13 +642,19 @@ pub(crate) async fn edit(c: Ctx, message_id: String, text: String) -> Result<Val
         return Err(Error::invalid("Die Antwort läuft noch"));
     }
     let pos = state.messages.iter().position(|m| m.id == message_id && m.role == Role::User).ok_or_else(|| Error::not_found("Nachricht nicht gefunden"))?;
+    // Words a click wrote stay marked: most of them are still the model's (#321).
+    let from_interface = state.messages.get(pos).is_some_and(crate::openui::is_from_interface);
     // The edited text becomes another version of the message; the old one stays.
     c.store(|st| st.fork_at(&conv, &message_id))?;
     c.update(|s| s.messages.truncate(pos));
     // „@Bot“ in the edited text hands it over, as when it is typed anew (#293).
-    let out = match crate::delegate::from_send(&c, &text, false, None, false, &Default::default()) {
-        Some(out) => out,
-        None => send(c.clone(), text, vec![]).await,
+    let out = if from_interface {
+        send_from_interface(c.clone(), text).await
+    } else {
+        match crate::delegate::from_send(&c, &text, false, None, false, &Default::default()) {
+            Some(out) => out,
+            None => send(c.clone(), text, vec![]).await,
+        }
     };
     if out.is_err() {
         restore_fork(&c, &conv, &message_id);
@@ -1215,6 +1253,12 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
         _ if !(caps.system_prompt && (!tools.is_empty() || bridge.is_some())) => system,
         Some(s) => Some(format!("{s}\n\n{}", crate::cards::CARD_NOTE)),
         None => Some(crate::cards::CARD_NOTE.to_string()),
+    };
+    // Interactive answers (#321, beta): only where a person sits in front of the chat.
+    let interface = if caps.system_prompt && interactive { crate::openui::prompt_note(&c, &conv.backend_id, &conv.model_id) } else { None };
+    let system = match (system, interface) {
+        (Some(s), Some(i)) => Some(format!("{s}\n\n{i}")),
+        (s, i) => s.or(i),
     };
     let system = match (system, per_request) {
         (Some(s), Some(r)) => Some(format!("{s}\n\n{r}")),

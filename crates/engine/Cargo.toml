@@ -34,6 +34,7 @@ craft-metadata.workspace = true
 craft-image-codecs.workspace = true
 craft-proof.workspace = true
 aiscraft-core.workspace = true
+aiscraft-openui.workspace = true
 aiscraft-store.workspace = true
 aiscraft-backends.workspace = true
 serde.workspace = true

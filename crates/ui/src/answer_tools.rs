@@ -99,7 +99,7 @@ impl AisCraftApp {
     pub(crate) fn copy_menu(&mut self, r: &egui::Response, m: &Message) {
         r.context_menu(|ui| {
             if ui.button("Kopieren").clicked() {
-                ui.ctx().copy_text(m.content.clone());
+                ui.ctx().copy_text(aiscraft_engine::openui::readable(&m.content));
                 ui.close();
             }
             if ui.button("Mit Kennzeichnung kopieren").on_hover_text("Mit „Erstellt mit KI …“ und, wenn eingestellt, dem Prompt").clicked() {
