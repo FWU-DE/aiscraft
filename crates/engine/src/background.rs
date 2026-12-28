@@ -155,6 +155,7 @@ pub(crate) async fn keep_awake(c: Ctx, p: Value) -> Result<Value> {
 }
 
 fn save_setting(c: &Ctx, f: impl FnOnce(&mut crate::Settings)) -> Result<()> {
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     f(&mut settings);
     c.store(|st| st.set_setting("settings", &serde_json::to_value(&settings)?))?;
@@ -185,6 +186,7 @@ pub(crate) async fn set_model(c: Ctx, p: Value) -> Result<Value> {
     if !backend.is_empty() && c.state().backend(&backend).is_none() {
         return Err(Error::not_found(format!("Dienst {} nicht gefunden", backend.chars().take(40).collect::<String>())));
     }
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     settings.background_backend = backend;
     settings.background_model = model;

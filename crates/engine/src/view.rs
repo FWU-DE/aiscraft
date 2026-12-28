@@ -68,6 +68,7 @@ pub(crate) fn keep_for_existing(settings: &mut Settings, stored: Option<&Value>,
 /// `view.set`: a view brings its own areas and composer; areas and switches named along with it
 /// (or alone) are changed on top.
 async fn set(c: Ctx, p: Value) -> Result<Value> {
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     let (view, areas, all) = (p.get("view"), p.get("areas"), p.get("all_controls"));
     if view.is_none() && areas.is_none() && all.is_none() {

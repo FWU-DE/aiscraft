@@ -660,6 +660,7 @@ fn drop_rules(c: &Ctx, rec: &Installed) {
     if rec.rule_ids.is_empty() {
         return;
     }
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     settings.trust_rules.retain(|r| !rec.rule_ids.contains(&r.id));
     if c.store(|st| st.set_setting("settings", &serde_json::to_value(&settings)?)).is_ok() {

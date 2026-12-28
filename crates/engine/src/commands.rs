@@ -571,6 +571,7 @@ static COMMANDS: &[CommandSpec] = &[
                 return Err(Error::invalid("„Beim Anmelden starten“ ändert app.autostart"));
             }
             let value = p.get("value").cloned().unwrap_or(Value::Null);
+            let _one = c.settings_lock();
             let mut settings = serde_json::to_value(&c.state().settings)?;
             let Some(obj) = settings.as_object_mut().filter(|o| o.contains_key(&key)) else {
                 return Err(Error::invalid(format!("Unbekannte Einstellung {key}")));

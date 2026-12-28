@@ -1187,6 +1187,7 @@ pub(crate) async fn answer(c: Ctx, p: Value) -> Result<Value> {
 const MAX_RULES: usize = 50;
 const MAX_RULE_CHARS: usize = 300;
 
+/// Callers hold [`Ctx::settings_lock`] since they read the rules.
 fn save_rules(c: &Ctx, rules: Vec<crate::TrustRule>) -> Result<()> {
     let mut settings = c.state().settings.clone();
     settings.trust_rules = rules;
@@ -1212,6 +1213,7 @@ pub(crate) async fn rule_add(c: Ctx, p: Value) -> Result<Value> {
     if !connector.is_empty() && !c.state().connectors.iter().any(|k| k.id == connector) {
         return Err(Error::not_found("Konnektor nicht gefunden"));
     }
+    let _one = c.settings_lock();
     let mut rules = c.state().settings.trust_rules.clone();
     if rules.len() >= MAX_RULES {
         return Err(Error::invalid(format!("Höchstens {MAX_RULES} Regeln; lösche erst eine")));
@@ -1224,6 +1226,7 @@ pub(crate) async fn rule_add(c: Ctx, p: Value) -> Result<Value> {
 
 pub(crate) async fn rule_remove(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
+    let _one = c.settings_lock();
     let mut rules = c.state().settings.trust_rules.clone();
     let before = rules.len();
     rules.retain(|r| r.id != id);
@@ -1242,6 +1245,7 @@ pub(crate) async fn trust_connector(c: Ctx, p: Value) -> Result<Value> {
     if allow && !c.state().connectors.iter().any(|k| k.id == id) {
         return Err(Error::not_found("Konnektor nicht gefunden"));
     }
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     settings.trusted_connectors.retain(|x| *x != id);
     if allow {
