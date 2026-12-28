@@ -286,6 +286,7 @@ pub(crate) fn approval_highlights(c: &crate::Ctx, args: &serde_json::Value) -> V
         missed_until: None,
         run_tokens: None,
         paused: None,
+        signed_out: None,
     };
     let clean = |v: &str| crate::highlights::clean(v);
     let mut out = Vec::new();

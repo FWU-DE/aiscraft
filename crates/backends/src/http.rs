@@ -163,6 +163,34 @@ fn status_kind(status: StatusCode, body: &str, msg: String) -> Error {
     }
 }
 
+/// The error a service sends inside a stream that began with 200 (`{"error": {"message", "type",
+/// "code"}}`, OpenAI-compatible). A limit or a failing server is the model's (another model may
+/// answer, #66), as with the HTTP status; everything else, a content filter above all, stays a
+/// refusal. The text decides only when the service names neither a code nor a type.
+pub fn stream_error(err: &serde_json::Value) -> Error {
+    use serde_json::Value;
+    let msg = err.get("message").and_then(Value::as_str).or_else(|| err.as_str()).unwrap_or("Fehler des Servers").to_string();
+    let code = err.get("code").or_else(|| err.get("status"));
+    let status = code.and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|s| s.trim().parse().ok())));
+    let mut names = ["code", "type", "status"].iter().filter_map(|k| err.get(*k).and_then(Value::as_str)).collect::<Vec<_>>().join(" ").to_lowercase();
+    let has = |names: &str, words: &[&str]| words.iter().any(|w| names.contains(w));
+    if has(&names, &["content_filter", "content_policy", "responsibleai"]) {
+        return Error::refused(msg);
+    }
+    if status.is_none() && names.trim().is_empty() {
+        names = msg.to_lowercase().replace([' ', '-'], "_");
+    }
+    if status == Some(402) || has(&names, &["insufficient_quota", "usage_limit", "tokenpointsexceeded"]) {
+        return Error::quota(format!("{msg} {QUOTA_HINT}"));
+    }
+    if status.is_some_and(|s| s == 408 || s == 429 || (500..600).contains(&s))
+        || has(&names, &["rate_limit", "ratelimit", "too_many_requests", "resource_exhausted", "overloaded", "server_error", "unavailable", "timeout"])
+    {
+        return Error::busy(msg);
+    }
+    Error::refused(msg)
+}
+
 /// Read at most `cap` bytes of a body as text.
 pub async fn read_capped(resp: Response, cap: usize) -> Result<String> {
     let mut out = Vec::new();
@@ -227,6 +255,32 @@ mod tests {
         let e = http.get(format!("http://{addr}/out")).send().await.unwrap_err();
         assert!(e.is_redirect(), "{e:?}");
         assert!(net_err(e).message.contains("unverschlüsselte Adresse"));
+    }
+
+    #[test]
+    fn errors_inside_a_stream_have_the_kind_of_their_cause() {
+        use aiscraft_core::ErrorKind as K;
+        use serde_json::json;
+        for (err, kind) in [
+            (json!({"message": "Rate limit reached", "type": "tokens", "code": "rate_limit_exceeded"}), K::Busy),
+            (json!({"message": "Provider returned error", "code": 429}), K::Busy),
+            (json!({"message": "Bad gateway", "code": "502"}), K::Busy),
+            (json!({"message": "The server had an error", "type": "server_error", "code": null}), K::Busy),
+            (json!({"message": "Quota exceeded", "code": 429, "status": "RESOURCE_EXHAUSTED"}), K::Busy),
+            (json!("Too many requests"), K::Busy),
+            (json!({"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}), K::Quota),
+            (json!({"message": "Subscription Sharing usage limit reached"}), K::Quota),
+            (json!({"message": "Insufficient credits", "code": 402}), K::Quota),
+            // The content's, not the model's: no other model gets it.
+            (json!({"message": "Blocked", "type": "invalid_request_error", "code": "content_filter"}), K::Refused),
+            (json!({"message": "Your input was flagged", "code": 403}), K::Refused),
+            (json!({"message": "The text mentions a rate limit", "type": "invalid_request_error"}), K::Refused),
+            (json!({"message": "Nein"}), K::Refused),
+            (json!(7), K::Refused),
+        ] {
+            assert_eq!(super::stream_error(&err).kind, kind, "{err}");
+        }
+        assert!(super::stream_error(&json!({"message": "x", "code": 402})).message.contains("Kontingent"));
     }
 
     /// #168: 402 and OpenAI's `insufficient_quota` are a used-up quota; a plain 429 stays busy.

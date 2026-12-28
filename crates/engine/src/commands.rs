@@ -1172,6 +1172,33 @@ pub(crate) async fn refresh_backend(c: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Load the model lists of the connected services again, in the background: no status changes, a
+/// list that cannot be loaded (or comes back empty) stays as it is, and so does the chosen model,
+/// even when it is gone from the list. `false` when a service could not be asked.
+pub(crate) async fn refresh_models(c: &Ctx) -> bool {
+    let ids: Vec<String> = c.state().backends.iter().filter(|b| matches!(b.status, BackendStatus::Ready { .. })).map(|b| b.config.id.clone()).collect();
+    let mut all = true;
+    for id in ids {
+        let Ok(backend) = c.backend(&id) else { continue };
+        let Ok(models) = backend.models().await else {
+            all = false;
+            continue;
+        };
+        let image_models = backend.image_models().await.unwrap_or_default();
+        c.update(|s| {
+            if let Some(b) = s.backends.iter_mut().find(|b| b.config.id == id) {
+                if !models.is_empty() {
+                    b.models = models;
+                }
+                if !image_models.is_empty() {
+                    b.image_models = image_models;
+                }
+            }
+        });
+    }
+    all
+}
+
 /// Try every model of a backend again (Vertex AI): usable ones go into the menu, the others are
 /// listed in the settings with the reason.
 async fn models_check(c: Ctx, p: Value) -> Result<Value> {

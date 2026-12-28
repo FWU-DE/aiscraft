@@ -294,3 +294,129 @@ fn a_later_read_of_the_same_app_counts() {
     assert_eq!(now().failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["mail"]);
     assert!(now().worked);
 }
+
+/// A service whose sign-in and model list the test switches: `(signed in, models open, model id)`.
+/// Returns its address and how many chat requests it got.
+#[allow(clippy::type_complexity)]
+fn switchable(engine: &Engine) -> (String, std::sync::Arc<std::sync::Mutex<(bool, bool, &'static str)>>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let state = Arc::new(Mutex::new((true, false, "alt")));
+    let chats = Arc::new(AtomicUsize::new(0));
+    let (st, n) = (state.clone(), chats.clone());
+    let url = engine.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (st, n) = (st.clone(), n.clone());
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), vec![0u8; 1 << 16]);
+                    loop {
+                        let k = sock.read(&mut chunk).await.unwrap_or(0);
+                        buf.extend_from_slice(&chunk[..k]);
+                        let s = String::from_utf8_lossy(&buf).to_lowercase();
+                        let len = s.lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if k == 0 || s.find("\r\n\r\n").is_some_and(|h| buf.len() >= h + 4 + len) {
+                            break;
+                        }
+                    }
+                    let (signed_in, open, model) = *st.lock().unwrap();
+                    let list = buf.starts_with(b"GET");
+                    if !list {
+                        n.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let (code, kind, body) = if !(signed_in || (list && open)) {
+                        (401, "application/json", r#"{"error":{"message":"Schlüssel ungültig"}}"#.to_string())
+                    } else if list {
+                        (200, "application/json", json!({"data": [{"id": model}]}).to_string())
+                    } else {
+                        (200, "text/event-stream", format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {"content": "Guten Morgen"}}]})))
+                    };
+                    let head = format!("HTTP/1.1 {code} X\r\ncontent-type: {kind}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+                    let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    });
+    (url, state, chats)
+}
+
+/// As Nod v0.11.4 (nod#2507): a missing sign-in is told once; the schedules of that service
+/// then skip their runs until it is back, and a new failure after that is told anew.
+#[test]
+fn a_missing_sign_in_is_told_once_and_the_schedule_waits() {
+    use std::sync::atomic::Ordering;
+    let (engine, _) = engine_with_recording("ok");
+    let (url, service, chats) = switchable(&engine);
+    let backend = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": backend})).unwrap();
+    let create = |title: &str| {
+        engine.call("schedule.create", json!({"title": title, "prompt": "Was steht an?", "cron": "0 7 * * *", "backend": backend, "model": "alt"})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (a, b) = (create("Morgenbrief"), create("Mails"));
+    let get = |id: &str| load(engine.ctx()).into_iter().find(|s| s.id == id).unwrap();
+    let due = |id: &str| engine.block_on(crate::schedules::run_due(engine.ctx(), get(id)));
+    let notices = || engine.state().inbox.iter().filter(|i| i.text.contains("Bitte neu anmelden")).count();
+    let messages = |id: &str| get(id).conversation_id.map_or(0, |c| engine.ctx().store(|st| st.messages(&c)).unwrap().len());
+
+    service.lock().unwrap().0 = false;
+    assert!(due(&a).is_err());
+    assert_eq!((notices(), chats.load(Ordering::SeqCst)), (1, 1), "the first run fails and says so");
+    assert!(get(&a).issue.is_some_and(|i| i.text.contains("setzt der Zeitplan aus")));
+    let told = messages(&a);
+
+    // Its next run and the other schedule's: no model request, no message, the reason in the list.
+    assert!(due(&a).is_err() && due(&b).is_err());
+    assert_eq!((notices(), chats.load(Ordering::SeqCst)), (1, 1));
+    assert_eq!((messages(&a), messages(&b)), (told, 0));
+    assert!(get(&b).issue.is_some() && get(&b).last_run.is_some() && get(&b).enabled);
+
+    // The service lists its models without a sign-in: the run is tried, fails, and stays silent.
+    service.lock().unwrap().1 = true;
+    assert!(due(&a).is_err());
+    assert_eq!((notices(), chats.load(Ordering::SeqCst), messages(&a)), (1, 2, told));
+
+    // The person's own click answers aloud.
+    assert!(engine.call("schedule.run", json!({"id": a})).is_err());
+    assert_eq!(notices(), 2);
+
+    // Signed in again: both run by themselves, and the next time is told anew.
+    *service.lock().unwrap() = (true, false, "alt");
+    let c = create("Nachzügler");
+    due(&c).unwrap();
+    assert!(get(&a).signed_out.is_none(), "any schedule's run that worked counts for all");
+    due(&a).unwrap();
+    assert!(get(&a).issue.is_none() && get(&a).signed_out.is_none() && get(&b).signed_out.is_none());
+    due(&b).unwrap();
+    assert!(get(&b).issue.is_none());
+    service.lock().unwrap().0 = false;
+    assert!(due(&b).is_err());
+    assert_eq!(notices(), 3);
+}
+
+/// As Nod v0.11.4 (nod#2493): the daily look finds new models and leaves everything else alone.
+#[test]
+fn new_models_appear_without_a_restart() {
+    let (engine, _) = engine_with_recording("ok");
+    let (url, service, _) = switchable(&engine);
+    let id = engine.call("backend.add", json!({"kind": "openai", "base_url": url})).unwrap()["id"].as_str().unwrap().to_string();
+    engine.call("backend.check", json!({"id": id})).unwrap();
+    engine.call("chat.select_model", json!({"backend": id, "model": "alt"})).unwrap();
+    let models = || engine.state().backend(&id).unwrap().models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    assert_eq!(models(), ["alt"]);
+    service.lock().unwrap().2 = "neu";
+    assert!(engine.block_on(crate::commands::refresh_models(engine.ctx())));
+    assert_eq!(models(), ["neu"]);
+    assert_eq!(engine.state().selection.model_id, "alt", "the chosen model is the person's");
+    // Not reachable: asked again later; list and status stay.
+    service.lock().unwrap().0 = false;
+    assert!(!engine.block_on(crate::commands::refresh_models(engine.ctx())));
+    assert_eq!(models(), ["neu"]);
+    assert!(matches!(engine.state().backend(&id).unwrap().status, crate::BackendStatus::Ready { .. }));
+}

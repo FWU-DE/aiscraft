@@ -1,6 +1,6 @@
 //! Backup models (#66, Nod 0.9.5 "Continue on the owner's backup models when a model request
 //! fails"): when a model request fails because of the model (overloaded, a server error, a
-//! timeout: `ErrorKind::Busy`; the quota used up: `ErrorKind::Quota`, #168), the answer continues on the next model of the
+//! timeout: `ErrorKind::Busy`; the quota used up: `ErrorKind::Quota`, #168; also when the service says so only inside the stream), the answer continues on the next model of the
 //! owner's ordered list, and says which one stepped in and why. Errors about the content (a
 //! content filter, `ResponsibleAIError`, invalid input) never switch.
 //!

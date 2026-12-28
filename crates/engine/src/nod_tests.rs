@@ -17,6 +17,8 @@ enum Reply {
     Text(&'static str),
     /// Answer with this HTTP status and JSON body.
     Status(u16, &'static str),
+    /// Begin the stream with 200 and send these events in it.
+    Stream(&'static [&'static str]),
     /// Stream this text once the flag is set (checked every few milliseconds).
     After(Arc<AtomicBool>, &'static str),
     /// Ask for this tool with these arguments (JSON text).
@@ -76,6 +78,13 @@ fn scripted(engine: &Engine, models: &'static str, reply: impl Fn(&str) -> Reply
                             let c2 = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
                             let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
                             let _ = sock.write_all(format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n").as_bytes()).await;
+                            return;
+                        }
+                        Reply::Stream(events) => {
+                            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
+                            for e in events {
+                                let _ = sock.write_all(format!("data: {e}\n\n").as_bytes()).await;
+                            }
                             return;
                         }
                         Reply::Text(t) => t,
@@ -540,6 +549,43 @@ fn a_backup_model_steps_in_when_the_model_fails() {
     assert!(engine.call("fallback.set", json!({"models": [{"backend": "nix", "model": "x"}]})).is_err());
     assert!(engine.call("fallback.set", json!({"models": [{"backend": first, "model": ""}]})).is_err());
     assert!(engine.call("settings.set", json!({"key": "fallback_other_services", "value": true})).is_err(), "only through fallback.set");
+}
+
+/// As Nod v0.11.4 (nod#2485): a limit the service reports only inside the stream moves to the
+/// backup model too, as long as the answer has not begun; a content filter never does.
+#[test]
+fn a_limit_inside_the_stream_moves_to_the_backup_model() {
+    const LIMIT: &str = r#"{"error":{"message":"Rate limit reached","type":"tokens","code":"rate_limit_exceeded"}}"#;
+    let (engine, first, seen) = engine_with(r#"{"data":[{"id":"m"},{"id":"b"},{"id":"plan"},{"id":"late"},{"id":"filter"}]}"#, |body| {
+        let is = |m: &str| body.contains(&format!(r#""model":"{m}""#));
+        if is("m") {
+            Reply::Stream(&[r#"{"choices":[{"delta":{"reasoning":"Mal sehen"}}]}"#, LIMIT])
+        } else if is("plan") {
+            Reply::Stream(&[r#"{"error":{"message":"You exceeded your quota","code":"insufficient_quota"}}"#])
+        } else if is("late") {
+            Reply::Stream(&[r#"{"choices":[{"delta":{"content":"Der Anfang"}}]}"#, LIMIT])
+        } else if is("filter") {
+            Reply::Stream(&[r#"{"error":{"message":"Blockiert","code":"content_filter"}}"#])
+        } else {
+            Reply::Text("Antwort vom Ersatzmodell")
+        }
+    });
+    engine.call("fallback.set", json!({"models": [{"backend": first, "model": "b"}]})).unwrap();
+    for (model, moves) in [("m", true), ("plan", true), ("late", false), ("filter", false)] {
+        engine.call("chat.select_model", json!({"backend": first, "model": model})).unwrap();
+        engine.call("chat.new", json!({})).unwrap();
+        let before = seen.lock().unwrap().len();
+        assert_eq!(engine.call("chat.send", json!({"text": "Hallo"})).is_ok(), moves, "{model}");
+        let a = engine.state().messages.last().cloned().unwrap();
+        assert_eq!(a.activity.iter().any(|s| s.label == crate::FALLBACK), moves, "{model}");
+        if moves {
+            assert_eq!(a.content, "Antwort vom Ersatzmodell", "{model}");
+            assert!(a.thinking.is_empty(), "{model}: thoughts of the model that failed are gone");
+        } else {
+            assert!(a.error.is_some(), "{model}");
+            assert_eq!(seen.lock().unwrap().len(), before + 1, "{model}: no second request");
+        }
+    }
 }
 
 /// #147 (Nod 0.10.1 Retry, nod#1523): a reply that failed before anything ran (503) offers
