@@ -267,6 +267,8 @@ pub(crate) struct Inner {
     /// Never set outside tests; the real app refuses loopback and private addresses.
     pub(crate) web_local_ok: std::sync::atomic::AtomicBool,
     /// Pages the page reader read over the tool bridge (#122), per chat, until the answer takes them.
+    /// See [`Ctx::settings_lock`].
+    settings_lock: Mutex<()>,
     pub(crate) bridge_pages: Mutex<HashMap<String, Vec<aiscraft_core::ActivityLink>>>,
     /// Chats in which a tool ran over the tool bridge during the current answer, until the answer
     /// takes the mark: such an answer is never offered „Erneut versuchen“ (#147).
@@ -369,6 +371,7 @@ impl Engine {
             picture_origin: Mutex::new(None),
             pictures_online: opts.data_dir.is_some(),
             web_local_ok: std::sync::atomic::AtomicBool::new(false),
+            settings_lock: Mutex::new(()),
             bridge_pages: Mutex::new(HashMap::new()),
             bridge_used: Mutex::new(std::collections::HashSet::new()),
             update_feed: Mutex::new(if opts.data_dir.is_some() && !cfg!(test) && std::env::var_os("AISCRAFT_NO_UPDATE_CHECK").is_none() {
@@ -672,6 +675,12 @@ impl Ctx {
             l();
         }
         r
+    }
+
+    /// Held from reading the settings to saving them. They are stored as a whole and commands run
+    /// side by side: without it, of two changes at the same moment one was lost.
+    pub(crate) fn settings_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.0.settings_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn store<R>(&self, f: impl FnOnce(&Store) -> Result<R>) -> Result<R> {

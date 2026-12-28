@@ -890,6 +890,7 @@ pub(crate) async fn onboarding_done(c: Ctx, p: Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(Error::invalid("done muss true oder false sein")),
     };
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     settings.privacy_onboarded = done;
     c.store(|st| st.set_setting("settings", &serde_json::to_value(&settings)?))?;
