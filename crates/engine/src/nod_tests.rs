@@ -131,7 +131,9 @@ fn a_new_fact_replaces_the_old_one_and_comes_back() {
     let checks: Vec<String> = seen.lock().unwrap().iter().filter(|r| r.contains("Ältere Notizen")).cloned().collect();
     assert_eq!(checks.len(), 1, "one check per new note");
     assert!(checks[0].contains("Anna macht die Rechnungen") && checks[0].contains("Bob macht die Rechnungen"));
-    assert!(engine.state().notices.iter().any(|n| n.text.starts_with("Ersetzt:") && n.action.as_ref().is_some_and(|a| a.command == "memory.restore")));
+    // The notice follows the note a moment later.
+    let told = |s: &crate::State| s.notices.iter().any(|n| n.text.starts_with("Ersetzt:") && n.action.as_ref().is_some_and(|a| a.command == "memory.restore"));
+    assert!(engine.wait_for(Duration::from_secs(20), told));
     assert!(!engine.state().memory.iter().find(|n| n.id == bob).unwrap().archived);
 
     // Restore: the old note is back, without the pointer.
@@ -841,4 +843,24 @@ fn the_start_of_the_request_stays_the_same() {
     }
     assert!(system(&bodies[0]).contains("Biologie in der 7b"));
     assert!(!system(&bodies[1]).contains("Sie-Form") && system(&bodies[2]).ends_with("Kurze Sätze, freundlich, Sie-Form."), "{}", system(&bodies[2]));
+}
+
+/// Settings are stored as a whole: changes at the same moment must all stay.
+#[test]
+fn settings_changed_at_the_same_moment_all_stay() {
+    let (engine, _) = engine_with_recording("ok");
+    for round in 0..20 {
+        let on = round % 2 == 0;
+        std::thread::scope(|s| {
+            for key in ["openui", "look_chosen", "recall", "check_links"] {
+                let engine = &engine;
+                s.spawn(move || engine.call("settings.set", json!({"key": key, "value": on})).unwrap());
+            }
+            let engine = &engine;
+            s.spawn(move || engine.call("trust.rule_add", json!({"kind": "forbid", "text": format!("nie Mails senden {round}")})).unwrap());
+        });
+        let s = engine.state().settings.clone();
+        assert_eq!([s.openui, s.look_chosen, s.recall, s.check_links], [on; 4], "round {round}");
+        assert_eq!(s.trust_rules.len(), round + 1);
+    }
 }

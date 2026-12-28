@@ -74,6 +74,7 @@ pub(crate) fn note(name: &str, service: Option<&str>, e: &Error) -> String {
 
 /// `fallback.set`: the ordered list, and whether other services may step in.
 pub(crate) async fn set(c: Ctx, p: Value) -> Result<Value> {
+    let _one = c.settings_lock();
     let mut settings = c.state().settings.clone();
     if let Some(list) = p.get("models") {
         let arr = list.as_array().ok_or_else(|| Error::invalid("models muss eine Liste von {backend, model} sein"))?;
