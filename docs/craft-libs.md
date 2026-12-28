@@ -7,8 +7,8 @@ AIS.ChatCraft uses the shared libraries of the storytold Craft apps
 ## Pin
 
 All craft-libs entries in the root `Cargo.toml` use the same source:
-`git = "https://github.com/storytold/craft-libs", rev = "11a8e86cdec61ea673cfd0dee42015b1d29ef222"`
-(main, 2026-12-24; before: `b2d96fa1…` from 2026-12-21). The README and CHANGELOG describe a `v0.1.0` tag, but the repository has no
+`git = "https://github.com/storytold/craft-libs", rev = "5aea2fa5112f2bdefa25befacada1e965f0938b8"`
+(main, 2026-12-28; before: `11a8e86c…` from 2026-12-24). The README and CHANGELOG describe a `v0.1.0` tag, but the repository has no
 tags or releases yet (`gh api repos/storytold/craft-libs/tags` is empty), so we pin a full commit
 as `docs/versioning.md` allows. Switch to `tag = "vX.Y.Z"` once one exists. Update all entries
 together, never mix two revs (duplicate crate instances), run the tests, commit `Cargo.lock`.
