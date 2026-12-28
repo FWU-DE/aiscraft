@@ -135,9 +135,9 @@ fn mbox(title: &str, bytes: &[u8]) -> String {
 
 fn when(v: &str) -> String {
     match craft_ical::When::parse(v) {
-        Some(craft_ical::When::Date(d)) => d.format("%d.%m.%Y").to_string(),
-        Some(craft_ical::When::Local(t)) => t.format("%d.%m.%Y %H:%M").to_string(),
-        Some(craft_ical::When::Utc(t)) => t.format("%d.%m.%Y %H:%M UTC").to_string(),
+        Some(craft_ical::When::Date(d)) => d.strftime("%d.%m.%Y").to_string(),
+        Some(craft_ical::When::Local(t)) => t.strftime("%d.%m.%Y %H:%M").to_string(),
+        Some(craft_ical::When::Utc(t)) => t.strftime("%d.%m.%Y %H:%M UTC").to_string(),
         None => v.to_string(),
     }
 }
@@ -229,7 +229,7 @@ fn contacts(title: &str, bytes: &[u8]) -> String {
             }
         }
         if let Some(b) = c.birthday {
-            out.push_str(&format!("- Geburtstag: {}\n", b.format("%d.%m.%Y")));
+            out.push_str(&format!("- Geburtstag: {}\n", b.strftime("%d.%m.%Y")));
         }
         if !c.notes.trim().is_empty() {
             out.push_str(&format!("- Notiz: {}\n", c.notes.trim().replace('\n', " ")));
