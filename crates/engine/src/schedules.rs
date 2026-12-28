@@ -61,6 +61,10 @@ pub struct Schedule {
     /// not run until the owner checks and saves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
+    /// The service whose sign-in was missing on the last run, already told (as Nod v0.11.4):
+    /// until it is back, runs are skipped without another message. Gone after a run that worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<String>,
 }
 
 /// A run that did not happen or failed (#194), as Nod says it: what and why, in one sentence.
@@ -282,12 +286,16 @@ const LOOK_BACK_MS: i64 = 400 * 24 * 60 * 60 * 1000;
 /// At most this many missed run times are counted; more read as „viele“.
 const MAX_COUNT: usize = 100;
 
+/// The model lists are loaded at the start and again this often.
+const MODELS_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Start the clock: every 20 s, run what is due.
 pub(crate) fn start(c: &Ctx) {
     let ctx = c.clone();
     c.spawn(async move {
         let mut ticks: u32 = 0;
         let mut clock = Clock::default();
+        let mut models_at = now_ms();
         loop {
             tokio::time::sleep(Duration::from_millis(TICK_MS as u64)).await;
             ticks = ticks.wrapping_add(1);
@@ -309,6 +317,20 @@ pub(crate) fn start(c: &Ctx) {
             }
             // Skills from KI-CollabHub (#281): after connecting, then hourly.
             crate::hub_skills::tick(&ctx);
+            // Once a day: new models of the connected services, without a restart (as Nod v0.11.4).
+            if now_ms().saturating_sub(models_at) >= MODELS_EVERY_MS {
+                models_at = now_ms();
+                let c = ctx.clone();
+                ctx.spawn(async move {
+                    // Not reachable (just woken up, offline): again in an hour, a few times.
+                    for _ in 0..4 {
+                        if crate::commands::refresh_models(&c).await {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                    }
+                });
+            }
             tick(&ctx, &mut clock, now_ms());
         }
     });
@@ -405,7 +427,7 @@ pub(crate) fn tick(c: &Ctx, clock: &mut Clock, now: i64) {
         if let Some(s) = all.iter().find(|s| s.id == id).cloned() {
             let ctx = c.clone();
             c.spawn(async move {
-                let _ = run(&ctx, s).await;
+                let _ = run_due(&ctx, s).await;
             });
         }
     }
@@ -654,7 +676,55 @@ fn check_rule(rule: &str) -> Result<()> {
     Ok(())
 }
 
-async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
+/// What a recurring schedule says while its service is signed out.
+const SIGNED_OUT: &str = "Der Lauf ist fehlgeschlagen: Die Anmeldung beim Dienst fehlt oder ist abgelaufen. Bitte neu anmelden; bis dahin setzt der Zeitplan aus, danach läuft er von selbst weiter.";
+
+/// Whether a schedule already told that this service needs a new sign-in.
+fn told_signed_out(c: &Ctx, backend: &str) -> bool {
+    load(c).iter().any(|x| x.signed_out.as_deref() == Some(backend))
+}
+
+/// A run the clock starts. While the service is known to be signed out, a recurring schedule asks
+/// only for the sign-in (no model request) and skips the run silently when it is still missing:
+/// the first failed run said so already.
+pub(crate) async fn run_due(c: &Ctx, mut s: Schedule) -> Result<Value> {
+    if s.cron.is_none() || !told_signed_out(c, &s.backend_id) {
+        return run(c, s, false).await;
+    }
+    // Mark first, so the clock does not start it again while the service is asked.
+    s.last_run = Some(now_ms());
+    update_one(c, &s)?;
+    let checked = crate::commands::refresh_backend(c, &s.backend_id).await;
+    // Changed, paused or deleted meanwhile: what is stored now counts.
+    let Some(mut now) = load(c).into_iter().find(|x| x.id == s.id && x.enabled) else {
+        return Ok(Value::Null);
+    };
+    match checked {
+        Err(e) if e.kind == ErrorKind::Auth && now.backend_id == s.backend_id => {
+            now.signed_out = Some(s.backend_id);
+            now.issue = Some(RunIssue { at: now_ms(), text: SIGNED_OUT.into() });
+            update_one(c, &now)?;
+            Err(e)
+        }
+        _ => run(c, now, true).await,
+    }
+}
+
+/// Take a run's messages out of the schedule's chat again, from its request on.
+fn remove_run(c: &Ctx, conv: &str, user_message_id: &str) {
+    let _ = c.store(|st| st.truncate_from(conv, user_message_id));
+    c.update(|st| {
+        if st.current.as_deref() == Some(conv)
+            && let Some(p) = st.messages.iter().position(|m| m.id == user_message_id)
+        {
+            st.messages.truncate(p);
+        }
+    });
+}
+
+/// Run a schedule now. `told`: that its service needs a new sign-in was said already, so failing
+/// for the same reason once more stays silent.
+async fn run(c: &Ctx, mut s: Schedule, told: bool) -> Result<Value> {
     // Incomplete instructions pause the schedule instead of running it (#227).
     if let Some(why) = incomplete(&s.prompt) {
         let text = paused_text(why);
@@ -712,24 +782,36 @@ async fn run(c: &Ctx, mut s: Schedule) -> Result<Value> {
             _ => t,
         });
     }
-    if unchanged {
+    let signed_out = s.cron.is_some() && matches!(&out, Err(e) if e.kind == ErrorKind::Auth);
+    if signed_out {
+        s.signed_out = Some(s.backend_id.clone());
+    } else if out.is_ok() && told_signed_out(c, &s.backend_id) {
+        // The service answers again: the next time its sign-in runs out is told anew, whichever
+        // schedule finds it.
+        s.signed_out = None;
+        let mut all = load(c);
+        all.iter_mut().filter(|x| x.signed_out.as_deref() == Some(s.backend_id.as_str())).for_each(|x| x.signed_out = None);
+        save(c, &all)?;
+    }
+    if signed_out && told {
+        s.issue = Some(RunIssue { at: now_ms(), text: SIGNED_OUT.into() });
+        update_one(c, &s)?;
+        let msgs = c.store(|st| st.messages(&conv_id)).unwrap_or_default();
+        // Only the run's own messages, never one the person wrote into the chat meanwhile.
+        if let Some(m) = msgs.iter().rfind(|m| m.role == Role::User).filter(|m| m.created_at >= started && m.content.starts_with("(Zeitplan „")) {
+            remove_run(c, &conv_id, &m.id);
+        }
+    } else if unchanged {
         s.issue = None;
         update_one(c, &s)?;
         // Nothing new: remove the run from the chat again so it stays readable.
         if let Ok(v) = &out
             && let Some(mid) = v.get("user_message_id").and_then(Value::as_str)
         {
-            let _ = c.store(|st| st.truncate_from(&conv_id, mid));
-            let mid = mid.to_string();
-            c.update(|st| {
-                if st.current.as_deref() == Some(&conv_id)
-                    && let Some(p) = st.messages.iter().position(|m| m.id == mid)
-                {
-                    st.messages.truncate(p);
-                }
-            });
+            remove_run(c, &conv_id, mid);
         }
     } else if let Some(why) = match &out {
+        Err(_) if signed_out => Some(SIGNED_OUT.to_string()),
         Err(e) => Some(failure_text(e)),
         Ok(_) if text.trim().is_empty() => Some(EMPTY_ANSWER.to_string()),
         Ok(_) if unread => Some(unread_text(&reads.failed)),
@@ -907,6 +989,7 @@ pub(crate) async fn create(c: Ctx, p: Value) -> Result<Value> {
         missed_until: None,
         run_tokens: None,
         paused,
+        signed_out: None,
     };
     if c.state().backend(&s.backend_id).is_none() {
         return Err(Error::not_found("Backend nicht gefunden"));
@@ -1037,7 +1120,7 @@ pub(crate) fn remove_for(c: &Ctx, conv: &str) -> Result<Vec<String>> {
 pub(crate) async fn run_now(c: Ctx, p: Value) -> Result<Value> {
     let id = req_str(&p, "id")?;
     let s = load(&c).into_iter().find(|x| x.id == id).ok_or_else(|| Error::not_found("Zeitplan nicht gefunden"))?;
-    run(&c, s).await
+    run(&c, s, false).await
 }
 
 #[cfg(test)]
@@ -1113,6 +1196,7 @@ mod tests {
             missed_until: None,
             run_tokens: None,
             paused: None,
+            signed_out: None,
         };
         assert!(due_in(&berlin(), &s, ms(2026, 3, 29, 1, 0) + 10_000), "the skipped 02:30 runs at 03:00");
         let ran = Schedule { last_run: Some(ms(2026, 10, 25, 0, 30) + 5_000), ..s };
@@ -1188,6 +1272,7 @@ mod tests {
             missed_until: None,
             run_tokens: None,
             paused: None,
+            signed_out: None,
         }
     }
 
@@ -1304,6 +1389,7 @@ mod tests {
             missed_until: None,
             run_tokens: None,
             paused: None,
+            signed_out: None,
         };
         let seven = at(2026, 11, 23, 7, 0).timestamp().as_millisecond() + 5_000;
         assert!(due(&s, seven));

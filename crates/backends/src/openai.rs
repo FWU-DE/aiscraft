@@ -6,7 +6,7 @@ use aiscraft_core::{WebAccess, WebRead, WebSearch};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::http::{attributed, client, json as read_json, net_err, status_error};
+use crate::http::{attributed, client, json as read_json, net_err, status_error, stream_error};
 use crate::sse::event_stream;
 use crate::{Backend, EventStream};
 
@@ -256,9 +256,8 @@ pub fn chunk_events_with(data: &str, acc: &mut ToolAcc) -> Result<Vec<StreamEven
         return Ok(out);
     }
     let v: Value = serde_json::from_str(data).map_err(|e| Error::protocol(format!("Antwort nicht lesbar: {e}")))?;
-    if let Some(err) = v.get("error") {
-        let msg = err.get("message").and_then(Value::as_str).unwrap_or("Fehler des Servers");
-        return Err(Error::refused(msg.to_string()));
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        return Err(stream_error(err));
     }
     let mut out = Vec::new();
     if let Some(choice) = v.get("choices").and_then(Value::as_array).and_then(|a| a.first()) {
@@ -491,6 +490,7 @@ mod tests {
         assert_eq!(chunk_events(r#"{"choices":[{"delta":{"content":"Hi"}}]}"#).unwrap(), vec![StreamEvent::Delta { text: "Hi".into() }]);
         assert_eq!(chunk_events("[DONE]").unwrap(), vec![StreamEvent::Done]);
         assert!(chunk_events(r#"{"error":{"message":"quota"}}"#).is_err());
+        assert_eq!(chunk_events(r#"{"error":null,"choices":[{"delta":{"content":"a"}}]}"#).unwrap().len(), 1, "no error");
         assert!(matches!(chunk_events(r#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#).unwrap()[0], StreamEvent::Usage { .. }));
     }
 

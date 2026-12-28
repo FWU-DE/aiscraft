@@ -1529,6 +1529,8 @@ async fn generate_with_doc(c: Ctx, conv_id: String, context: Option<String>, doc
                 };
                 (active, active_id, model_id, model_name) = (next.backend, next.backend_id, next.model_id, next.name);
                 answer.model = Some(model_name.clone());
+                // Thoughts of the model that failed do not belong to the other one's answer.
+                answer.thinking.clear();
                 answer.activity.retain(|s| s.label != crate::fallback::FALLBACK);
                 answer.activity.push(step.clone());
                 fallback_step = Some(step);
