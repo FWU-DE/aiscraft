@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiscraft_core::{Error, Result};
+use craft_update::install::Checked;
 use craft_update::self_update::{self, Install};
 use craft_update::{JobPhase, Paths, Platform, Release, Stop};
 use serde::{Deserialize, Serialize};
@@ -803,14 +804,17 @@ fn install_unsigned(c: &Ctx, release: &Release, test: Option<&TestInstall>, stop
         return Ok(Pending::Test);
     }
     set_phase(c, UpdatePhase::Install, 0, 0);
-    let placed = place_unsigned(&paths, release, &dest, stop);
+    // craft-update opens a copy that it compares with this checksum again.
+    let size = std::fs::metadata(&dest).map_err(|e| format!("couldn't read {} ({e})", dest.display()))?.len();
+    let checked = Checked { file: dest.clone(), sha256: sha, size };
+    let placed = place_unsigned(&paths, release, &checked, stop);
     let _ = std::fs::remove_file(&dest);
     placed.map(Pending::Open)
 }
 
 /// The macOS part of [`install_unsigned`]: replaces the running bundle with the app in `dmg`.
 #[cfg(target_os = "macos")]
-fn place_unsigned(paths: &Paths, release: &Release, dmg: &std::path::Path, stop: &Stop) -> std::result::Result<std::path::PathBuf, String> {
+fn place_unsigned(paths: &Paths, release: &Release, dmg: &Checked, stop: &Stop) -> std::result::Result<std::path::PathBuf, String> {
     use craft_update::install::macos::{CheckTurn, Expect, install_dmg};
     let Some(Install::MacApp(bundle)) = self_update::current(&APP) else { return Err("this copy can't update itself".into()) };
     let existing = craft_update::Installed {
@@ -828,7 +832,7 @@ fn place_unsigned(paths: &Paths, release: &Release, dmg: &std::path::Path, stop:
 }
 
 #[cfg(not(target_os = "macos"))]
-fn place_unsigned(_: &Paths, _: &Release, _: &std::path::Path, _: &Stop) -> std::result::Result<std::path::PathBuf, String> {
+fn place_unsigned(_: &Paths, _: &Release, _: &Checked, _: &Stop) -> std::result::Result<std::path::PathBuf, String> {
     Err("this copy can't update itself".into())
 }
 
